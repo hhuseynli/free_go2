@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+# recordings and captures
+*.bag
+*.mp4
+*.avi
+.env
+*:Zone.Identifier

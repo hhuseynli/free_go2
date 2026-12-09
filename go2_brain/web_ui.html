@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Go2 Brain</title>
+<style>
+  :root { --bg:#111418; --card:#1b2027; --line:#2c333d; --fg:#e8ebef; --mut:#8b95a3;
+          --acc:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:10px 16px;
+           border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0 12px 0 0; }
+  .pill { padding:3px 10px; border-radius:99px; background:var(--card); border:1px solid var(--line);
+          font-size:13px; color:var(--mut); }
+  .pill b { color:var(--fg); }
+  .pill.bad { border-color:var(--bad); color:var(--bad); }
+  .pill.warn { border-color:var(--warn); color:var(--warn); }
+  main { display:grid; grid-template-columns: minmax(0,1fr) 340px; gap:16px; padding:16px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  #video { width:100%; border-radius:10px; background:#000; display:block; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; margin-bottom:14px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--mut); margin:0 0 10px; }
+  .modes { display:grid; grid-template-columns:1fr; gap:8px; }
+  .modes button { text-align:left; padding:12px 14px; border-radius:8px; border:2px solid var(--line);
+                  background:#232933; color:var(--fg); font-size:15px; cursor:pointer; }
+  .modes button small { display:block; color:var(--mut); font-size:12px; margin-top:2px; }
+  .modes button.on { border-color:var(--acc); background:#1e2a3d; }
+  .modes button:disabled { opacity:.45; cursor:not-allowed; }
+  #stop { width:100%; padding:18px; font-size:22px; font-weight:700; border:0; border-radius:10px;
+          background:var(--bad); color:#fff; cursor:pointer; margin-bottom:14px; }
+  #stop:active { transform:scale(.98); }
+  input[type=range] { width:100%; }
+  .row { display:flex; justify-content:space-between; gap:8px; padding:3px 0; border-bottom:1px dashed var(--line); font-size:13px; }
+  .row:last-child { border-bottom:0; }
+  .row span:first-child { color:var(--mut); }
+  .acts { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .acts button { padding:9px; border-radius:8px; border:1px solid var(--line); background:#232933; color:var(--fg); cursor:pointer; }
+  #info { font-size:16px; min-height:22px; margin-top:10px; }
+  #notes { color:var(--warn); font-size:13px; min-height:18px; }
+  #events { font:12px/1.5 ui-monospace, monospace; color:var(--mut); max-height:180px; overflow:auto; white-space:pre-wrap; }
+  #conn { position:fixed; inset:0; background:rgba(0,0,0,.7); display:none; align-items:center; justify-content:center;
+          font-size:20px; z-index:9; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Go2 Brain</h1>
+  <span class="pill">Rejim: <b id="p-mode">-</b></span>
+  <span class="pill" id="p-bat">Batareya: <b>-</b></span>
+  <span class="pill">Hərəkət servisi: <b id="p-mm">-</b></span>
+  <span class="pill">FPS: <b id="p-fps">-</b> · <b id="p-ms">-</b> ms</span>
+  <span class="pill warn" id="p-dry" style="display:none">DRY-RUN: robot hərəkət etmir</span>
+  <span class="pill warn" id="p-remote" style="display:none">Pult istifadə olunur</span>
+</header>
+<main>
+  <section>
+    <img id="video" src="/stream" alt="Kamera və maneə xəritəsi">
+    <div id="info"></div>
+    <div id="notes"></div>
+  </section>
+  <aside>
+    <button id="stop" title="Boşluq (Space) düyməsi">STOP</button>
+
+    <div class="card">
+      <h2>Rejim</h2>
+      <div class="modes">
+        <button data-mode="MANUAL">Normal (pult)<small>Robot yalnız pultla idarə olunur</small></button>
+        <button data-mode="FREE">Free ride<small>Təsadüfi gəzinti, maneələrdən qaçır</small></button>
+        <button data-mode="TRACK" id="btn-track">İnsan izləmə<small>Əlini qaldıranı izləyir · iki əl = dayan</small></button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Sürət: <span id="spd-val">0.30</span> m/s</h2>
+      <input type="range" id="spd" min="0.1" max="0.8" step="0.05" value="0.3">
+    </div>
+
+    <div class="card">
+      <h2>Vəziyyət</h2>
+      <div class="row"><span>Qarşıda boş məsafə</span><span id="s-front">-</span></div>
+      <div class="row"><span>Arxada boş məsafə</span><span id="s-rear">-</span></div>
+      <div class="row"><span>LiDAR nöqtələri</span><span id="s-lidar">-</span></div>
+      <div class="row"><span>Kamera nöqtələri</span><span id="s-cam">-</span></div>
+      <div class="row"><span>Kamera əyilməsi / hündürlüyü</span><span id="s-pose">-</span></div>
+      <div class="row"><span>Görünən insan</span><span id="s-people">-</span></div>
+      <div class="row"><span>Əmr (vx, vy, wz)</span><span id="s-cmd">-</span></div>
+    </div>
+
+    <div class="card">
+      <h2>Əmrlər (yalnız Normal rejimdə)</h2>
+      <div class="acts">
+        <button data-act="standup">Ayağa qalx</button>
+        <button data-act="standdown">Uzan</button>
+        <button data-act="balancestand">Balans dur</button>
+        <button data-act="recovery">Yıxılıbsa qalx</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Hadisələr</h2>
+      <div id="events"></div>
+    </div>
+  </aside>
+</main>
+<div id="conn">Robotla əlaqə yoxdur…</div>
+<script>
+const $ = id => document.getElementById(id);
+let fails = 0, speedTouched = 0;
+
+async function post(path, body) {
+  const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"},
+                               body: JSON.stringify(body || {})});
+  return r.json();
+}
+
+function render(s) {
+  if (!s || !s.mode) return;
+  $("p-mode").textContent = s.mode;
+  const bat = $("p-bat");
+  bat.innerHTML = "Batareya: <b>" + (s.battery == null ? "-" : s.battery + "%") + "</b>";
+  bat.className = "pill" + (s.battery != null && s.battery < 20 ? " bad" : "");
+  $("p-mm").textContent = s.motion_mode || "-";
+  $("p-fps").textContent = s.fps; $("p-ms").textContent = s.loop_ms;
+  $("p-dry").style.display = s.dry_run ? "" : "none";
+  $("p-remote").style.display = s.remote ? "" : "none";
+  document.querySelectorAll(".modes button").forEach(b => b.classList.toggle("on", b.dataset.mode === s.mode));
+  $("btn-track").disabled = !s.detector;
+  $("info").textContent = s.info || "";
+  $("notes").textContent = (s.notes || []).join(" · ");
+  $("s-front").textContent = s.front.toFixed(2) + " m";
+  $("s-rear").textContent = !s.lidar_pts ? "LiDAR yoxdur" : (s.rear == null ? "görünmür (geri hərəkət bağlı)" : s.rear.toFixed(2) + " m");
+  $("s-lidar").textContent = s.lidar_pts + (s.lidar_frame ? " (" + s.lidar_frame + ")" : "");
+  $("s-cam").textContent = s.cam_pts;
+  $("s-pose").textContent = s.cam_pitch + "° / " + s.cam_height + " m";
+  $("s-people").textContent = s.people + (s.tracker ? " · " + s.tracker : "");
+  $("s-cmd").textContent = s.cmd.map(v => v.toFixed(2)).join(", ");
+  $("events").textContent = (s.events || []).slice().reverse().join("\n");
+  const spd = $("spd");
+  spd.max = s.max_speed;
+  if (Date.now() - speedTouched > 1500) { spd.value = s.speed; $("spd-val").textContent = s.speed.toFixed(2); }
+}
+
+// Ürək döyüntüsü: panel açıq olduqca avtonom rejim işləyir; bağlansa robot dayanır.
+// Worker-də işləyir, çünki brauzer arxa plandakı tabların taymerlərini yavaşladır.
+// DİQQƏT: blob: worker-də nisbi ünvan ("/api/...") işləmir - tam ünvan (origin) ötürülməlidir.
+const HB_URL = location.origin + "/api/heartbeat";
+const workerSrc = `
+  async function beat() {
+    try {
+      const r = await fetch(${JSON.stringify(HB_URL)}, {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+      postMessage({ok: true, data: await r.json()});
+    } catch (e) { postMessage({ok: false, err: String(e)}); }
+    setTimeout(beat, 300);
+  }
+  beat();`;
+let workerOk = 0, fallback = false;
+function onBeat(ok, data) {
+  if (ok) { fails = 0; $("conn").style.display = "none"; render(data.status); }
+  else if (++fails > 3) $("conn").style.display = "flex";
+}
+// Ehtiyat: worker işləməsə, adi səhifə dövrü ilə göndər
+async function mainBeat() {
+  try { const r = await post("/api/heartbeat"); onBeat(true, r); } catch (e) { onBeat(false); }
+  setTimeout(mainBeat, 300);
+}
+function startFallback(why) {
+  if (fallback) return;
+  fallback = true; console.warn("heartbeat worker işləmir:", why); mainBeat();
+}
+try {
+  const hb = new Worker(URL.createObjectURL(new Blob([workerSrc], {type: "text/javascript"})));
+  hb.onmessage = e => {
+    if (e.data.ok) workerOk++;
+    else if (!workerOk) { hb.terminate(); startFallback(e.data.err); return; }
+    if (!fallback) onBeat(e.data.ok, e.data.data);
+  };
+  hb.onerror = e => startFallback(e.message);
+} catch (e) { startFallback(e); }
+
+document.querySelectorAll(".modes button").forEach(b => b.onclick = async () => {
+  if (b.dataset.mode !== "MANUAL" &&
+      !confirm(b.textContent.trim().split("\n")[0] + " rejimi robotu özü hərəkət etdirəcək.\n" +
+               "Ətraf təhlükəsizdir? Pulta toxunmaq və ya STOP robotu dərhal dayandırır.")) return;
+  const r = await post("/api/mode", {mode: b.dataset.mode});
+  if (!r.ok) alert(r.error); else render(r.status);
+});
+$("stop").onclick = () => post("/api/stop").then(r => render(r.status));
+document.addEventListener("keydown", e => {
+  if (e.code === "Space") { e.preventDefault(); post("/api/stop"); }
+});
+$("spd").oninput = e => { speedTouched = Date.now(); $("spd-val").textContent = (+e.target.value).toFixed(2); };
+$("spd").onchange = e => { speedTouched = Date.now(); post("/api/speed", {speed: +e.target.value}); };
+document.querySelectorAll(".acts button").forEach(b => b.onclick = async () => {
+  const r = await post("/api/action", {name: b.dataset.act});
+  if (!r.ok) alert(r.error);
+});
+</script>
+</body>
+</html>
