@@ -8,3 +8,5 @@ venv/
 *.avi
 .env
 *:Zone.Identifier
+# bms_logger.py output
+go2_brain/logs/
