@@ -17,6 +17,7 @@
   .pill b { color:var(--fg); }
   .pill.bad { border-color:var(--bad); color:var(--bad); }
   .pill.warn { border-color:var(--warn); color:var(--warn); }
+  .pill.ok { border-color:var(--ok); color:var(--ok); }
   main { display:grid; grid-template-columns: minmax(0,1fr) 340px; gap:16px; padding:16px; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
   #video { width:100%; border-radius:10px; background:#000; display:block; }
@@ -49,6 +50,7 @@
   <h1>Go2 Brain</h1>
   <span class="pill">Rejim: <b id="p-mode">-</b></span>
   <span class="pill" id="p-bat">Batareya: <b>-</b></span>
+  <span class="pill" id="p-chg" title="">Charging: <b>-</b></span>
   <span class="pill">Hərəkət servisi: <b id="p-mm">-</b></span>
   <span class="pill">FPS: <b id="p-fps">-</b> · <b id="p-ms">-</b> ms</span>
   <span class="pill warn" id="p-dry" style="display:none">DRY-RUN: robot hərəkət etmir</span>
@@ -121,6 +123,10 @@ function render(s) {
   const bat = $("p-bat");
   bat.innerHTML = "Batareya: <b>" + (s.battery == null ? "-" : s.battery + "%") + "</b>";
   bat.className = "pill" + (s.battery != null && s.battery < 20 ? " bad" : "");
+  const chg = $("p-chg"), c = s.charging || {};
+  chg.innerHTML = "Charging: <b>" + ({charging: "yes", not_charging: "no", unknown: "?"}[c.state] || "-") + "</b>";
+  chg.title = (c.reason || "") + (c.current_ma != null ? " | " + c.current_ma + " mA, status " + c.status : "");
+  chg.className = "pill" + (c.state === "charging" ? " ok" : "");
   $("p-mm").textContent = s.motion_mode || "-";
   $("p-fps").textContent = s.fps; $("p-ms").textContent = s.loop_ms;
   $("p-dry").style.display = s.dry_run ? "" : "none";

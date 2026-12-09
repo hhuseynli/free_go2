@@ -71,6 +71,8 @@ class RobotIO:
         self.remote = (0.0, 0.0, 0.0, 0.0, 0)  # lx, ly, rx, ry, keys
         self.remote_t = 0.0
         self.battery = None
+        self.bms = None            # last BMS sample (dict), read-only, see bms_sample()
+        self.bms_t = 0.0
         self.lidar_pose = None     # (R 3x3, t 3, yaw)
         self.lidar_pose_t = 0.0
         self._clouds = []          # [(vaxt, (N,3) nöqtələr)]
@@ -100,8 +102,17 @@ class RobotIO:
             self.remote, self.remote_t = (m.lx, m.ly, m.rx, m.ry, int(m.keys)), time.time()
 
     def _on_low(self, m):
+        b = m.bms_state
+        sample = {
+            "soc": int(b.soc),
+            "current_ma": int(b.current),   # sign when charging is still to be measured on Go2 B
+            "status": int(b.status),
+            "power_v": round(float(m.power_v), 2),
+            "power_a": round(float(m.power_a), 2),
+        }
         with self.lock:
-            self.battery = int(m.bms_state.soc)
+            self.battery = sample["soc"]
+            self.bms, self.bms_t = sample, time.time()
 
     def _on_pose(self, m):
         p, q = m.pose.position, m.pose.orientation
@@ -152,6 +163,11 @@ class RobotIO:
         if self.age(self.remote_t) > 0.5:
             return False
         return max(abs(lx), abs(ly), abs(rx), abs(ry)) > dead or keys != 0
+
+    def bms_sample(self):
+        """Last battery sample and its timestamp: (dict, t) or (None, 0.0). Read-only."""
+        with self.lock:
+            return (dict(self.bms), self.bms_t) if self.bms else (None, 0.0)
 
     def yaw(self):
         with self.lock:

@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import cv2
 import numpy as np
 
+from charging import from_args as charge_monitor_from_args
 from nav import Follower, Obstacles, Wanderer, safety_filter
 from perception import Camera, HandRaiseTracker, PoseDetector
 
@@ -75,6 +76,8 @@ class App:
         self.follower = Follower(args.follow_dist)
         self.was_moving = False
         self.loop_ms = 0.0
+        self.charge = charge_monitor_from_args(args)   # read-only charging confirmation
+        self._bms_t = 0.0
 
     # ---------------------------------------------------------------- köməkçi
     def log(self, msg):
@@ -113,6 +116,21 @@ class App:
             return
         self.robot.move(vx, vy, wz)
 
+    def _update_charging(self, now):
+        """Feed new battery samples to the charge monitor and log state changes. Never moves the robot."""
+        get = getattr(self.robot, "bms_sample", None)
+        if get is None:
+            return
+        sample, t = get()
+        old = self.charge.state
+        if sample is not None and t != self._bms_t:
+            self._bms_t = t
+            self.charge.update(now, **sample)
+        else:
+            self.charge.tick(now)
+        if self.charge.state != old:
+            self.log(f"Charging: {old} -> {self.charge.state} ({self.charge.reason})")
+
     # ---------------------------------------------------------------- əsas dövr
     def run(self):
         period = 1.0 / self.args.rate
@@ -134,6 +152,7 @@ class App:
             time.sleep(max(0.0, period - (now - t0)))
 
     def step(self, now, fps):
+        self._update_charging(now)
         color, depth, t_cam = self.cam.latest()
         if color is None:
             return
@@ -196,6 +215,7 @@ class App:
                 "mode": mode, "speed": self.speed, "fps": round(fps, 1), "loop_ms": round(self.loop_ms),
                 "dry_run": self.args.dry_run, "motion_mode": self.motion_mode,
                 "battery": getattr(self.robot, "battery", None),
+                "charging": self.charge.as_dict(now),
                 "remote": self.robot.remote_active(),
                 "lidar_pts": obs.n_lidar, "cam_pts": obs.n_cam,
                 "lidar_frame": getattr(self.robot, "cloud_frame", ""),
@@ -369,6 +389,10 @@ def main():
     ap.add_argument("--cam-height", type=float, default=None, help="verilməsə avtomatik ölçülür")
     ap.add_argument("--cam-x", type=float, default=0.30)
     ap.add_argument("--rate", type=float, default=10.0)
+    ap.add_argument("--charge-current-sign", choices=["unknown", "positive", "negative"], default="unknown",
+                    help="sign of BMS current while charging (measure with bms_logger.py first)")
+    ap.add_argument("--charge-min-ma", type=float, default=200,
+                    help="min |current| in mA that counts as charging")
     args = ap.parse_args()
 
     app = App(args)

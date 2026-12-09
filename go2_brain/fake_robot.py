@@ -9,6 +9,18 @@ class FakeRobot:
     def __init__(self):
         self.last_cmd = None
         self.remote = False
+        # Fake battery: tests change these fields to simulate the dock.
+        self.bms = {"soc": 100, "current_ma": 0, "status": 0, "power_v": 28.0, "power_a": 0.0}
+        self.bms_t = time.time()
+
+    def set_bms(self, t=None, **fields):
+        """Simulate a new BMS sample, for example set_bms(soc=55, current_ma=1500)."""
+        self.bms.update(fields)
+        self.battery = self.bms["soc"]
+        self.bms_t = time.time() if t is None else t
+
+    def bms_sample(self):
+        return dict(self.bms), self.bms_t
 
     def remote_active(self):
         return self.remote
