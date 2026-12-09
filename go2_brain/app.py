@@ -32,6 +32,7 @@ import numpy as np
 
 from nav import Follower, Obstacles, Wanderer, safety_filter
 from perception import Camera, HandRaiseTracker, PoseDetector
+from quiet import QuietHours
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKELETON = [(5, 7), (7, 9), (6, 8), (8, 10), (5, 6), (5, 11), (6, 12), (11, 12),
@@ -75,6 +76,9 @@ class App:
         self.follower = Follower(args.follow_dist)
         self.was_moving = False
         self.loop_ms = 0.0
+        self.quiet = QuietHours(args.quiet, args.quiet_override_min)   # only blocks autonomy, never starts it
+        if self.quiet.enabled:
+            self.log(f"Quiet hours: {args.quiet} (override {args.quiet_override_min:.0f} min)")
 
     # ---------------------------------------------------------------- köməkçi
     def log(self, msg):
@@ -95,6 +99,9 @@ class App:
                 return True, ""
             if mode == "TRACK" and self.detector is None:
                 return False, "Poza modeli yoxdur"
+            ok, why = self.quiet.mode_allowed(mode, time.time())
+            if not ok:
+                return False, why
             self.mode = mode
         if old != "MANUAL":
             self._stop_robot()
@@ -152,6 +159,8 @@ class App:
                 reason = f"veb panel bağlantısı itdi (son siqnal {now - self.heartbeat:.1f} s əvvəl)"
             elif cam_age > 0.5:
                 reason = "kamera datası gəlmir"
+            elif self.quiet.is_quiet(now):
+                reason = "quiet hours"
             if reason:
                 self.set_mode("MANUAL", reason)
                 mode = "MANUAL"
@@ -204,6 +213,7 @@ class App:
                 "cmd": [round(c, 2) for c in cmd], "notes": notes, "info": info,
                 "people": len(people), "tracker": self.tracker.state if mode == "TRACK" else "",
                 "detector": self.detector is not None, "events": list(self.events),
+                "quiet": self.quiet.as_dict(now),
             }
         self._publish(self._render(color, people, obs, cmd, mode, info))
 
@@ -279,6 +289,9 @@ class App:
             if self.mode != "MANUAL":
                 return {"ok": False, "error": "Əvvəl MANUAL rejiminə keçin"}
             name = body.get("name", "")
+            ok, why = self.quiet.action_allowed(time.time())
+            if not ok:
+                return {"ok": False, "error": why}
             if self.args.dry_run:
                 self.log(f"[dry-run] əmr göndərilmədi: {name}")
                 return {"ok": False, "error": "DRY-RUN rejimi: robota əmr göndərilmir"}
@@ -286,8 +299,21 @@ class App:
             self.log(f"Əmr: {name} -> kod {code}")
             if code != 0:
                 return {"ok": False, "error": f"Robot əmri qəbul etmədi (kod {code})"}
+        elif path == "/api/quiet_override":
+            if not self.quiet.enabled:
+                return {"ok": False, "error": "Quiet hours are not configured (--quiet)"}
+            now = time.time()
+            if body.get("on", True):
+                self.quiet.start_override(now)
+                self.log(f"Quiet hours override ON for {self.args.quiet_override_min:.0f} min")
+            else:
+                self.quiet.cancel_override()
+                self.log("Quiet hours override OFF")
+                if self.quiet.is_quiet(now) and self.mode != "MANUAL":
+                    self.set_mode("MANUAL", "quiet hours")
         with self.lock:
             st = dict(self.status)
+        st["quiet"] = self.quiet.as_dict(time.time())
         st["max_speed"] = self.args.max_speed
         return {"ok": True, "status": st}
 
@@ -369,6 +395,9 @@ def main():
     ap.add_argument("--cam-height", type=float, default=None, help="verilməsə avtomatik ölçülür")
     ap.add_argument("--cam-x", type=float, default=0.30)
     ap.add_argument("--rate", type=float, default=10.0)
+    ap.add_argument("--quiet", default="", help="quiet hours, local time, e.g. 19:00-09:00 (default: off)")
+    ap.add_argument("--quiet-override-min", type=float, default=30.0,
+                    help="how long the panel override of quiet hours lasts, minutes")
     args = ap.parse_args()
 
     app = App(args)

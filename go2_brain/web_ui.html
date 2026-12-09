@@ -53,6 +53,7 @@
   <span class="pill">FPS: <b id="p-fps">-</b> · <b id="p-ms">-</b> ms</span>
   <span class="pill warn" id="p-dry" style="display:none">DRY-RUN: robot hərəkət etmir</span>
   <span class="pill warn" id="p-remote" style="display:none">Pult istifadə olunur</span>
+  <span class="pill warn" id="p-quiet" style="display:none">Quiet hours</span>
 </header>
 <main>
   <section>
@@ -69,6 +70,15 @@
         <button data-mode="MANUAL">Normal (pult)<small>Robot yalnız pultla idarə olunur</small></button>
         <button data-mode="FREE">Free ride<small>Təsadüfi gəzinti, maneələrdən qaçır</small></button>
         <button data-mode="TRACK" id="btn-track">İnsan izləmə<small>Əlini qaldıranı izləyir · iki əl = dayan</small></button>
+      </div>
+    </div>
+
+    <div class="card" id="quiet-card" style="display:none">
+      <h2>Quiet hours <span id="q-window"></span></h2>
+      <div class="row"><span id="q-state">-</span></div>
+      <div class="acts">
+        <button id="q-on">Start override</button>
+        <button id="q-off">End override</button>
       </div>
     </div>
 
@@ -125,6 +135,15 @@ function render(s) {
   $("p-fps").textContent = s.fps; $("p-ms").textContent = s.loop_ms;
   $("p-dry").style.display = s.dry_run ? "" : "none";
   $("p-remote").style.display = s.remote ? "" : "none";
+  const q = s.quiet || {};
+  $("quiet-card").style.display = q.enabled ? "" : "none";
+  $("p-quiet").style.display = q.quiet ? "" : "none";
+  if (q.enabled) {
+    $("q-window").textContent = q.window;
+    $("q-state").textContent = q.quiet ? "Quiet now: autonomy and actions are off"
+      : (q.override_left_s ? "Override active, " + Math.ceil(q.override_left_s / 60) + " min left"
+      : (q.in_window ? "In window" : "Outside quiet window"));
+  }
   document.querySelectorAll(".modes button").forEach(b => b.classList.toggle("on", b.dataset.mode === s.mode));
   $("btn-track").disabled = !s.detector;
   $("info").textContent = s.info || "";
@@ -192,7 +211,13 @@ document.addEventListener("keydown", e => {
 });
 $("spd").oninput = e => { speedTouched = Date.now(); $("spd-val").textContent = (+e.target.value).toFixed(2); };
 $("spd").onchange = e => { speedTouched = Date.now(); post("/api/speed", {speed: +e.target.value}); };
-document.querySelectorAll(".acts button").forEach(b => b.onclick = async () => {
+$("q-on").onclick = async () => {
+  if (!confirm("Allow autonomous modes during quiet hours for a limited time?")) return;
+  const r = await post("/api/quiet_override", {on: true});
+  if (!r.ok) alert(r.error); else render(r.status);
+};
+$("q-off").onclick = () => post("/api/quiet_override", {on: false}).then(r => render(r.status));
+document.querySelectorAll(".acts button[data-act]").forEach(b => b.onclick = async () => {
   const r = await post("/api/action", {name: b.dataset.act});
   if (!r.ok) alert(r.error);
 });
