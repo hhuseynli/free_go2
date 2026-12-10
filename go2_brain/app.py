@@ -21,6 +21,7 @@ import os
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import argparse
+import datetime
 import json
 import math
 import threading
@@ -30,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import cv2
 import numpy as np
 
+from announce import Announcer, CommandPlayer, LogPlayer, load_schedule
 from nav import Follower, Obstacles, Wanderer, safety_filter
 from perception import Camera, HandRaiseTracker, PoseDetector
 
@@ -75,6 +77,17 @@ class App:
         self.follower = Follower(args.follow_dist)
         self.was_moving = False
         self.loop_ms = 0.0
+
+        # scheduled announcements (audio only, never moves the robot); off unless --announce is given
+        self.announcer = None
+        if args.announce:
+            entries = load_schedule(args.announce)
+            if args.announce_player == "log":
+                player = LogPlayer(self.log)
+            else:
+                player = CommandPlayer(args.announce_player, args.announce_tts_cmd, log=self.log)
+            self.announcer = Announcer(entries, player, grace_min=args.announce_grace_min, log=self.log)
+            self.log(f"Announcements: {len(entries)} entries, player {player.name}")
 
     # ---------------------------------------------------------------- köməkçi
     def log(self, msg):
@@ -156,6 +169,12 @@ class App:
                 self.set_mode("MANUAL", reason)
                 mode = "MANUAL"
 
+        # ---- elanlar (yalnız səs) ----
+        if self.announcer is not None:
+            # idle = this program sends no motion and nobody is driving with the remote
+            idle = mode == "MANUAL" and not self.robot.remote_active()
+            self.announcer.tick(datetime.datetime.now(), idle)
+
         # ---- insan aşkarlama ----
         people, target = [], None
         if self.detector is not None and cam_age < 0.5:
@@ -204,6 +223,7 @@ class App:
                 "cmd": [round(c, 2) for c in cmd], "notes": notes, "info": info,
                 "people": len(people), "tracker": self.tracker.state if mode == "TRACK" else "",
                 "detector": self.detector is not None, "events": list(self.events),
+                "announce": self.announcer.status(datetime.datetime.now()) if self.announcer else None,
             }
         self._publish(self._render(color, people, obs, cmd, mode, info))
 
@@ -286,6 +306,18 @@ class App:
             self.log(f"Əmr: {name} -> kod {code}")
             if code != 0:
                 return {"ok": False, "error": f"Robot əmri qəbul etmədi (kod {code})"}
+        elif path == "/api/announce":
+            if self.announcer is None:
+                return {"ok": False, "error": "Announcements are off (--announce not set)"}
+            if self.mode != "MANUAL":
+                return {"ok": False, "error": "Əvvəl MANUAL rejiminə keçin"}
+            try:
+                i = int(body.get("index", 0))
+                self.announcer.entries[i]
+            except (ValueError, TypeError, IndexError):
+                return {"ok": False, "error": "bad index"}
+            if not self.announcer.play_now(i):
+                return {"ok": False, "error": "player busy"}
         with self.lock:
             st = dict(self.status)
         st["max_speed"] = self.args.max_speed
@@ -369,6 +401,13 @@ def main():
     ap.add_argument("--cam-height", type=float, default=None, help="verilməsə avtomatik ölçülür")
     ap.add_argument("--cam-x", type=float, default=0.30)
     ap.add_argument("--rate", type=float, default=10.0)
+    ap.add_argument("--announce", default="", help="announcement schedule JSON (default: off)")
+    ap.add_argument("--announce-player", default="log",
+                    help='"log" or an audio command, for example "mpg123 -q {file}"')
+    ap.add_argument("--announce-tts-cmd", default=None,
+                    help='command for text-only entries, for example "espeak-ng {text}"')
+    ap.add_argument("--announce-grace-min", type=float, default=10.0,
+                    help="how long a busy robot may delay an announcement before it is skipped")
     args = ap.parse_args()
 
     app = App(args)

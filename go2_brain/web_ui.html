@@ -53,6 +53,7 @@
   <span class="pill">FPS: <b id="p-fps">-</b> · <b id="p-ms">-</b> ms</span>
   <span class="pill warn" id="p-dry" style="display:none">DRY-RUN: robot hərəkət etmir</span>
   <span class="pill warn" id="p-remote" style="display:none">Pult istifadə olunur</span>
+  <span class="pill" id="p-ann" style="display:none">Next announcement: <b id="p-ann-next">-</b></span>
 </header>
 <main>
   <section>
@@ -125,6 +126,11 @@ function render(s) {
   $("p-fps").textContent = s.fps; $("p-ms").textContent = s.loop_ms;
   $("p-dry").style.display = s.dry_run ? "" : "none";
   $("p-remote").style.display = s.remote ? "" : "none";
+  $("p-ann").style.display = s.announce ? "" : "none";
+  if (s.announce) {
+    $("p-ann-next").textContent = s.announce.next || "none";
+    $("p-ann").title = s.announce.last || "";
+  }
   document.querySelectorAll(".modes button").forEach(b => b.classList.toggle("on", b.dataset.mode === s.mode));
   $("btn-track").disabled = !s.detector;
   $("info").textContent = s.info || "";
