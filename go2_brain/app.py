@@ -31,6 +31,7 @@ import cv2
 import numpy as np
 
 from nav import Follower, Obstacles, Wanderer, safety_filter
+from notifier import AlertManager, make_notifier
 from perception import Camera, HandRaiseTracker, PoseDetector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -75,6 +76,12 @@ class App:
         self.follower = Follower(args.follow_dist)
         self.was_moving = False
         self.loop_ms = 0.0
+
+        # team alerts (WhatsApp / webhook / log); off by default, never moves the robot
+        self.alerts = AlertManager(make_notifier(args.alerts, printer=self.log), log=self.log)
+        if self.alerts.enabled:
+            self.log(f"Alerts: {self.alerts.notifier.name}")
+        self.battery_low = False
 
     # ---------------------------------------------------------------- köməkçi
     def log(self, msg):
@@ -124,6 +131,7 @@ class App:
                 self.loop_ms = 0.8 * self.loop_ms + 0.2 * (time.time() - t0) * 1000
             except Exception as e:  # noqa: BLE001
                 self.log(f"XƏTA: {e!r} - MANUAL rejiminə keçirəm")
+                self.alerts.alert("error", f"brain error, switched to MANUAL: {e!r}"[:300])
                 with self.lock:
                     self.mode = "MANUAL"
                 self._stop_robot()
@@ -154,7 +162,10 @@ class App:
                 reason = "kamera datası gəlmir"
             if reason:
                 self.set_mode("MANUAL", reason)
+                self.alerts.alert("safety_stop", f"{mode} stopped, now MANUAL ({reason})")
                 mode = "MANUAL"
+
+        self._check_battery()
 
         # ---- insan aşkarlama ----
         people, target = [], None
@@ -204,8 +215,22 @@ class App:
                 "cmd": [round(c, 2) for c in cmd], "notes": notes, "info": info,
                 "people": len(people), "tracker": self.tracker.state if mode == "TRACK" else "",
                 "detector": self.detector is not None, "events": list(self.events),
+                "alerts": self.alerts.status(),
             }
         self._publish(self._render(color, people, obs, cmd, mode, info))
+
+    def _check_battery(self):
+        # alert once when the battery drops under the threshold; re-arm 5 % above it
+        # TODO(NEO-T-36): once charging confirmation (PR #1) is merged, also require "not charging"
+        b = getattr(self.robot, "battery", None)
+        th = self.args.battery_alert_pct
+        if b is None or th <= 0:
+            return
+        if not self.battery_low and b < th:
+            self.battery_low = True
+            self.alerts.alert("battery_low", f"battery {b}% (under {th:g}%)")
+        elif self.battery_low and b >= th + 5:
+            self.battery_low = False
 
     # ---------------------------------------------------------------- çəkmə
     def _render(self, color, people, obs, cmd, mode, info):
@@ -369,6 +394,10 @@ def main():
     ap.add_argument("--cam-height", type=float, default=None, help="verilməsə avtomatik ölçülür")
     ap.add_argument("--cam-x", type=float, default=0.30)
     ap.add_argument("--rate", type=float, default=10.0)
+    ap.add_argument("--alerts", default=os.environ.get("GO2_ALERTS", "off"),
+                    choices=["off", "log", "whatsapp", "webhook"],
+                    help="team alerts backend; secrets come from environment variables (see notifier.py)")
+    ap.add_argument("--battery-alert-pct", type=float, default=20.0, help="0 = no battery alert")
     args = ap.parse_args()
 
     app = App(args)
