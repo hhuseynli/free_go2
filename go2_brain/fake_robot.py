@@ -1,6 +1,8 @@
 """Robotsuz test üçün saxta robot: əmrləri yalnız yadda saxlayır."""
 import time
 
+import gestures
+
 
 class FakeRobot:
     battery = 100
@@ -31,6 +33,8 @@ class FakeRobot:
         return 0
 
     def action(self, name):
+        if gestures.method_name(name) is None:
+            return gestures.UNKNOWN
         self.last_cmd = (name, time.time())
         return 0
 

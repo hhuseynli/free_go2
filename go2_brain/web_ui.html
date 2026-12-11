@@ -95,6 +95,14 @@
         <button data-act="standdown">Uzan</button>
         <button data-act="balancestand">Balans dur</button>
         <button data-act="recovery">Yıxılıbsa qalx</button>
+        <button data-act="hello" data-gesture="1">Salam (Hello)</button>
+        <button data-act="stretch" data-gesture="1">Gərin (Stretch)</button>
+        <button data-act="heart" data-gesture="1">Ürək (Heart)</button>
+        <button data-act="content" data-gesture="1">Sevin (Content)</button>
+        <button data-act="sit" data-gesture="1">Otur (Sit)</button>
+        <button data-act="risesit" data-gesture="1">Otur-dur (RiseSit)</button>
+        <button data-act="dance1" data-gesture="1" data-demo="1" style="display:none">Rəqs 1 (demo)</button>
+        <button data-act="dance2" data-gesture="1" data-demo="1" style="display:none">Rəqs 2 (demo)</button>
       </div>
     </div>
 
@@ -124,6 +132,7 @@ function render(s) {
   $("p-mm").textContent = s.motion_mode || "-";
   $("p-fps").textContent = s.fps; $("p-ms").textContent = s.loop_ms;
   $("p-dry").style.display = s.dry_run ? "" : "none";
+  document.querySelectorAll("[data-demo]").forEach(b => b.style.display = s.demo_gestures ? "" : "none");
   $("p-remote").style.display = s.remote ? "" : "none";
   document.querySelectorAll(".modes button").forEach(b => b.classList.toggle("on", b.dataset.mode === s.mode));
   $("btn-track").disabled = !s.detector;
@@ -193,7 +202,8 @@ document.addEventListener("keydown", e => {
 $("spd").oninput = e => { speedTouched = Date.now(); $("spd-val").textContent = (+e.target.value).toFixed(2); };
 $("spd").onchange = e => { speedTouched = Date.now(); post("/api/speed", {speed: +e.target.value}); };
 document.querySelectorAll(".acts button").forEach(b => b.onclick = async () => {
-  const r = await post("/api/action", {name: b.dataset.act});
+  if (b.dataset.gesture && !confirm("Robotun ətrafında 1 m boş yer var? Pulta toxunmaq robotu dayandırır.")) return;
+  const r = await post("/api/action", {name: b.dataset.act, confirm: !!b.dataset.demo});
   if (!r.ok) alert(r.error);
 });
 </script>

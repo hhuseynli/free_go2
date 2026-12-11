@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import cv2
 import numpy as np
 
+import gestures
 from nav import Follower, Obstacles, Wanderer, safety_filter
 from perception import Camera, HandRaiseTracker, PoseDetector
 
@@ -195,6 +196,7 @@ class App:
             self.status = {
                 "mode": mode, "speed": self.speed, "fps": round(fps, 1), "loop_ms": round(self.loop_ms),
                 "dry_run": self.args.dry_run, "motion_mode": self.motion_mode,
+                "demo_gestures": self.args.demo_gestures,
                 "battery": getattr(self.robot, "battery", None),
                 "remote": self.robot.remote_active(),
                 "lidar_pts": obs.n_lidar, "cam_pts": obs.n_cam,
@@ -276,9 +278,12 @@ class App:
             self.set_mode("MANUAL", "STOP düyməsi")
             self._stop_robot()
         elif path == "/api/action":
-            if self.mode != "MANUAL":
-                return {"ok": False, "error": "Əvvəl MANUAL rejiminə keçin"}
-            name = body.get("name", "")
+            name = str(body.get("name", ""))
+            ok, err = gestures.check(name, self.mode, demo_enabled=self.args.demo_gestures,
+                                     confirmed=bool(body.get("confirm")))
+            if not ok:
+                self.log(f"Əmr rədd edildi: {name} ({err})")
+                return {"ok": False, "error": err}
             if self.args.dry_run:
                 self.log(f"[dry-run] əmr göndərilmədi: {name}")
                 return {"ok": False, "error": "DRY-RUN rejimi: robota əmr göndərilmir"}
@@ -363,6 +368,8 @@ def main():
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--dry-run", action="store_true", help="robota hərəkət əmri göndərmə")
     ap.add_argument("--no-robot", action="store_true", help="robotsuz test (saxta robot)")
+    ap.add_argument("--demo-gestures", action="store_true",
+                    help="rəqs (dance1/dance2) əmrlərinə icazə ver; paneldə təsdiq tələb olunur")
     ap.add_argument("--model", default=os.path.join(HERE, "models", "yolov8n-pose.engine"))
     ap.add_argument("--max-speed", type=float, default=0.8, help="m/s, paneldə maksimum")
     ap.add_argument("--follow-dist", type=float, default=1.5, help="izləmədə saxlanılan məsafə, m")

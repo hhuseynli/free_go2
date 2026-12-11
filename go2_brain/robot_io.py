@@ -10,6 +10,8 @@ import time
 
 import numpy as np
 
+import gestures
+
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
 from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
 from unitree_sdk2py.go2.sport.sport_client import SportClient
@@ -200,14 +202,8 @@ class RobotIO:
             return -1
 
     def action(self, name):
-        fn = {
-            "standup": self.sport.StandUp,
-            "standdown": self.sport.StandDown,
-            "balancestand": self.sport.BalanceStand,
-            "recovery": self.sport.RecoveryStand,
-            "hello": self.sport.Hello,
-        }.get(name)
-        return fn() if fn else -1
+        # Yalnız gestures.py icazə siyahısındakı əmrlər (flip, jump və s. kodda bloklanıb)
+        return gestures.call_action(self.sport, name)
 
     def motion_mode(self):
         try:
