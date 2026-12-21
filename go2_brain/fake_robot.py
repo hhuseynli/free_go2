@@ -4,6 +4,12 @@ import time
 
 class FakeRobot:
     battery = 100
+    battery_ma = -2000
+    charging_now = False      # tests set this
+
+    def charging(self):
+        return self.charging_now
+
     cloud_frame = "fake"
 
     def __init__(self):

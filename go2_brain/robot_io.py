@@ -17,6 +17,12 @@ from unitree_sdk2py.idl.geometry_msgs.msg.dds_ import PoseStamped_
 from unitree_sdk2py.idl.sensor_msgs.msg.dds_ import PointCloud2_
 from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowState_, SportModeState_, WirelessController_
 
+# Charging, measured on our Go2 on the Unitree pad (2026-12-21): bms_state.current is about +8 A on the
+# pad and -1..-5 A off it. bms_state.status stays 8 either way, so it is not used.
+CHARGE_MIN_MA = 1000
+CHARGE_HOLD = 3.0      # s above CHARGE_MIN_MA before we call it charging
+LOW_STALE = 1.0        # s without lowstate -> charging unknown
+
 
 def _fast_pointcloud_decoder():
     """
@@ -71,6 +77,9 @@ class RobotIO:
         self.remote = (0.0, 0.0, 0.0, 0.0, 0)  # lx, ly, rx, ry, keys
         self.remote_t = 0.0
         self.battery = None
+        self.battery_ma = None     # bms current, mA, + = charging
+        self.low_t = 0.0
+        self._chg_since = None
         self.lidar_pose = None     # (R 3x3, t 3, yaw)
         self.lidar_pose_t = 0.0
         self._clouds = []          # [(vaxt, (N,3) nöqtələr)]
@@ -101,8 +110,23 @@ class RobotIO:
             self.remote, self.remote_t = (m.lx, m.ly, m.rx, m.ry, int(m.keys)), time.monotonic()
 
     def _on_low(self, m):
+        cur, now = int(m.bms_state.current), time.monotonic()
         with self.lock:
             self.battery = int(m.bms_state.soc)
+            self.battery_ma = cur
+            self.low_t = now
+            if cur < CHARGE_MIN_MA:
+                self._chg_since = None
+            elif self._chg_since is None:
+                self._chg_since = now
+
+    def charging(self):
+        """True: charging current held CHARGE_HOLD s. False: not charging. None: no fresh battery data."""
+        now = time.monotonic()
+        with self.lock:
+            if now - self.low_t > LOW_STALE:
+                return None
+            return self._chg_since is not None and now - self._chg_since >= CHARGE_HOLD
 
     def _on_pose(self, m):
         p, q = m.pose.position, m.pose.orientation

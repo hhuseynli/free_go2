@@ -212,7 +212,8 @@ function render(s) {
   $("info").textContent = s.info || "";
   $("notes").textContent = (s.notes || []).join(" · ");
   refreshMap(s);
-  const bat = $("p-bat"); bat.querySelector("b").textContent = s.battery == null ? "-" : s.battery + "%";
+  const bat = $("p-bat"); bat.querySelector("b").textContent = s.battery == null ? "-" : s.battery + "%" + (s.charging ? " ⚡" : "");
+  bat.title = s.battery_ma == null ? "" : (s.battery_ma / 1000).toFixed(1) + " A";
   bat.className = "pill" + (s.battery != null && s.battery < 20 ? " bad" : "");
   $("p-lidar").textContent = s.lidar ? s.lidar + " nöqtə" : "YOXDUR";
   $("p-lidar").parentElement.className = "pill" + (s.lidar ? "" : " bad");

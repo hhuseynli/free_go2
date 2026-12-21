@@ -134,6 +134,7 @@ class Controller:
         self.events = []
         self.status = {}
         self.motion_mode = "?"
+        self.charging_last = None
         self.loop_ms = 0.0
         self.follower = Follower(getattr(args, "follow_dist", 1.5))
         self.cam = None
@@ -419,6 +420,11 @@ class Controller:
         cxy = cam_snap["obs_xy"] if cam_snap is not None else np.zeros((0, 2), np.float32)
         if len(cxy) > 300:
             cxy = cxy[np.random.choice(len(cxy), 300, replace=False)]
+        charging = self.robot.charging() if hasattr(self.robot, "charging") else None
+        if charging != self.charging_last:
+            if self.charging_last is not None or charging:
+                self.log("Şarj: " + {True: "BƏLİ", False: "yox", None: "bilinmir"}[charging])
+            self.charging_last = charging
         with self.lock:
             self.status = {
                 "state": state, "info": info, "notes": notes,
@@ -430,6 +436,7 @@ class Controller:
                 "need_panel": self.args.need_panel,
                 "resume_in": round(max(0.0, resume_at - now), 1), "resume_after": self.args.resume_after,
                 "remote": remote, "battery": getattr(self.robot, "battery", None),
+                "battery_ma": getattr(self.robot, "battery_ma", None), "charging": charging,
                 "motion_mode": self.motion_mode, "sport_mode": sport_mode,
                 "lidar": obs.n_lidar, "front": round(obs.clear(0.0), 2) if obs.has_lidar else None,
                 "cmd": [round(c, 2) for c in cmd], "loop_ms": round(self.loop_ms),

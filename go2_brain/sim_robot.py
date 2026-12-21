@@ -74,6 +74,11 @@ def _rect_pts(x0, x1, y0, y1, step=0.03):
 
 class SimRobot:
     battery = 100
+    battery_ma = -2000
+
+    def charging(self):
+        return False
+
     cloud_frame = "sim"
     state = None
 
