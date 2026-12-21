@@ -152,9 +152,10 @@ class _SdkHub:
 
 class AudioPlayer:
     def __init__(self, iface="eth0", bank_dir=None, volume=None, log=print, dry_run=False,
-                 rate=RATE, max_age=2.0):
+                 rate=RATE, max_age=2.0, tail=1.5):
         self.iface, self.bank_dir, self.volume = iface, bank_dir, volume
         self.log, self.dry_run, self.rate, self.max_age = log, dry_run, rate, max_age
+        self.tail = tail                # s after enter + audio length before leaving megaphone mode
         self.q = queue.Queue(maxsize=8)
         self.lock = threading.Lock()
         self.clips = {}                 # clip name -> robot unique_id
@@ -186,6 +187,7 @@ class AudioPlayer:
         return self._put(("stop", None))
 
     def set_volume(self, v):
+        """Chimes on the robot if the value changes. Normally pass volume= once at start instead."""
         return self._put(("volume", int(v)))
 
     def status(self):
@@ -304,8 +306,9 @@ class AudioPlayer:
             for i, ch in enumerate(parts, 1):
                 self._call(API_MEGA_CHUNK, {"current_block_size": len(ch), "block_content": ch,
                                             "current_block_index": i, "total_block_number": len(parts)})
-            # the robot plays while chunks arrive; leave megaphone mode only after the audio ends
-            time.sleep(max(0.0, t0 + dur + 0.5 - time.time()))
+            # the robot plays while chunks arrive, but starts a little late; leaving megaphone mode
+            # stops playback, so wait for the audio length plus a tail (0.5 s cut the end off)
+            time.sleep(max(0.0, t0 + dur + self.tail - time.time()))
         finally:
             try:
                 self._call(API_MEGA_EXIT)
@@ -318,8 +321,16 @@ class AudioPlayer:
             self._connect()
         self._call(API_SET_MODE, {"play_mode": "no_cycle"})
         if self.volume is not None:
-            self.hub.set_volume(self.volume)
+            self._volume_once(self.volume)
         self._sync_bank()
+
+    def _volume_once(self, v):
+        """Every SetVolume makes the robot chime, even to the same value: set only if it differs."""
+        code, cur = self.hub.get_volume()
+        if code == 0 and cur == int(v):
+            return
+        self.hub.set_volume(int(v))
+        self.log("[audio] volume %s -> %d" % (cur, int(v)))
 
     def _run(self):
         # keep retrying: one timeout at boot (e.g. another client busy) must not leave the robot mute
@@ -358,7 +369,7 @@ class AudioPlayer:
                 elif kind == "stop":
                     self._call(API_PAUSE)
                 elif kind == "volume":
-                    self.hub.set_volume(arg)
+                    self._volume_once(arg)
                 if kind in ("play", "say"):
                     with self.lock:
                         self._st.update(last=str(arg), last_t=time.time())
@@ -381,10 +392,11 @@ def main(argv=None):
     ap.add_argument("--play", help="play a stored clip by name")
     ap.add_argument("--say", help="play a WAV file through the megaphone")
     ap.add_argument("--rate", type=int, default=RATE, help="sample rate sent to the robot")
+    ap.add_argument("--tail", type=float, default=1.5, help="s to keep megaphone open after the audio length")
     ap.add_argument("--dry-run", action="store_true", help="no DDS, log requests only")
     a = ap.parse_args(argv)
 
-    p = AudioPlayer(a.iface, a.bank, a.volume, dry_run=a.dry_run, rate=a.rate).start()
+    p = AudioPlayer(a.iface, a.bank, a.volume, dry_run=a.dry_run, rate=a.rate, tail=a.tail).start()
     t_end = time.time() + 20.0
     while not p.status()["ok"] and time.time() < t_end:   # covers the first retries
         time.sleep(0.2)
