@@ -135,6 +135,7 @@ class Controller:
         self.status = {}
         self.motion_mode = "?"
         self.charging_last = None
+        self.audio = None                  # AudioPlayer (Go2 speaker), set in main()
         self.loop_ms = 0.0
         self.follower = Follower(getattr(args, "follow_dist", 1.5))
         self.cam = None
@@ -437,6 +438,7 @@ class Controller:
                 "resume_in": round(max(0.0, resume_at - now), 1), "resume_after": self.args.resume_after,
                 "remote": remote, "battery": getattr(self.robot, "battery", None),
                 "battery_ma": getattr(self.robot, "battery_ma", None), "charging": charging,
+                "audio": self.audio.status() if self.audio is not None else None,
                 "motion_mode": self.motion_mode, "sport_mode": sport_mode,
                 "lidar": obs.n_lidar, "front": round(obs.clear(0.0), 2) if obs.has_lidar else None,
                 "cmd": [round(c, 2) for c in cmd], "loop_ms": round(self.loop_ms),
@@ -508,6 +510,12 @@ class Controller:
             self.log("Əl ilə idarədə maneə qoruması " + ("AÇIQ" if self.guard else "SÖNDÜRÜLDÜ"))
         elif path == "/api/map/reset":
             self.reset_map()
+        elif path == "/api/sound":
+            name = str(body.get("name", ""))
+            if self.audio is None:
+                return {"ok": False, "error": "Səs yoxdur (--no-audio)"}
+            if not self.audio.play(name):
+                return {"ok": False, "error": "Səs çalınmadı: " + name}
         elif path == "/api/action":
             err = self.action(str(body.get("name", "")))
             if err:
@@ -660,6 +668,9 @@ def main():
     ap.add_argument("--follow-dist", type=float, default=1.5, help="izləmədə insana qədər saxlanılan məsafə, m")
     ap.add_argument("--cam-height", type=float, default=None, help="kameranın döşəmədən hündürlüyü, m (verilməsə ölçülür)")
     ap.add_argument("--cam-x", type=float, default=0.30, help="kameranın gövdə mərkəzindən irəli məsafəsi, m")
+    ap.add_argument("--volume", type=int, default=None,
+                    help="Go2 dinamik səsi 0-10, yalnız başlanğıcda (dəyişəndə robot siqnal çalır); verilməsə toxunulmur")
+    ap.add_argument("--no-audio", action="store_true", help="Go2 dinamikini istifadə etmə")
     args = ap.parse_args()
 
     if args.sim:
@@ -670,6 +681,11 @@ def main():
         robot = RobotIO(args.iface)
 
     ctl = Controller(args, robot)
+    if not args.no_audio:
+        # audio only, own thread; --dry-run still plays sound (it only blocks motion), --sim does not touch DDS
+        from audio_player import AudioPlayer
+        ctl.audio = AudioPlayer(args.iface, os.path.join(HERE, "sounds"), args.volume,
+                                log=ctl.log, dry_run=args.sim).start()
     # pkill/systemd SIGTERM göndərir: onu KeyboardInterrupt-a çeviririk ki, finally-də StopMove getsin
     # (əks halda robot son Move əmri ilə qalır)
     def _on_term(*_):

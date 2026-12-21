@@ -163,6 +163,8 @@ class AudioPlayer:
         self.hub = None
         self._state = {}
         self._play_t = 0.0              # time of the last play command (audio thread only)
+        self._clip_end = 0.0            # when the last clip should end, from its file length
+        self.durations = {}             # bank clip name -> length in s (from the local WAV)
         self._st = {"ok": False, "error": "", "last": "", "last_t": 0.0, "played": 0,
                     "dropped": 0, "failed": 0, "megaphone": False, "busy": False}
         self._thread = threading.Thread(target=self._run, name="audio", daemon=True)
@@ -193,9 +195,12 @@ class AudioPlayer:
     def status(self):
         with self.lock:
             d = dict(self._st)
-            d["playing"] = bool(self._state.get("is_playing"))
+            # the robot's state topic sometimes says idle while the clip is still audible, so the
+            # clip length from the bank file decides; the state only helps for unknown clips
+            d["playing"] = time.time() < self._clip_end or bool(self._state.get("is_playing"))
             d["clip"] = self._state.get("current_audio_custom_name", "")
             d["clips"] = len(self.clips)
+            d["names"] = sorted(self.clips)   # self.clips is only ever replaced, never mutated
             d["queued"] = self.q.qsize()
             return d
 
@@ -268,6 +273,16 @@ class AudioPlayer:
 
     def _sync_bank(self):
         self.clips = self._list()
+        if self.bank_dir and os.path.isdir(self.bank_dir):
+            for fn in os.listdir(self.bank_dir):
+                name, ext = os.path.splitext(fn)
+                if ext.lower() == ".wav":
+                    try:
+                        w = wave.open(os.path.join(self.bank_dir, fn))
+                        self.durations[name] = w.getnframes() / float(w.getframerate())
+                        w.close()
+                    except (wave.Error, OSError, EOFError):
+                        pass
         if not self.bank_dir or not os.path.isdir(self.bank_dir):
             return
         for fn in sorted(os.listdir(self.bank_dir)):
@@ -281,14 +296,16 @@ class AudioPlayer:
         self.clips = self._list()
 
     def _wait_clip_end(self, limit=10.0):
-        """The megaphone cuts off a playing clip, so speech waits for it. The player state shows a
-        new clip only ~0.25-0.4 s after the play command, so the first second after a play counts
-        as playing too."""
+        """The megaphone cuts off a playing clip, so speech waits for it. Bank clips: until the end
+        computed from the file length (the robot's state topic can report idle too early, seen
+        2026-12-21). Other clips: the state, with the first second after a play counted as playing
+        because the state shows a new clip only ~0.25-0.4 s after the command."""
         t_end = time.time() + limit
         while time.time() < t_end:
             with self.lock:
                 playing = bool(self._state.get("is_playing"))
-            if not playing and time.time() - self._play_t > 1.0:
+            now = time.time()
+            if now >= self._clip_end and not playing and now - self._play_t > 1.0:
                 return
             time.sleep(0.05)
 
@@ -363,6 +380,8 @@ class AudioPlayer:
                         raise RuntimeError("unknown clip " + arg)
                     self._call(API_PLAY, {"unique_id": uid})
                     self._play_t = time.time()
+                    if arg in self.durations:      # ~0.35 s from command to sound, measured
+                        self._clip_end = self._play_t + 0.35 + self.durations[arg]
                 elif kind == "say":
                     took, dur = self._say(arg)
                     self.log("[audio] said %s (%.1f s audio, %.1f s total)" % (os.path.basename(arg), dur, took))

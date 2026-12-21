@@ -146,6 +146,7 @@
         <button data-act="salam">Salam</button>
         <button data-act="stretch">Gərnəş</button>
       </div>
+      <div class="acts" id="sounds"></div>
     </div>
     <div class="card">
       <h2>Kamera</h2>
@@ -212,6 +213,12 @@ function render(s) {
   $("info").textContent = s.info || "";
   $("notes").textContent = (s.notes || []).join(" · ");
   refreshMap(s);
+  const names = (s.audio && s.audio.names) || [], sb = $("sounds");
+  if (sb.dataset.names !== names.join("|")) {
+    sb.dataset.names = names.join("|"); sb.innerHTML = "";
+    names.forEach(n => { const b = document.createElement("button"); b.textContent = "🔊 " + n;
+      b.onclick = () => post("/api/sound", { name: n }); sb.appendChild(b); });
+  }
   const bat = $("p-bat"); bat.querySelector("b").textContent = s.battery == null ? "-" : s.battery + "%" + (s.charging ? " ⚡" : "");
   bat.title = s.battery_ma == null ? "" : (s.battery_ma / 1000).toFixed(1) + " A";
   bat.className = "pill" + (s.battery != null && s.battery < 20 ? " bad" : "");
