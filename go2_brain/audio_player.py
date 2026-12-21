@@ -161,6 +161,7 @@ class AudioPlayer:
         self.ready = threading.Event()
         self.hub = None
         self._state = {}
+        self._play_t = 0.0              # time of the last play command (audio thread only)
         self._st = {"ok": False, "error": "", "last": "", "last_t": 0.0, "played": 0,
                     "dropped": 0, "failed": 0, "megaphone": False, "busy": False}
         self._thread = threading.Thread(target=self._run, name="audio", daemon=True)
@@ -172,7 +173,7 @@ class AudioPlayer:
 
     def play(self, name):
         """Queue a stored clip by bank name. Returns False if the clip is unknown or the queue is full."""
-        if self.ready.is_set() and name not in self.clips:
+        if self.status()["ok"] and name not in self.clips:
             self.log("[audio] unknown clip: " + name)
             return False
         return self._put(("play", name))
@@ -277,9 +278,25 @@ class AudioPlayer:
                 self.log("[audio] upload failed %s: %s" % (fn, e))
         self.clips = self._list()
 
+    def _wait_clip_end(self, limit=10.0):
+        """The megaphone cuts off a playing clip, so speech waits for it. The player state shows a
+        new clip only ~0.25-0.4 s after the play command, so the first second after a play counts
+        as playing too."""
+        t_end = time.time() + limit
+        while time.time() < t_end:
+            with self.lock:
+                playing = bool(self._state.get("is_playing"))
+            if not playing and time.time() - self._play_t > 1.0:
+                return
+            time.sleep(0.05)
+
     def _say(self, path):
         data, dur = wav_bytes(path, self.rate, normalize_db=-3.0)
         parts = _chunks(data)
+        tw = time.time()
+        self._wait_clip_end()
+        if time.time() - tw > 0.1:
+            self.log("[audio] speech waited %.1f s for a clip to end" % (time.time() - tw))
         self._set(megaphone=True)
         t0 = time.time()
         try:
@@ -296,21 +313,30 @@ class AudioPlayer:
                 self._set(megaphone=False)
         return time.time() - t0, dur
 
-    def _run(self):
-        try:
+    def _setup(self):
+        if self.hub is None:
             self._connect()
-            self._call(API_SET_MODE, {"play_mode": "no_cycle"})
-            if self.volume is not None:
-                self.hub.set_volume(self.volume)
-            self._sync_bank()
-            self._set(ok=True, error="")
-            self.log("[audio] ready: %d clips on the robot" % len(self.clips))
-        except Exception as e:  # noqa: BLE001
-            self._set(ok=False, error=str(e))
-            self.log("[audio] not available: %s" % e)
-            return
-        finally:
-            self.ready.set()
+        self._call(API_SET_MODE, {"play_mode": "no_cycle"})
+        if self.volume is not None:
+            self.hub.set_volume(self.volume)
+        self._sync_bank()
+
+    def _run(self):
+        # keep retrying: one timeout at boot (e.g. another client busy) must not leave the robot mute
+        wait = 2.0
+        while True:
+            try:
+                self._setup()
+                self._set(ok=True, error="")
+                self.log("[audio] ready: %d clips on the robot" % len(self.clips))
+                self.ready.set()
+                break
+            except Exception as e:  # noqa: BLE001
+                self._set(ok=False, error=str(e))
+                self.log("[audio] not available (%s), retry in %.0f s" % (e, wait))
+                self.ready.set()             # first attempt done; callers can read status()
+                time.sleep(wait)
+                wait = min(wait * 2, 30.0)
 
         while True:
             t, (kind, arg) = self.q.get()
@@ -325,6 +351,7 @@ class AudioPlayer:
                     if uid is None:
                         raise RuntimeError("unknown clip " + arg)
                     self._call(API_PLAY, {"unique_id": uid})
+                    self._play_t = time.time()
                 elif kind == "say":
                     took, dur = self._say(arg)
                     self.log("[audio] said %s (%.1f s audio, %.1f s total)" % (os.path.basename(arg), dur, took))
@@ -358,20 +385,22 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     p = AudioPlayer(a.iface, a.bank, a.volume, dry_run=a.dry_run, rate=a.rate).start()
-    p.ready.wait(60)
+    t_end = time.time() + 20.0
+    while not p.status()["ok"] and time.time() < t_end:   # covers the first retries
+        time.sleep(0.2)
     if not p.status()["ok"]:
         return 1
     if a.list:
         for name, uid in sorted(p.clips.items()):
             print("%s\t%s" % (uid, name))
-    if a.play:
-        t0 = time.time()
+    t0 = time.time()
+    if a.play:                       # queued back to back, like the control loop would
         p.play(a.play)
-        p.wait_idle(30)
-        print("[audio] play %s done in %.1f s" % (a.play, time.time() - t0))
     if a.say:
         p.say(a.say)
+    if a.play or a.say:
         p.wait_idle(60)
+        print("[audio] done in %.1f s" % (time.time() - t0))
     print("[audio] status:", json.dumps(p.status()))
     return 0
 
