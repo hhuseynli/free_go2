@@ -1,0 +1,868 @@
+"""
+gridnav - tor xəritə (occupancy grid) əsaslı naviqasiya, Go2-nin REAL gövdə forması ilə.
+
+  GridMap      odometriya (dünya) çərçivəsində davamlı xəritə, 5 sm xanalar.
+               LiDAR küyü süzülür: xana yalnız bir neçə nöqtə/kadrla təsdiqlənəndə "maneə" olur və yalnız
+               LiDAR onun arxasını görəndə (şüa oradan keçəndə) silinir -> sərhədlər titrəmir.
+               Arxa kor zonadakı maneələr yadda qalır; robotun gövdəsinin olduğu yer "boş" işarələnir.
+               Diskə yazılır (maps/last.npz) - növbəti dəfə eyni yerdə açılanda istifadə olunur.
+  FOOTPRINT    gövdə forması (yuxarıdan): gövdə+baş, ön ayaqlar, arxa ayaqlar. Duran Go2-də ölçülüb
+               (bud 0.72 rad, diz -1.52 rad): arxa dizlər mərkəzdən ~0.36 m ARXAYA çıxır (döşəmədən ~16 sm),
+               ayaqlar arası gövdə dar (±0.10 m).
+  GridWanderer təsadüfi gəzinti: xəritədə ƏTRAFINDA DÖNMƏYƏ YER OLAN, əlçatan, az gedilmiş yer hədəf seçilir;
+               maneələrdən mümkün qədər uzaq keçən yol (naviqasiya funksiyası, Dijkstra) qurulur; DWA həmin
+               yolla gedir - künclərə düz yox, geniş qövslə, açıq tərəfdən girir. Dönməyə yer olmayan dar cibə
+               hədəf seçilmədiyi üçün robot dalana girmir. Geri getmək yalnız son çarədir (ağır cərimə).
+  check_cmd    son təhlükəsizlik yoxlaması (gəzinti və joystik üçün): əmr 0.8 s ərzində gövdə formasına görə
+               maneəyə dəyəcəksə azaldılır/kəsilir; çox yaxın xam LiDAR nöqtələri (insan) - təcili dayanma.
+
+Koordinatlar: dünya - odometriya (X, Y), gövdə - X irəli, Y sola. Python 3.8 / numpy 1.17 / scipy 1.3 / cv2 4.1.
+"""
+import math
+import os
+import random
+import time
+
+import cv2
+import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import dijkstra
+
+RES = 0.05
+OBS_MIN_H, OBS_MAX_H = 0.10, 0.75     # döşəmədən bu hündürlükdəki nöqtələr maneədir
+LIDAR_X = 0.28                         # L1 başdadır, gövdə mərkəzindən ~0.28 m qabaqda
+
+# (x0, x1, yarı-en) - gövdə koordinatlarında düzbucaqlılar; birləşməsi robotun yuxarıdan formasıdır
+FOOTPRINT = (
+    (-0.24, 0.33, 0.10),     # gövdə + baş (LiDAR)
+    (0.00, 0.28, 0.165),     # ön ayaqlar: diz (+0.05) .. bud mühərriki, addım yellənməsi ilə
+    (-0.39, -0.11, 0.165),   # arxa ayaqlar: arxaya çıxan dizlər (-0.36) .. addım
+)
+R_CIRC = max(math.hypot(x, hw) for x0, x1, hw in FOOTPRINT for x in (x0, x1))   # yerində dönmə radiusu ~0.42
+HALF_W = max(hw for _, _, hw in FOOTPRINT)                                         # 0.165
+R_PASS = HALF_W + 0.03     # yol bu qədər genişlikdən keçə bilər (mərkəzdən maneəyə)
+R_TURN = R_CIRC + 0.03     # hədəf nöqtəsində yerində dönmək mümkün olsun
+R_PREF = 0.65              # yol maneədən bu qədər uzaq olmağa çalışır
+
+
+def wrap(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def fp_contains(bx, by, pad=0.0):
+    m = np.zeros(np.shape(bx), bool)
+    for x0, x1, hw in FOOTPRINT:
+        m |= (bx > x0 - pad) & (bx < x1 + pad) & (np.abs(by) < hw + pad)
+    return m
+
+
+def fp_samples(spacing=0.05, pad=0.0):
+    """Gövdə sahəsini (kənarlar daxil) örtən nöqtələr."""
+    out = []
+    for x0, x1, hw in FOOTPRINT:
+        xa, xb, h = x0 - pad, x1 + pad, hw + pad
+        nx = int(math.ceil((xb - xa) / spacing)) + 1
+        ny = int(math.ceil(2 * h / spacing)) + 1
+        X, Y = np.meshgrid(np.linspace(xa, xb, nx), np.linspace(-h, h, ny))
+        out.append(np.stack([X.ravel(), Y.ravel()], 1))
+    p = np.concatenate(out)
+    _, i = np.unique(np.round(p / 0.01).astype(np.int32), axis=0, return_index=True)
+    return p[np.sort(i)].astype(np.float32)
+
+
+def fp_outline():
+    """Panel üçün gövdə konturu (çoxbucaqlı), gövdə koordinatlarında."""
+    s = 0.005
+    xs, ys = np.arange(-0.45, 0.40, s), np.arange(-0.22, 0.22, s)
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    m = fp_contains(X, Y).astype(np.uint8)
+    res = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cnt = max(res[-2], key=cv2.contourArea)[:, 0, :]          # (col=iy, row=ix)
+    return [[round(float(xs[r]), 3), round(float(ys[c]), 3)] for c, r in cnt]
+
+
+FP_PTS = fp_samples(0.05)        # xəritədə gövdəni işarələmək
+# Planlaşdırma üçün seyrək (8 sm) nöqtələr kifayətdir: yoxlama məsafə sahəsi ilə (d < ehtiyat + 2.5 sm) aparılır,
+# nöqtələr arası boşluq ən çox ~4 sm-dir. Son yoxlama (check_cmd, ehtiyat 0) üçün sıx 4 sm-lik dəst.
+FP_PLAN = fp_samples(0.08)
+FP_FINE = fp_samples(0.04)
+FP_OUTLINE = fp_outline()
+
+
+def _first_per_bin(b, r, nb, largest=False):
+    """Hər qutu üçün ən kiçik (və ya ən böyük) r - np.minimum.at-dan çox sürətli."""
+    out = np.full(nb, -1.0 if largest else np.inf, np.float32)
+    if len(b) == 0:
+        return out
+    o = np.lexsort((-r if largest else r, b))
+    bs = b[o]
+    first = np.ones(len(bs), bool)
+    first[1:] = bs[1:] != bs[:-1]
+    out[bs[first]] = r[o][first]
+    return out
+
+
+def _shift(a, sx, sy):
+    out = np.zeros_like(a)
+    n0, n1 = a.shape
+    xs, xd = (slice(sx, n0), slice(0, n0 - sx)) if sx >= 0 else (slice(0, n0 + sx), slice(-sx, n0))
+    ys, yd = (slice(sy, n1), slice(0, n1 - sy)) if sy >= 0 else (slice(0, n1 + sy), slice(-sy, n1))
+    out[xd, yd] = a[xs, ys]
+    return out
+
+
+# =============================================================================
+class GridMap:
+    OCC_T = 2.0        # bu qədər "dəlil" - maneə (bir küy nöqtəsi = 1)
+    EV_MAX = 8.0
+    DECAY = 0.7        # boş görünən kadrda dəlil bu qədər azalır (~0.4 s-də silinir)
+    MAX_RANGE = 5.0
+    NB = 720           # polar qutular (0.5°)
+    VISIT = 4          # ziyarət xəritəsi 4 xana = 20 sm
+
+    def __init__(self, size_m=40.0):
+        self.n = int(round(size_m / RES)) // self.VISIT * self.VISIT
+        self.clear()
+
+    def clear(self):
+        n = self.n
+        self.ev = np.zeros((n, n), np.float32)
+        self.known = np.zeros((n, n), bool)
+        self.visit = np.zeros((n // self.VISIT, n // self.VISIT), np.float32)
+        self.ox = self.oy = None
+        self.ground_z = None
+        self.ground_tilt = (0.0, 0.0)
+        self.src = None
+        self.version = 0
+        self.virtual = []          # [(x, y, bitmə vaxtı)] - LiDAR-ın görmədiyi maneələr (şüşə və s.)
+        self.pose = None
+        self.trail = []
+
+    # ---------------------------------------------------------------- koordinatlar
+    def cell(self, x, y):
+        return int(math.floor((x - self.ox) / RES)), int(math.floor((y - self.oy) / RES))
+
+    def _keep_inside(self, x, y):
+        if self.ox is None:
+            self.ox = x - self.n * RES / 2
+            self.oy = y - self.n * RES / 2
+            return
+        m = int(7.0 / RES)
+        ix, iy = self.cell(x, y)
+        if m <= ix < self.n - m and m <= iy < self.n - m:
+            return
+        q = self.VISIT
+        sx = (ix - self.n // 2) // q * q
+        sy = (iy - self.n // 2) // q * q
+        self.ev = _shift(self.ev, sx, sy)
+        self.known = _shift(self.known, sx, sy)
+        self.visit = _shift(self.visit, sx // q, sy // q)
+        self.ox += sx * RES
+        self.oy += sy * RES
+
+    # ---------------------------------------------------------------- yeniləmə
+    def update(self, pts, pose, now=None):
+        """pts: (N,3) dünya çərçivəsində LiDAR nöqtələri; pose: (x, y, yaw[, mənbə]) kadr anında."""
+        x, y, yaw = pose[0], pose[1], pose[2]
+        src = pose[3] if len(pose) > 3 else None
+        if src != self.src:
+            if self.src is not None:
+                self.clear()
+            self.src = src
+        if self.pose is not None and math.hypot(x - self.pose[0], y - self.pose[1]) > 1.0:
+            self.trail = []                  # odometriya sıçradı
+        self._keep_inside(x, y)
+        self.pose = (x, y, yaw)
+        if pts is not None and len(pts):
+            self._integrate(np.asarray(pts, np.float32), x, y, yaw)
+        self._mark_body(x, y, yaw)
+        self.version += 1
+
+    def _integrate(self, pts, x, y, yaw):
+        if len(pts) > 40000:
+            pts = pts[np.random.choice(len(pts), 40000, replace=False)]
+        dx, dy = pts[:, 0] - x, pts[:, 1] - y
+        r = np.hypot(dx, dy)
+        self._fit_ground(pts[:, 2], dx, dy, r)
+        if self.ground_z is None:
+            return
+        a, b = self.ground_tilt
+        h = pts[:, 2] - (self.ground_z + a * dx + b * dy)
+        c, s = math.cos(yaw), math.sin(yaw)
+        bx, by = c * dx + s * dy, -s * dx + c * dy
+        lx, ly = x + LIDAR_X * c, y + LIDAR_X * s
+        pr = np.hypot(pts[:, 0] - lx, pts[:, 1] - ly).astype(np.float32)
+        inr = (r < self.MAX_RANGE) & ~fp_contains(bx, by, 0.05)       # öz gövdəsi (ayaqlar) maneə deyil
+        # LiDAR-ın düz altındakı döşəmə: şüa dik aşağıdır, məsafə xətası hündürlük xətasına çevrilir
+        # (real kadrlarda burnun 5-12 sm qabağında döşəmə 14 sm-ə qədər "qalxır") -> yaxında hədd yüksəkdir
+        obs = inr & (h > OBS_MIN_H + 0.006 / np.maximum(pr, 0.02)) & (h < OBS_MAX_H)
+        ret = inr & (h < OBS_MAX_H)                                     # döşəmə də daxil: şüa ora qədər boşdur
+
+        # --- polar görünürlük: hər 0.5°-də ən yaxın maneə və ən uzaq qayıdış (LiDAR mövqeyindən)
+        pa = np.arctan2(pts[:, 1] - ly, pts[:, 0] - lx)
+        pb = (((pa + math.pi) / (2 * math.pi)) * self.NB).astype(np.int32) % self.NB
+        r_obs = _first_per_bin(pb[obs], pr[obs], self.NB)
+        r_ret = _first_per_bin(pb[ret], pr[ret], self.NB, largest=True)
+        r_obs_w = r_obs.copy()
+        for k in (-2, -1, 1, 2):                                        # qonşu şüalar da (nazik maneələr)
+            r_obs_w = np.minimum(r_obs_w, np.roll(r_obs, k))
+        free_r = np.minimum(r_obs_w - 0.08, r_ret * 0.9)
+
+        # --- boş görünən xanalarda dəlil azalır
+        R = int(self.MAX_RANGE / RES)
+        ix, iy = self.cell(lx, ly)
+        i0, i1 = max(ix - R, 0), min(ix + R, self.n)
+        j0, j1 = max(iy - R, 0), min(iy + R, self.n)
+        gx = self.ox + (np.arange(i0, i1, dtype=np.float32) + 0.5) * RES - lx
+        gy = self.oy + (np.arange(j0, j1, dtype=np.float32) + 0.5) * RES - ly
+        ca = np.arctan2(gy[None, :], gx[:, None])
+        cr = np.hypot(gx[:, None], gy[None, :])
+        cb = (((ca + math.pi) / (2 * math.pi)) * self.NB).astype(np.int32) % self.NB
+        fm = cr < free_r[cb]
+        sub = self.ev[i0:i1, j0:j1]
+        sub[fm] *= self.DECAY
+        self.known[i0:i1, j0:j1] |= fm
+
+        # --- maneə nöqtələri: dəlil artır
+        if obs.any():
+            ox_ = ((pts[obs, 0] - self.ox) / RES).astype(np.int32)
+            oy_ = ((pts[obs, 1] - self.oy) / RES).astype(np.int32)
+            ok = (ox_ >= 0) & (ox_ < self.n) & (oy_ >= 0) & (oy_ < self.n)
+            u, cnt = np.unique(ox_[ok] * self.n + oy_[ok], return_counts=True)
+            evf = self.ev.reshape(-1)
+            # tək nöqtə (küy ola bilər) az dəlildir; eyni kadrda bir xanaya 2+ nöqtə - real səth
+            add = np.where(cnt >= 2, np.minimum(cnt, 4), 0.4).astype(np.float32)
+            evf[u] = np.minimum(evf[u] + add, self.EV_MAX)
+            self.known.reshape(-1)[u] = True
+
+    def _fit_ground(self, z, dx, dy, r):
+        """Döşəmənin hündürlüyü: hər 25 sm-lik sahənin ən aşağı nöqtələri (10-cu persentil) -> medianı, zamanla hamarlanır.
+        - Yaxın məsafədə L1-in nöqtələri döşəmədən AŞAĞI da düşür (küy): sadə "ən aşağı 5%" döşəməni ~3 sm aşağı
+          göstərirdi və uzaq döşəmə küyü 10 sm həddi keçib maneə görünürdü (şüa kimi zolaqlar).
+        - Döşəmə real ölçüdə düzdür (<1°); bir kadr (0.07 s) ətrafın yalnız bir hissəsini görür və ondan meyl
+          hesablamaq ±3° "yırğalanırdı" - ona görə meyl hesablanmır, yalnız hündürlük."""
+        sel = (r > 0.3) & (r < 3.0)
+        if sel.sum() < 300:
+            return
+        zz, ax, ay = z[sel], dx[sel], dy[sel]
+        ci = np.floor(ax / 0.25).astype(np.int64) * 100000 + np.floor(ay / 0.25).astype(np.int64)
+        o = np.lexsort((zz, ci))
+        cs = ci[o]
+        starts = np.flatnonzero(np.r_[True, cs[1:] != cs[:-1]])
+        cnt = np.diff(np.r_[starts, len(cs)])
+        good = cnt >= 12
+        if good.sum() < 4:
+            return
+        lows = zz[o[starts[good] + (cnt[good] * 0.1).astype(int)]]
+        if self.ground_z is not None:                       # qutu üstü və s. - əvvəlki döşəmədən çox yuxarı sahələr
+            near = lows[np.abs(lows - self.ground_z) < 0.10]
+            lows = near if len(near) >= 4 else lows
+        g = float(np.median(lows))
+        if self.ground_z is None or abs(g - self.ground_z) > 0.25:
+            self.ground_z = g
+        else:
+            self.ground_z = 0.9 * self.ground_z + 0.1 * g
+
+    def _mark_body(self, x, y, yaw):
+        c, s = math.cos(yaw), math.sin(yaw)
+        wx = x + c * FP_PTS[:, 0] - s * FP_PTS[:, 1]
+        wy = y + s * FP_PTS[:, 0] + c * FP_PTS[:, 1]
+        ix = ((wx - self.ox) / RES).astype(np.int32)
+        iy = ((wy - self.oy) / RES).astype(np.int32)
+        ok = (ix >= 0) & (ix < self.n) & (iy >= 0) & (iy < self.n)
+        self.ev[ix[ok], iy[ok]] = 0.0
+        self.known[ix[ok], iy[ok]] = True
+        vx, vy = self.cell(x, y)
+        self.visit[vx // self.VISIT, vy // self.VISIT] += 0.1
+        if not self.trail or math.hypot(x - self.trail[-1][0], y - self.trail[-1][1]) > 0.1:
+            self.trail = (self.trail + [(x, y)])[-3000:]
+
+    def add_virtual(self, pts_world, now, ttl=40.0):
+        """LiDAR-ın görmədiyi, amma robotu saxlayan maneə (şüşə, alçaq əşya): müvəqqəti əlavə olunur."""
+        self.virtual = [v for v in self.virtual if v[2] > now] + [(float(a), float(b), now + ttl) for a, b in pts_world]
+
+    def occupied(self):
+        return self.ev >= self.OCC_T
+
+    # ---------------------------------------------------------------- lokal görünüş
+    def local(self, x, y, now, half=3.5):
+        ix, iy = self.cell(x, y)
+        h = int(half / RES)
+        i0, j0 = max(ix - h, 0), max(iy - h, 0)
+        i1, j1 = min(ix + h, self.n), min(iy + h, self.n)
+        occ = self.ev[i0:i1, j0:j1] >= self.OCC_T
+        self.virtual = [v for v in self.virtual if v[2] > now]
+        if self.virtual:
+            occ = occ.copy()
+            for vx, vy, _ in self.virtual:
+                a, b = int((vx - self.ox) / RES) - i0, int((vy - self.oy) / RES) - j0
+                if 0 <= a < occ.shape[0] and 0 <= b < occ.shape[1]:
+                    occ[a, b] = True
+        return LocalView(self.ox + i0 * RES, self.oy + j0 * RES, occ, self.known[i0:i1, j0:j1].copy())
+
+    # ---------------------------------------------------------------- saxlama / şəkil
+    def save(self, path):
+        if self.ox is None:
+            return
+        tmp = path + ".tmp.npz"
+        np.savez_compressed(tmp, ev=self.ev.astype(np.float16), known=self.known, visit=self.visit.astype(np.float16),
+                            meta=np.array([self.ox, self.oy, self.ground_z or 0.0, RES]),
+                            src=np.array([str(self.src)]), trail=np.array(self.trail[-3000:], np.float32).reshape(-1, 2))
+        os.replace(tmp, path)
+
+    def load(self, path):
+        z = np.load(path)
+        if z["ev"].shape != self.ev.shape or abs(float(z["meta"][3]) - RES) > 1e-6:
+            raise ValueError("xəritə ölçüsü uyğun gəlmir")
+        self.ev = z["ev"].astype(np.float32)
+        self.known = z["known"].astype(bool)
+        self.visit = z["visit"].astype(np.float32)
+        self.ox, self.oy = float(z["meta"][0]), float(z["meta"][1])
+        self.ground_z = float(z["meta"][2]) or None
+        self.src = str(z["src"][0])
+        self.trail = [tuple(p) for p in z["trail"].tolist()]
+        self.version += 1
+
+    def match_score(self, pts, pose):
+        """Yüklənmiş xəritə bu yerə uyğundurmu? Hazırkı maneə nöqtələrinin xəritədəki maneələrə düşən payı."""
+        if self.ground_z is None or pts is None or len(pts) < 200:
+            return None
+        a, b = self.ground_tilt
+        h = pts[:, 2] - (self.ground_z + a * (pts[:, 0] - pose[0]) + b * (pts[:, 1] - pose[1]))
+        d = np.hypot(pts[:, 0] - pose[0], pts[:, 1] - pose[1])
+        p = pts[(h > OBS_MIN_H) & (h < OBS_MAX_H) & (d > 0.6) & (d < 4.0)]
+        if len(p) < 100:
+            return None
+        occ = cv2.dilate(self.occupied().astype(np.uint8), np.ones((3, 3), np.uint8))
+        ix = ((p[:, 0] - self.ox) / RES).astype(np.int32)
+        iy = ((p[:, 1] - self.oy) / RES).astype(np.int32)
+        ok = (ix >= 0) & (ix < self.n) & (iy >= 0) & (iy < self.n)
+        if ok.sum() < 100:
+            return 0.0
+        return float(occ[ix[ok], iy[ok]].mean())
+
+    def render(self, path=None, goal=None, max_px=900):
+        """Bütün bilinən xəritənin PNG şəkli: boş - boz, maneə - ağ, getdiyi yer - mavi çalar, yol, hədəf, robot."""
+        if self.ox is None or not self.known.any():
+            img = np.full((120, 240, 3), 30, np.uint8)
+            cv2.putText(img, "xerite bos", (40, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (160, 160, 160), 1)
+            return cv2.imencode(".png", img)[1].tobytes()
+        ks = np.where(self.known.any(1))[0]
+        js = np.where(self.known.any(0))[0]
+        pad = 10
+        i0, i1 = max(ks[0] - pad, 0), min(ks[-1] + pad + 1, self.n)
+        j0, j1 = max(js[0] - pad, 0), min(js[-1] + pad + 1, self.n)
+        kn = self.known[i0:i1, j0:j1]
+        oc = self.ev[i0:i1, j0:j1] >= self.OCC_T
+        vis = np.kron(self.visit, np.ones((self.VISIT, self.VISIT), np.float32))[i0:i1, j0:j1]
+        img = np.zeros(kn.shape + (3,), np.uint8)
+        img[:] = (38, 33, 30)                                      # BGR: bilinməyən
+        img[kn] = (78, 70, 64)                                     # boş
+        v = np.clip(vis / 3.0, 0, 1)[..., None] * kn[..., None]
+        img = (img * (1 - 0.45 * v) + np.array([200, 120, 40]) * 0.45 * v).astype(np.uint8)
+        img[oc] = (235, 235, 235)                                  # maneə
+        # şəkil: X sağa, Y yuxarı -> (sətir = -Y, sütun = X)
+        img = np.ascontiguousarray(np.transpose(img, (1, 0, 2))[::-1])
+        H, W = img.shape[:2]
+        k = max(1, min(4, max_px // max(H, W)))
+        img = cv2.resize(img, (W * k, H * k), interpolation=cv2.INTER_NEAREST)
+
+        def P(x, y):
+            return (int(((x - self.ox) / RES - i0) * k), int((H - ((y - self.oy) / RES - j0)) * k))
+        if len(self.trail) > 1:
+            cv2.polylines(img, [np.array([P(a, b) for a, b in self.trail[-1500:]], np.int32)], False, (200, 160, 60), 1)
+        if path is not None and len(path) > 1:
+            cv2.polylines(img, [np.array([P(a, b) for a, b in path], np.int32)], False, (238, 211, 34), 2)
+        if goal is not None:
+            cv2.circle(img, P(*goal), max(4, 2 * k), (94, 197, 34), -1)
+        if self.pose is not None:
+            x, y, yaw = self.pose
+            c, s = math.cos(yaw), math.sin(yaw)
+            poly = np.array([P(x + c * a - s * b, y + s * a + c * b) for a, b in FP_OUTLINE], np.int32)
+            cv2.fillPoly(img, [poly], (0, 196, 245))
+            cv2.line(img, P(x, y), P(x + 0.5 * c, y + 0.5 * s), (0, 0, 0), 2)
+        return cv2.imencode(".png", img)[1].tobytes()
+
+
+# =============================================================================
+class LocalView:
+    """Robot ətrafında xəritə kəsiyi + maneəyə məsafə sahəsi (planlaşdırma üçün)."""
+
+    def __init__(self, ox, oy, occ, known):
+        self.ox, self.oy, self.occ, self.known = ox, oy, occ, known
+        self.n0, self.n1 = occ.shape
+        if occ.any():
+            self.dist = cv2.distanceTransform((~occ).astype(np.uint8), cv2.DIST_L2, 5).astype(np.float32) * RES
+        else:
+            self.dist = np.full(occ.shape, 10.0, np.float32)
+
+    def idx(self, wx, wy):
+        ix = np.floor((wx - self.ox) / RES).astype(np.int32)
+        iy = np.floor((wy - self.oy) / RES).astype(np.int32)
+        inside = (ix >= 0) & (ix < self.n0) & (iy >= 0) & (iy < self.n1)
+        return np.clip(ix, 0, self.n0 - 1), np.clip(iy, 0, self.n1 - 1), inside
+
+    def dist_at(self, wx, wy):
+        ix, iy, inside = self.idx(wx, wy)
+        return np.where(inside, self.dist[ix, iy], 10.0)
+
+    def known_at(self, wx, wy):
+        ix, iy, inside = self.idx(wx, wy)
+        return np.where(inside, self.known[ix, iy], False)
+
+    def ray(self, x, y, angles, max_r=4.0, step=0.025):
+        """Hər bucaq üçün mərkəzdən ilk maneə xanasına qədər məsafə."""
+        rs = np.arange(step, max_r + 1e-6, step, dtype=np.float32)
+        wx = x + np.cos(angles)[:, None] * rs[None]
+        wy = y + np.sin(angles)[:, None] * rs[None]
+        ix, iy, inside = self.idx(wx, wy)
+        hit = inside & self.occ[ix, iy]
+        first = np.where(hit.any(1), hit.argmax(1), len(rs) - 1)
+        return rs[first]
+
+
+def footprint_collides(view, xs, ys, ths, margin, pts=FP_PTS, unknown_blocks=False):
+    """xs/ys/ths (...,) pozalar -> (...) bool: gövdə maneəyə (margin daxilində) dəyirmi.
+    Hazırda artıq maneəyə çox yaxın olan gövdə nöqtələri yalnız DAHA da yaxınlaşanda sayılır (çıxa bilsin)."""
+    c, s = np.cos(ths)[..., None], np.sin(ths)[..., None]
+    wx = xs[..., None] + c * pts[:, 0] - s * pts[:, 1]
+    wy = ys[..., None] + s * pts[:, 0] + c * pts[:, 1]
+    d = view.dist_at(wx, wy)
+    thr = margin + RES / 2
+    bad = d < thr
+    if unknown_blocks:
+        bad |= ~view.known_at(wx, wy)
+    return bad, d
+
+
+# =============================================================================
+class GridWanderer:
+    DT = 0.2
+    ACCEL = 0.6
+    MARGIN = 0.03        # planlaşdırmada gövdədən maneəyə minimum ehtiyat
+    TURN_FREE = 1.0      # s
+    GOAL_MIN, GOAL_MAX = 1.2, 3.2
+    REV_V = 0.12
+
+    def __init__(self, grid):
+        self.grid = grid
+        self.msg = ""
+        self.reset()
+
+    def reset(self):
+        self.goal = None
+        self.goal_t = 0.0
+        self.field = None         # hədəfə qalan yol (naviqasiya funksiyası), lokal görünüşdə
+        self.field_view = None
+        self.field_t = 0.0
+        self.path = []
+        self.last_w = 0.0
+        self.spin_dir = 0
+        self.spin_until = 0.0
+        self.stuck_acc = 0.0
+        self.last_v = 0.0
+        self.last_t = None
+        self.arc = []
+        self.rev_t = 0.0
+        self.fail_goals = []
+        self.no_goal_t = 0.0
+        self.backing = False
+        self._turn_chk_t = 0.0
+
+    # ---------------------------------------------------------------- naviqasiya funksiyası
+    @staticmethod
+    def _costs(view):
+        d = view.dist
+        trav = d >= R_PASS
+        pen = np.clip((R_PREF - d) / (R_PREF - R_PASS), 0.0, 1.0) ** 2
+        cost = 1.0 + 4.0 * pen + 0.5 * (~view.known)
+        return trav, cost.astype(np.float32)
+
+    @staticmethod
+    def _dijkstra(trav, cost, src_cells):
+        n0, n1 = trav.shape
+        idx = np.arange(n0 * n1).reshape(n0, n1)
+        rows, cols, ws = [], [], []
+        for di, dj, L in ((1, 0, 1.0), (0, 1, 1.0), (1, 1, 1.4142), (1, -1, 1.4142)):
+            a0, a1 = max(0, -di), n0 - max(0, di)
+            b0, b1 = max(0, -dj), n1 - max(0, dj)
+            ta, tb = trav[a0:a1, b0:b1], trav[a0 + di:a1 + di, b0 + dj:b1 + dj]
+            ok = ta & tb
+            rows.append(idx[a0:a1, b0:b1][ok])
+            cols.append(idx[a0 + di:a1 + di, b0 + dj:b1 + dj][ok])
+            ws.append((L * RES * 0.5 * (cost[a0:a1, b0:b1] + cost[a0 + di:a1 + di, b0 + dj:b1 + dj]))[ok])
+        G = coo_matrix((np.concatenate(ws), (np.concatenate(rows), np.concatenate(cols))), shape=(n0 * n1, n0 * n1)).tocsr()
+        D = dijkstra(G, directed=False, indices=[i * n1 + j for i, j in src_cells], min_only=True) \
+            if _DIJ_MIN_ONLY else dijkstra(G, directed=False, indices=[i * n1 + j for i, j in src_cells]).min(0)
+        return D.reshape(n0, n1).astype(np.float32)
+
+    def _robot_trav(self, view, trav, x, y, yaw):
+        """Robotun olduğu xanalar həmişə keçiləndir (dar yerdə dayansa belə oradan yol tapılsın)."""
+        c, s = math.cos(yaw), math.sin(yaw)
+        ix, iy, ins = view.idx(x + c * FP_PTS[:, 0] - s * FP_PTS[:, 1], y + s * FP_PTS[:, 0] + c * FP_PTS[:, 1])
+        trav = trav.copy()
+        trav[ix[ins], iy[ins]] = True
+        rx, ry, _ = view.idx(np.array([x]), np.array([y]))
+        trav[rx[0], ry[0]] = True
+        return trav, (int(rx[0]), int(ry[0]))
+
+    def _pick_goal(self, view, x, y, yaw, now):
+        trav, cost = self._costs(view)
+        trav, rc = self._robot_trav(view, trav, x, y, yaw)
+        D = self._dijkstra(trav, cost, [rc])
+        st = 3
+        sl = (slice(st // 2, None, st), slice(st // 2, None, st))
+        ii, jj = np.meshgrid(np.arange(view.n0)[sl[0]], np.arange(view.n1)[sl[1]], indexing="ij")
+        wx = view.ox + (ii + 0.5) * RES
+        wy = view.oy + (jj + 0.5) * RES
+        e = np.hypot(wx - x, wy - y)
+        dd, kn, Dg = view.dist[sl], view.known[sl], D[sl]
+        g = self.grid
+        vi = g.visit[np.clip(((wx - g.ox) / RES).astype(int) // g.VISIT, 0, g.visit.shape[0] - 1),
+                     np.clip(((wy - g.oy) / RES).astype(int) // g.VISIT, 0, g.visit.shape[1] - 1)]
+        # Dar ciblər (dalanlar) də hədəf ola bilər - robot ora girir, sonra səlis geri çıxır (bax: _backout)
+        for need, lo in ((R_PASS + 0.05, self.GOAL_MIN), (R_PASS + 0.05, 0.7), (R_PASS + 0.03, 0.5)):
+            cand = (dd >= need) & kn & np.isfinite(Dg) & (e >= lo) & (e <= self.GOAL_MAX) & (Dg < 3.0 * e + 1.0)
+            for fx, fy in self.fail_goals:
+                cand &= np.hypot(wx - fx, wy - fy) > 0.8
+            if cand.any():
+                break
+        else:
+            return False
+        fwd = np.cos(np.arctan2(wy - y, wx - x) - yaw)
+        score = (1.0 * np.exp(-vi / 2.0) + 0.35 * fwd + 0.3 * np.minimum(dd, 1.2) / 1.2 + 0.3 * e / self.GOAL_MAX
+                 + 0.6 * np.random.random(dd.shape))
+        score[~cand] = -1e9
+        k = np.unravel_index(int(np.argmax(score)), score.shape)
+        self.goal = (float(wx[k]), float(wy[k]))
+        self.goal_t = now
+        self.field = None
+        return True
+
+    def _update_field(self, view, x, y, yaw, now):
+        gx, gy = self.goal
+        trav, cost = self._costs(view)
+        trav, _ = self._robot_trav(view, trav, x, y, yaw)
+        gi, gj, ins = view.idx(np.array([gx]), np.array([gy]))
+        if not ins[0]:
+            return False
+        trav[gi[0], gj[0]] = True
+        self.field = self._dijkstra(trav, cost, [(int(gi[0]), int(gj[0]))])
+        self.field_view = view
+        self.field_t = now
+        return True
+
+    def _path(self, view, x, y, n=160):
+        """Robotdan hədəfə: naviqasiya funksiyasının ən sürətli enişi."""
+        F = self.field
+        ix, iy, ins = view.idx(np.array([x]), np.array([y]))
+        if not ins[0] or not np.isfinite(F[ix[0], iy[0]]):
+            return []
+        i, j = int(ix[0]), int(iy[0])
+        out = [(x, y)]
+        for _ in range(n):
+            best, bi, bj = F[i, j], i, j
+            for di in (-1, 0, 1):
+                for dj in (-1, 0, 1):
+                    a, b = i + di, j + dj
+                    if 0 <= a < view.n0 and 0 <= b < view.n1 and F[a, b] < best:
+                        best, bi, bj = F[a, b], a, b
+            if (bi, bj) == (i, j):
+                break
+            i, j = bi, bj
+            out.append((view.ox + (i + 0.5) * RES, view.oy + (j + 0.5) * RES))
+        return out
+
+    # ---------------------------------------------------------------- əsas addım
+    def step(self, view, pose, speed, now, vel=None):
+        x, y, yaw = pose[0], pose[1], pose[2]
+        dt = 0.1 if self.last_t is None else min(max(now - self.last_t, 0.0), 0.5)
+        self.last_t = now
+
+        # ilişmə: irəli əmr var, robot getmir (LiDAR-ın görmədiyi maneə) -> qabağa müvəqqəti maneə qoy
+        if vel is not None and self.last_v > 0.05 and abs(vel[0]) < 0.03:
+            self.stuck_acc += dt
+        else:
+            self.stuck_acc = max(0.0, self.stuck_acc - dt)
+        if self.stuck_acc > 2.0:
+            self.stuck_acc = 0.0
+            c, s = math.cos(yaw), math.sin(yaw)
+            vp = [(x + c * a - s * b, y + s * a + c * b) for a in (0.38, 0.42) for b in np.arange(-0.15, 0.16, 0.05)]
+            self.grid.add_virtual(vp, now)
+            if self.goal is not None:
+                self.fail_goals = (self.fail_goals + [self.goal])[-5:]
+            self.goal = None
+            self.msg = "qabaqda görünməyən maneə - başqa yol"
+
+        # hədəf
+        if self.goal is not None:
+            # hədəfə yaxınlaşanda (yol < 0.9 m) növbəti hədəf seçilir - robot dayanmadan, səlis davam edir
+            if self._here(view, x, y) < 0.9 or now - self.goal_t > 30.0:
+                self.goal = None
+        if self.goal is None:
+            if now - self.no_goal_t > 1.0 or self.no_goal_t == 0.0:
+                if not self._pick_goal(view, x, y, yaw, now):
+                    self.no_goal_t = now
+        if self.goal is not None and (self.field is None or now - self.field_t > 0.5):
+            if not self._update_field(view, x, y, yaw, now):
+                self.goal = None
+        F = self.field if self.goal is not None else None
+        if F is not None and self.field_view is not view:
+            # sahə köhnə görünüşdə hesablanıb - koordinat sürüşməsi yoxdur (eyni xəritə), indeksləri uyğunlaşdır
+            fv = self.field_view
+            di, dj = int(round((fv.ox - view.ox) / RES)), int(round((fv.oy - view.oy) / RES))
+            F = _shift_into(F, di, dj, view.occ.shape)
+        if F is not None:
+            self.path = self._path(view, x, y) if F is self.field else self._path_on(F, view, x, y)
+            ix, iy, ins = view.idx(np.array([x]), np.array([y]))
+            here = float(F[ix[0], iy[0]]) if ins[0] else np.inf
+            if not np.isfinite(here):
+                self.fail_goals = (self.fail_goals + [self.goal])[-5:]
+                self.goal, F = None, None
+        else:
+            self.path = []
+
+        # --- DWA namizədləri
+        wz_max = 0.5 + 0.7 * speed
+        vs = speed * np.array([0.0, 0.25, 0.5, 0.75, 1.0], np.float32)
+        ws = np.linspace(-wz_max, wz_max, 13).astype(np.float32)
+        V, W = [a.ravel() for a in np.meshgrid(vs, ws)]
+        rv, rw = np.meshgrid(np.array([-0.08, -0.15, -0.22], np.float32), np.linspace(-0.6, 0.6, 7).astype(np.float32))
+        V = np.concatenate([V, rv.ravel()])
+        W = np.concatenate([W, rw.ravel()])
+        horizon = max(2.0, 1.2 / max(speed, 0.1))
+        T = int(round(horizon / self.DT))
+        t = np.arange(1, T + 1, dtype=np.float32) * self.DT
+        th = W[:, None] * t[None]
+        small = np.abs(W) < 1e-3
+        Ws = np.where(small, 1.0, W)[:, None]
+        bx = np.where(small[:, None], V[:, None] * t[None], V[:, None] / Ws * np.sin(th))
+        by = np.where(small[:, None], 0.0, V[:, None] / Ws * (1.0 - np.cos(th)))
+        c, s = math.cos(yaw), math.sin(yaw)
+        X, Y, TH = x + c * bx - s * by, y + s * bx + c * by, yaw + th
+
+        bad, d = footprint_collides(view, X, Y, TH, self.MARGIN, pts=FP_PLAN)
+        # hazırda çox yaxın olan gövdə nöqtələri: yalnız daha da yaxınlaşma qadağandır
+        _, d0 = footprint_collides(view, np.array(x), np.array(y), np.array(yaw), self.MARGIN, pts=FP_PLAN)
+        bad &= (d0 >= self.MARGIN + RES / 2)[None, None, :] | (d < d0[None, None, :] - 0.01)
+        rev = V < 0
+        if rev.any():                     # geri: LiDAR arxanı görmür - yalnız bilinən (görülmüş/keçilmiş) yerlər
+            ub, _ = footprint_collides(view, X[rev], Y[rev], TH[rev], self.MARGIN, pts=FP_PLAN, unknown_blocks=True)
+            bad[rev] |= ub & ~(d0 < self.MARGIN + RES / 2)[None, None, :]
+        coll = bad.any(-1)                                                    # (C,T)
+        first = np.where(coll.any(1), coll.argmax(1), T)
+        ttc = np.where(first < T, first * self.DT, np.inf)
+        mask = np.arange(T)[None] < first[:, None]
+        dmin = np.where(mask, d.min(-1), 9.0).min(1)
+        travel = np.abs(V) * np.minimum(ttc, horizon)
+        brake = V * V / (2 * self.ACCEL) + 0.1
+        fwd = V > 0.02
+        ok = np.where(fwd, (ttc == np.inf) | (travel >= brake + 0.1),
+                      np.where(rev, ttc == np.inf, ttc >= self.TURN_FREE))
+        ok &= ~((np.abs(V) < 0.02) & (np.abs(W) < 0.05))
+        if self.spin_dir and now < self.spin_until:
+            same = ok & ((V > 0.02) | (np.sign(W) == self.spin_dir) | rev)
+            if same.any():
+                ok = same
+
+        # --- qiymət: əsasən 1 s sonrakı vəziyyətə görə (uzun qövsün sonu ilə qiymətləndirmək robotu
+        #     hədəfdən uzaqlaşan böyük dairələrə salırdı və yerində dönməni lazımsız yavaş edirdi)
+        ar = np.arange(len(V))
+        last = np.minimum(first, T) - 1
+        k1 = np.minimum(int(round(1.0 / self.DT)) - 1, last)
+
+        def at(k):
+            kk = np.maximum(k, 0)
+            return (np.where(k < 0, x, X[ar, kk]), np.where(k < 0, y, Y[ar, kk]), np.where(k < 0, yaw, TH[ar, kk]))
+        ex, ey, eth = at(last)
+        x1, y1, th1 = at(k1)
+        back = False
+        if F is not None:
+            def Fat(px, py):
+                ix, iy, ins = view.idx(px, py)
+                Fv = np.where(ins, F[ix, iy], np.inf)
+                return np.where(np.isfinite(Fv), Fv, here + 1.0)
+            prog1 = np.clip((here - Fat(x1, y1)) / max(speed * 1.0, 0.1), -1.0, 1.0)
+            progH = np.clip((here - Fat(ex, ey)) / max(speed * horizon, 0.1), -1.0, 1.0)
+            prog = 0.65 * prog1 + 0.35 * progH
+            la = self._lookahead(0.8)
+            face = th1 + np.where(rev, math.pi, 0.0)            # geri gedəndə "baxış" arxa tərəfdir
+            hd = np.abs(_wrap_arr(np.arctan2(la[1] - y1, la[0] - x1) - face))
+            head = 1.0 - hd / math.pi
+            back = self._backout(view, x, y, yaw, la, now)
+            self.msg = "hədəfə gedirəm ({:.1f} m)".format(here)
+        else:
+            prog = np.zeros(len(V), np.float32)
+            # hədəf yoxdur: ətrafa baxmaq üçün yerində bir tərəfə dön
+            head = np.where(np.abs(V) < 0.02, (np.sign(W) == (self.spin_dir or 1)) * 1.0, 0.0)
+            self.msg = "ətrafı öyrənirəm - hədəf axtarıram"
+        if back:
+            # dalandan çıxış: tam dönməyə yer yoxdur, hədəf arxadadır -> səlis geri, dönməyə yer olan yerə qədər
+            # irəli qövslə dönmək mümkündürsə o üstündür; geri yalnız irəli yol olmayanda/pis olanda seçilir
+            ok &= rev | (V > 0.02)
+            rev_pen = np.where(rev, 0.35, 0.0)
+        else:
+            rev_pen = np.where(rev, 1.5, 0.0)
+            prog = np.where(rev, np.minimum(prog, 0.0), prog)   # adi rejimdə geri getmək "irəliləmə" sayılmır
+            head = np.where(rev, 0.0, head)
+        flip = (np.abs(W) > 0.3) & (abs(self.last_w) > 0.3) & (np.sign(W) != np.sign(self.last_w))
+        score = (1.2 * prog + 0.5 * head + 0.3 * np.minimum(dmin, 0.4) / 0.4
+                 + 0.1 * np.abs(V) / max(speed, 0.1) - 0.05 * np.abs(W) / wz_max - 0.4 * flip - rev_pen)
+        score[~ok] = -1e9
+        if not ok.any():
+            self.msg = "sıxışmışam - yol yoxdur (pultla çıxarın)"
+            self.last_v, self.arc = 0.0, []
+            return 0.0, 0.0, 0.0
+        i = int(np.argmax(score))
+        if abs(V[i]) < 0.02 and abs(W[i]) > 0.05 and F is not None and float(d0.min()) > 0.15:
+            # (divara yaxın olanda yox: robot əmrdən ~0.3 s sonra da dönməyə davam edir, arxa dizlər divara dəyir)
+            # yerində dönmə: proporsional yavaşlama dönməni uzadır - icazəli ən sürətli dönmə, amma hədəfi keçmədən
+            err = abs(wrap(math.atan2(la[1] - y, la[0] - x) - yaw))
+            cap = min(max(1.0 * err, 0.35), 0.8)   # ~0.3 s gecikmə: çox sürətli dönmə hədəfi keçir
+            alt = ok & (np.abs(V) < 0.02) & (np.sign(W) == np.sign(W[i])) & (np.abs(W) <= cap + 1e-3)
+            if alt.any():
+                i = int(np.argmax(np.where(alt, np.abs(W), -1.0)))
+        v, w = float(V[i]), float(W[i])
+        if v < 0:
+            self.msg = "dalan - dönməyə yer olan yerə qədər geri çıxıram" if back else "dönməyə yer yoxdur - azca geri"
+        if abs(v) < 0.02 and abs(w) > 0.05:
+            if np.sign(w) != self.spin_dir:
+                self.spin_dir = int(np.sign(w))
+            self.spin_until = now + 3.0
+            if F is not None:
+                self.msg = "hədəfə tərəf dönürəm"
+        self.last_w, self.last_v = w, v
+        self.arc = [(float(a), float(b)) for a, b in zip(X[i, :max(last[i], 0) + 1:2], Y[i, :max(last[i], 0) + 1:2])]
+        return v, 0.0, w
+
+    def _turn_free(self, view, x, y, yaw, direction, angle):
+        """Yerində 'direction' tərəfə 'angle' radian dönmək olarmı (gövdə forması ilə, ehtiyatla)?"""
+        n = max(2, int(math.ceil(abs(angle) / 0.15)))
+        ths = yaw + direction * np.linspace(0.15, abs(angle), n).astype(np.float32)
+        bad, d = footprint_collides(view, np.full(n, x, np.float32), np.full(n, y, np.float32), ths, self.MARGIN, pts=FP_PLAN)
+        _, d0 = footprint_collides(view, np.array(x), np.array(y), np.array(yaw), self.MARGIN, pts=FP_PLAN)
+        bad &= (d0 >= self.MARGIN + RES / 2)[None, :] | (d < d0[None, :] - 0.01)
+        return not bad.any()
+
+    def _backout(self, view, x, y, yaw, la, now):
+        """Hədəf arxadadır və heç bir tərəfə lazımi qədər dönmək olmur -> geri çıxma rejimi.
+        Rejim dönməyə yer tapılana qədər davam edir (hər addımda yoxlanılır)."""
+        if la is None:
+            return False
+        err = wrap(math.atan2(la[1] - y, la[0] - x) - yaw)
+        if abs(err) < 1.4:
+            self.backing = False
+            return False
+        if now - self._turn_chk_t < 0.3:              # baha yoxlama - 0.3 s-də bir
+            return self.backing
+        self._turn_chk_t = now
+        sd = 1.0 if err > 0 else -1.0
+        can = self._turn_free(view, x, y, yaw, sd, abs(err)) or \
+            self._turn_free(view, x, y, yaw, -sd, 2 * math.pi - abs(err))
+        self.backing = not can
+        return self.backing
+
+    def _here(self, view, x, y):
+        if self.field is None or self.field_view is None:
+            return np.inf if self.goal is None else math.hypot(self.goal[0] - x, self.goal[1] - y)
+        fv = self.field_view
+        ix, iy, ins = fv.idx(np.array([x]), np.array([y]))
+        return float(self.field[ix[0], iy[0]]) if ins[0] else np.inf
+
+    def _lookahead(self, dist):
+        p = self.path
+        if not p:
+            return self.goal
+        acc = 0.0
+        for a, b in zip(p, p[1:]):
+            acc += math.hypot(b[0] - a[0], b[1] - a[1])
+            if acc >= dist:
+                return b
+        return p[-1]
+
+    def _path_on(self, F, view, x, y):
+        f0, self.field = self.field, F
+        try:
+            return self._path(view, x, y)
+        finally:
+            self.field = f0
+
+    def debug(self):
+        return {"goal": None if self.goal is None else [round(self.goal[0], 2), round(self.goal[1], 2)],
+                "path": len(self.path), "stuck": round(self.stuck_acc, 1), "back": self.backing, "virtual": len(self.grid.virtual)}
+
+
+def _wrap_arr(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def _shift_into(F, di, dj, shape):
+    """Köhnə lokal sahəni (başqa başlanğıcla) yeni lokal görünüşün indekslərinə köçür."""
+    out = np.full(shape, np.inf, np.float32)
+    n0, n1 = F.shape
+    i0, j0 = max(di, 0), max(dj, 0)
+    i1, j1 = min(di + n0, shape[0]), min(dj + n1, shape[1])
+    if i1 > i0 and j1 > j0:
+        out[i0:i1, j0:j1] = F[i0 - di:i1 - di, j0 - dj:j1 - dj]
+    return out
+
+
+try:                                         # scipy >= 1.3: min_only (çoxlu mənbədən ən yaxını)
+    dijkstra(coo_matrix((1, 1)).tocsr(), indices=[0], min_only=True)
+    _DIJ_MIN_ONLY = True
+except TypeError:
+    _DIJ_MIN_ONLY = False
+
+
+# =============================================================================
+def check_cmd(view, pose, cmd, raw_xy=None, horizon=0.8, margin=0.0, unknown_back=True):
+    """Son yoxlama: (vx, vy, wz) əmri 'horizon' s ərzində gövdə formasına görə xəritədəki maneəyə dəyirmi?
+    Dəyirsə sürət azaldılır (yavaşladıqca yoxlanılan yol da qısalır), lazım olsa yalnız dönmə saxlanılır.
+    raw_xy: hazırkı kadrın xam maneə nöqtələri (gövdə çərçivəsində) - xəritəyə hələ düşməmiş yaxın maneə (insan)."""
+    vx, vy, wz = cmd
+    notes = []
+    if abs(vx) + abs(vy) + abs(wz) < 1e-3:
+        return (0.0, 0.0, 0.0), notes
+    x, y, yaw = pose[0], pose[1], pose[2]
+    n = max(2, int(round(horizon / 0.1)))
+    t = np.arange(1, n + 1, dtype=np.float32) * 0.1
+    _, d0 = footprint_collides(view, np.array(x), np.array(y), np.array(yaw), margin, pts=FP_FINE)
+    near0 = d0 < margin + RES / 2
+
+    def free(ax, ay, aw):
+        th = yaw + aw * t
+        # sabit əmrin inteqralı (kiçik addımlarla)
+        c, s = np.cos(yaw + aw * (t - 0.05)), np.sin(yaw + aw * (t - 0.05))
+        px = x + np.cumsum((ax * c - ay * s) * 0.1)
+        py = y + np.cumsum((ax * s + ay * c) * 0.1)
+        bad, d = footprint_collides(view, px, py, th, margin, pts=FP_FINE,
+                                    unknown_blocks=unknown_back and (ax < -0.01 or abs(ay) > 0.01))
+        bad &= ~near0[None, :] | (d < d0[None, :] - 0.01)
+        return not bad.any()
+
+    out = None
+    for k in (1.0, 0.7, 0.45, 0.25):
+        if free(vx * k, vy * k, wz * k):
+            out = (vx * k, vy * k, wz * k)
+            if k < 1.0:
+                notes.append("maneə yaxındır - yavaşladım")
+            break
+    if out is None:
+        if abs(wz) > 0.05 and free(0.0, 0.0, wz):
+            out = (0.0, 0.0, wz)
+            notes.append("irəli yol yoxdur - yalnız dönürəm")
+        else:
+            out = (0.0, 0.0, 0.0)
+            notes.append("maneə - dayandım")
+    # xam nöqtələr: gövdənin 3-12 sm ətrafında hərəkət istiqamətində >=4 nöqtə -> o istiqamətdə dayan
+    if raw_xy is not None and len(raw_xy) and (abs(out[0]) > 0.01 or abs(out[1]) > 0.01):
+        bx, by = raw_xy[:, 0], raw_xy[:, 1]
+        band = fp_contains(bx, by, 0.12) & ~fp_contains(bx, by, 0.03)
+        if band.any():
+            px, py = bx[band], by[band]
+            ax, ay = out[0], out[1]
+            ahead = (px * ax + py * ay) > 0
+            if int(ahead.sum()) >= 4:
+                out = (0.0, 0.0, out[2])
+                notes.append("çox yaxın maneə - təcili dayanma")
+    return out, notes

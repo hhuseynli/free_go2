@@ -77,6 +77,7 @@ class RobotIO:
         self._cloud_world = False
         self._cloud_t = 0.0
         self.cloud_frame = ""
+        self._new_clouds = []      # xəritə üçün: [(dünya nöqtələri, poza)] - take_clouds() boşaldır
 
         self._subs = []
         self._sub("rt/lf/sportmodestate", SportModeState_, self._on_state)
@@ -93,11 +94,11 @@ class RobotIO:
     # ---------------- callbacks (DDS thread) ----------------
     def _on_state(self, m):
         with self.lock:
-            self.state, self.state_t = m, time.time()
+            self.state, self.state_t = m, time.monotonic()
 
     def _on_remote(self, m):
         with self.lock:
-            self.remote, self.remote_t = (m.lx, m.ly, m.rx, m.ry, int(m.keys)), time.time()
+            self.remote, self.remote_t = (m.lx, m.ly, m.rx, m.ry, int(m.keys)), time.monotonic()
 
     def _on_low(self, m):
         with self.lock:
@@ -107,7 +108,7 @@ class RobotIO:
         p, q = m.pose.position, m.pose.orientation
         with self.lock:
             self.lidar_pose = (quat_to_rot(q), np.array([p.x, p.y, p.z], np.float32), quat_to_yaw(q))
-            self.lidar_pose_t = time.time()
+            self.lidar_pose_t = time.monotonic()
 
     CLOUD_WINDOW = 0.8  # s: L1 LiDAR təkrarlanmayan naxışla skan edir - bir kadr məkanın yalnız bir hissəsidir
 
@@ -115,11 +116,20 @@ class RobotIO:
         pts = self._parse_xyz(m)
         if pts is None:
             return
-        now = time.time()
+        now = time.monotonic()
         frame = (m.header.frame_id or "").lower()
         with self.lock:
             self.cloud_frame = m.header.frame_id
             self._cloud_t = now
+            pose = self.lidar_pose if self.lidar_pose is not None and self.age(self.lidar_pose_t) < 1.0 else None
+            if pose is not None:
+                _, tv, yaw = pose
+                wp = pts
+                if not any(k in frame for k in ("odom", "map", "world")):
+                    c, s = math.cos(yaw), math.sin(yaw)      # gövdə çərçivəsi -> dünya (yalnız yaw)
+                    wp = np.stack([tv[0] + c * pts[:, 0] - s * pts[:, 1], tv[1] + s * pts[:, 0] + c * pts[:, 1],
+                                   tv[2] + pts[:, 2]], 1)
+                self._new_clouds = (self._new_clouds + [(wp, (float(tv[0]), float(tv[1]), float(yaw), "lidar"))])[-30:]
             if any(k in frame for k in ("odom", "map", "world")):
                 # dünya çərçivəsində olduğu üçün kadrları birləşdirmək olar
                 self._clouds = [(t, p) for t, p in self._clouds if now - t < self.CLOUD_WINDOW] + [(now, pts)]
@@ -144,8 +154,14 @@ class RobotIO:
         return pts[np.isfinite(pts).all(1)]
 
     # ---------------- oxuma ----------------
+    def take_clouds(self):
+        """Son çağırışdan bəri gələn LiDAR kadrları dünya (odometriya) çərçivəsində: [(N,3) nöqtələr, (x, y, yaw, mənbə)]."""
+        with self.lock:
+            out, self._new_clouds = self._new_clouds, []
+        return out
+
     def age(self, t):
-        return time.time() - t if t else 1e9
+        return time.monotonic() - t if t else 1e9
 
     def remote_active(self, dead=0.15):
         lx, ly, rx, ry, keys = self.remote
@@ -161,13 +177,25 @@ class RobotIO:
                 return float(self.state.imu_state.rpy[2])
         return 0.0
 
+    def pose(self):
+        """(x, y, yaw, mənbə) dünya (odometriya) çərçivəsində və ya None.
+        Mənbə dəyişəndə (LiDAR pozası <-> sport odometriyası) koordinatlar uyğun gəlmir - çağıran yaddaşı sıfırlamalıdır."""
+        with self.lock:
+            if self.lidar_pose is not None and self.age(self.lidar_pose_t) < 1.0:
+                _, t, yaw = self.lidar_pose
+                return float(t[0]), float(t[1]), float(yaw), "lidar"
+            if self.state is not None and self.age(self.state_t) < 1.0:
+                p = self.state.position
+                return float(p[0]), float(p[1]), float(self.state.imu_state.rpy[2]), "sport"
+        return None
+
     def velocity(self):
         with self.lock:
             if self.state is None or self.age(self.state_t) > 1.0:
                 return None
             return float(self.state.velocity[0]), float(self.state.velocity[1]), float(self.state.yaw_speed)
 
-    def lidar_points_base(self, max_age=0.6):
+    def lidar_points_base(self, max_age=0.6, latest_only=False):
         """
         LiDAR nöqtələrini robot gövdə koordinatlarına (X irəli, Y sol, Z yuxarı, mərkəz=gövdə) çevirir.
         Qaytarır: (N,3) massiv və ya None.
@@ -177,7 +205,7 @@ class RobotIO:
             pose, pose_t = self.lidar_pose, self.lidar_pose_t
         if not clouds or self.age(t) > max_age:
             return None
-        pts = np.concatenate([p for _, p in clouds])
+        pts = clouds[-1][1] if latest_only else np.concatenate([p for _, p in clouds])
         if world:
             if pose is None or self.age(pose_t) > 1.0:
                 return None
@@ -193,6 +221,24 @@ class RobotIO:
     def move(self, vx, vy, vyaw):
         return self.sport.Move(float(vx), float(vy), float(vyaw))
 
+    def set_builtin_avoid(self, on):
+        """Go2-nin daxili maneə qaçmasını aç/söndür. Əvvəlki vəziyyəti qaytarır (bilinmirsə None).
+        Açıq olanda Go2 maneəyə ~0.3 m qalmış irəli və GERİ hərəkəti özü bloklayır (dalandan çıxmağa mane olur)."""
+        try:
+            from unitree_sdk2py.go2.obstacles_avoid.obstacles_avoid_client import ObstaclesAvoidClient
+            if getattr(self, "_avoid", None) is None:
+                self._avoid = ObstaclesAvoidClient()
+                self._avoid.SetTimeout(3.0)
+                self._avoid.Init()
+            code, prev = self._avoid.SwitchGet()
+            prev = bool(prev) if code == 0 else None
+            if prev is not bool(on):
+                self._avoid.SwitchSet(bool(on))
+            return prev
+        except Exception as e:                      # köhnə SDK / xidmət yoxdur
+            print("builtin avoid:", e)
+            return None
+
     def stop(self):
         try:
             return self.sport.StopMove()
@@ -206,6 +252,7 @@ class RobotIO:
             "balancestand": self.sport.BalanceStand,
             "recovery": self.sport.RecoveryStand,
             "hello": self.sport.Hello,
+            "stretch": self.sport.Stretch,
         }.get(name)
         return fn() if fn else -1
 

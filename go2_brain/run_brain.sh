@@ -5,6 +5,7 @@
 #   ./run_brain.sh stop       - dayandır
 cd "$(dirname "$0")"
 pkill -f "[r]ealsense_viewer.py" 2>/dev/null   # köhnə viewer kameranı və 8080 portunu tutur
+pkill -f "[w]ander.py --iface" 2>/dev/null   # gəzinti proqramı da robota əmr göndərir
 pkill -f "[a]pp.py --iface" 2>/dev/null && sleep 2
 [ "$1" = "stop" ] && { echo "dayandırıldı"; exit 0; }
 # cyclonedds Python paketi bu kitabxanaya qarşı qurulub; /usr/local/lib-dəki versiya ilə yazma zamanı çökür

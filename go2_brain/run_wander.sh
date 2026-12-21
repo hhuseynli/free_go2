@@ -1,0 +1,22 @@
+#!/bin/bash
+# Go2 Gəzinti-ni Jetson-da arxa planda işə salır:  http://192.168.123.18:8080
+#   ./run_wander.sh               - işə sal, gəzinti BAĞLI (paneldən açılır)
+#   ./run_wander.sh --auto        - açılan kimi gəzintiyə başla
+#   ./run_wander.sh --dry-run     - sensorlar işləyir, robota hərəkət əmri GÖNDƏRİLMİR
+#   ./run_wander.sh stop          - dayandır
+# Digər parametrlər: python3 wander.py --help
+cd "$(dirname "$0")"
+# Eyni anda iki proqram robota hərəkət əmri göndərməməlidir; köhnə viewer də 8080 portunu tutur
+pkill -f "[r]ealsense_viewer.py" 2>/dev/null
+pkill -f "[a]pp.py --iface" 2>/dev/null
+if pkill -f "[w]ander.py --iface" 2>/dev/null; then
+    # köhnə proqram çıxanda StopMove göndərir və Go2-nin daxili maneə qaçmasını bərpa edir - bitməsini gözlə
+    for i in $(seq 1 16); do pgrep -f "[w]ander.py --iface" >/dev/null || break; sleep 0.5; done
+fi
+[ "$1" = "stop" ] && { echo "dayandırıldı"; exit 0; }
+# cyclonedds Python paketi bu kitabxanaya qarşı qurulub; /usr/local/lib-dəki versiya ilə yazma zamanı çökür
+export LD_LIBRARY_PATH=$HOME/cyclonedds_ws/install/cyclonedds/lib:$LD_LIBRARY_PATH
+export OMP_NUM_THREADS=1
+nohup python3 -u wander.py --iface eth0 "$@" > wander.log 2>&1 < /dev/null &
+echo "işə düşdü, PID $!  (log: $(pwd)/wander.log)"
+echo "panel: http://<IP>:8080   (Jetson IP-ləri: $(hostname -I))"

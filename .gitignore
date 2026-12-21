@@ -8,3 +8,7 @@ venv/
 *.avi
 .env
 *:Zone.Identifier
+# runtime output (debug captures, logs, saved maps)
+logs/
+go2_brain/*.log
+go2_brain/maps/

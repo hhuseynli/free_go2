@@ -16,6 +16,9 @@ class FakeRobot:
     def yaw(self):
         return 0.0
 
+    def pose(self):
+        return None
+
     def velocity(self):
         return None
 

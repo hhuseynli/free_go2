@@ -166,8 +166,9 @@ class App:
         # ---- əmr ----
         cmd, notes, info = (0.0, 0.0, 0.0), [], ""
         if mode == "FREE":
-            raw = self.wanderer.step(obs, self.robot.yaw(), self.speed, now, self.robot.velocity())
-            cmd, notes = safety_filter(raw, obs)
+            pose = self.robot.pose() if hasattr(self.robot, "pose") else None
+            raw = self.wanderer.step(obs, self.robot.yaw(), self.speed, now, self.robot.velocity(), pose)
+            cmd, notes = safety_filter(raw, obs, keep_arc=True, rear_known=self.wanderer.rear_ok)
             info = self.wanderer.msg
         elif mode == "TRACK":
             ang = dist = None

@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Go2 · Gəzinti + Kamera</title>
+<style>
+  :root { --bg:#0f1216; --card:#1a1f26; --line:#2b323c; --fg:#e8ebef; --mut:#8b95a3;
+          --acc:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; --man:#a855f7; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, sans-serif; }
+  body { overscroll-behavior:none; }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0 8px 0 0; }
+  #state { font-weight:700; padding:4px 12px; border-radius:99px; background:#333; color:#fff; letter-spacing:.03em; }
+  .pill { padding:3px 10px; border-radius:99px; background:var(--card); border:1px solid var(--line); font-size:13px; color:var(--mut); }
+  .pill b { color:var(--fg); }
+  .pill.warn { border-color:var(--warn); color:var(--warn); }
+  .pill.bad { border-color:var(--bad); color:var(--bad); }
+  main { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:14px; padding:14px; max-width:1600px; margin:0 auto; }
+  @media (max-width:860px) { main { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px; }
+  .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:0 0 8px; font-weight:600; }
+  #radar { width:100%; max-width:520px; aspect-ratio:1; display:block; margin:0 auto; background:#14181e; border-radius:10px; }
+  #info { font-size:16px; min-height:22px; margin-top:8px; text-align:center; }
+  #notes { color:var(--warn); font-size:13px; min-height:18px; text-align:center; }
+  .pads { display:flex; justify-content:space-around; align-items:center; gap:10px; user-select:none; -webkit-user-select:none; }
+  .pad { position:relative; width:150px; height:150px; border-radius:50%; background:#232a33; border:2px solid var(--line); touch-action:none; }
+  .pad.h { height:80px; border-radius:40px; width:180px; }
+  .pad .knob { position:absolute; left:50%; top:50%; width:60px; height:60px; margin:-30px 0 0 -30px; border-radius:50%;
+               background:#3a4452; border:2px solid #56637a; pointer-events:none; }
+  .pad.on { border-color:var(--man); }
+  .pad.on .knob { background:var(--man); border-color:#c084fc; }
+  .pad-label { text-align:center; font-size:12px; color:var(--mut); margin-top:6px; }
+  .keys { text-align:center; font-size:12px; color:var(--mut); margin-top:10px; }
+  kbd { background:#262d36; border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 5px; font:12px ui-monospace,monospace; color:var(--fg); }
+  #stop { width:100%; padding:18px; font-size:22px; font-weight:800; border:0; border-radius:12px; background:var(--bad); color:#fff; cursor:pointer; margin-bottom:12px; }
+  #stop:active { transform:scale(.98); }
+  #auto { width:100%; padding:14px; font-size:17px; font-weight:700; border-radius:12px; border:2px solid var(--line);
+          background:#232a33; color:var(--fg); cursor:pointer; }
+  #auto.on { border-color:var(--ok); background:#15301f; color:#bbf7d0; }
+  .hint { font-size:12px; color:var(--mut); margin-top:6px; }
+  label.sl { display:block; font-size:13px; color:var(--mut); margin-top:6px; }
+  label.sl b { color:var(--fg); }
+  input[type=range] { width:100%; }
+  .chk { display:flex; gap:8px; align-items:center; font-size:14px; margin-top:8px; }
+  .acts { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .acts button { padding:10px; border-radius:8px; border:1px solid var(--line); background:#232a33; color:var(--fg); cursor:pointer; font-size:14px; }
+  .acts button:active { background:#2f3845; }
+  .row { display:flex; justify-content:space-between; gap:8px; padding:2px 0; font-size:13px; border-bottom:1px dashed var(--line); }
+  .row:last-child { border-bottom:0; }
+  .row span:first-child { color:var(--mut); }
+  #events { font:12px/1.5 ui-monospace,monospace; color:var(--mut); max-height:170px; overflow:auto; white-space:pre-wrap; }
+  #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:#000c; padding:10px 16px; border-radius:8px; display:none; z-index:5; }
+  .duo { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .duo .card { margin-bottom:12px; }
+  @media (max-width:1100px) { .duo { grid-template-columns:1fr; } }
+  #video { width:100%; aspect-ratio:8/3; object-fit:contain; display:block; background:#000; border-radius:10px; }
+  #cinfo { font-size:15px; min-height:20px; margin-top:6px; text-align:center; }
+  #track { width:100%; padding:14px; font-size:17px; font-weight:700; border-radius:12px; border:2px solid var(--line);
+           background:#232a33; color:var(--fg); cursor:pointer; margin-top:10px; }
+  #track.on { border-color:#14b8a6; background:#0f2e2b; color:#99f6e4; }
+  #track:disabled { opacity:.45; cursor:not-allowed; }
+  #conn { position:fixed; inset:0; background:rgba(0,0,0,.75); display:none; align-items:center; justify-content:center; font-size:20px; z-index:9; text-align:center; padding:20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Go2 · Gəzinti + Kamera</h1>
+  <span id="state">...</span>
+  <span class="pill" id="p-bat">Batareya <b>-</b></span>
+  <span class="pill">LiDAR <b id="p-lidar">-</b></span>
+  <span class="pill">Qarşı <b id="p-front">-</b></span>
+  <span class="pill" id="p-cam">Kamera <b>-</b></span>
+  <span class="pill warn" id="p-dry" style="display:none">DRY-RUN: robot hərəkət etmir</span>
+  <span class="pill warn" id="p-sim" style="display:none">SİMULYASİYA</span>
+</header>
+<main>
+  <section>
+    <div class="card">
+      <h2>Kamera · rəng və dərinlik <span id="camlabel" class="hint"></span></h2>
+      <img id="video" alt="Kamera: rəng və dərinlik">
+      <div id="cinfo"></div>
+      <div class="hint" style="text-align:center">Solda rəng (yaşıl çərçivə: hədəf, narıncı: əli qalxıb) · sağda dərinlik (qırmızı = yaxın) ·
+        izləmə açıqdırsa: əlini ~1 s qaldır → robot səni izləyir, iki əlini 1 s qaldır → buraxır</div>
+    </div>
+    <div class="duo">
+      <div class="card">
+        <h2>LiDAR · robotun ətrafı</h2>
+        <canvas id="radar" width="520" height="520"></canvas>
+        <div id="info"></div>
+        <div id="notes"></div>
+        <div class="hint" style="text-align:center">Qırmızı: LiDAR maneələri · narıncı: kamera maneələri · yaşıl: boş sahə · göy: yol</div>
+      </div>
+      <div class="card">
+        <h2>Xəritə · <span id="maplabel" class="hint"></span></h2>
+        <img id="mapimg" alt="xəritə" style="width:100%;display:block;background:#14181e;border-radius:10px;image-rendering:pixelated">
+        <div class="hint">Ağ: maneə · boz: görülmüş boş yer · tünd: bilinməyən · mavi çalar: getdiyi yerlər ·
+          göy xətt: planlanan yol · yaşıl: hədəf · sarı: robot</div>
+        <div class="acts" style="margin-top:8px"><button id="mapReset">Xəritəni sil</button></div>
+      </div>
+    </div>
+    <div class="card" id="simcard" style="display:none">
+      <h2>Simulyasiya xəritəsi (yuxarıdan) · <span id="simlabel"></span></h2>
+      <canvas id="simmap" width="640" height="480" style="width:100%;display:block;background:#14181e;border-radius:10px"></canvas>
+      <div class="hint">Sarı: robot · göy xətt: keçdiyi yol · bənövşəyi nöqtələr: sol↔sağ titrəmə anları · qırmızı: toqquşma</div>
+    </div>
+    <div class="card">
+      <h2>Əl ilə idarə</h2>
+      <div class="pads">
+        <div>
+          <div class="pad" id="padMove"><div class="knob"></div></div>
+          <div class="pad-label">irəli / geri / yana</div>
+        </div>
+        <div>
+          <div class="pad h" id="padTurn"><div class="knob"></div></div>
+          <div class="pad-label">dönmə</div>
+        </div>
+      </div>
+      <div class="keys">
+        <kbd>W</kbd><kbd>S</kbd> irəli/geri · <kbd>A</kbd><kbd>D</kbd> yana · <kbd>Q</kbd><kbd>E</kbd> / <kbd>←</kbd><kbd>→</kbd> dönmə ·
+        <kbd>Space</kbd> STOP · <kbd>G</kbd> gəzinti aç/bağla · <kbd>T</kbd> izləmə aç/bağla
+      </div>
+    </div>
+  </section>
+  <aside>
+    <button id="stop">STOP</button>
+    <div class="card">
+      <button id="auto">Gəzinti: -</button>
+      <button id="track" disabled>İzləmə: -</button>
+      <div class="hint">Gəzinti və izləmə eyni anda işləmir. Joystiki və ya pultu buraxanda robot <b id="resume">3</b> s sonra
+        əvvəlki rejimə qayıdır.</div>
+    </div>
+    <div class="card">
+      <h2>Sürət</h2>
+      <label class="sl">Gəzinti / izləmə: <b id="v-auto">0.30</b> m/s<input type="range" id="s-auto" min="0.1" max="0.8" step="0.05" value="0.3"></label>
+      <label class="sl">Joystik: <b id="v-man">0.50</b> m/s<input type="range" id="s-man" min="0.1" max="0.8" step="0.05" value="0.5"></label>
+      <label class="chk"><input type="checkbox" id="guard" checked> Joystikdə maneə qoruması</label>
+      <label class="chk"><input type="checkbox" id="camobs" checked> Kamera nöqtələri də maneə sayılsın</label>
+    </div>
+    <div class="card">
+      <h2>Əmrlər</h2>
+      <div class="acts">
+        <button data-act="qalx">Qalx</button>
+        <button data-act="otur">Otur</button>
+        <button data-act="salam">Salam</button>
+        <button data-act="stretch">Gərnəş</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Kamera</h2>
+      <div class="row"><span>Vəziyyət</span><span id="c-ok">-</span></div>
+      <div class="row"><span>FPS · emal · aşkarlama</span><span id="c-fps">-</span></div>
+      <div class="row"><span>Görünən insan</span><span id="c-people">-</span></div>
+      <div class="row"><span>İzləmə</span><span id="c-track">-</span></div>
+      <div class="row"><span>Hədəfə məsafə</span><span id="c-dist">-</span></div>
+      <div class="row"><span>Əyilmə / hündürlük</span><span id="c-pose">-</span></div>
+      <div class="row"><span>Maneə nöqtələri (kamera)</span><span id="c-obs">-</span></div>
+    </div>
+    <div class="card">
+      <h2>Vəziyyət</h2>
+      <div class="row"><span>Hərəkət servisi</span><span id="r-mm">-</span></div>
+      <div class="row"><span>Sport rejimi</span><span id="r-sm">-</span></div>
+      <div class="row"><span>Əmr vx / vy / wz</span><span id="r-cmd">-</span></div>
+      <div class="row"><span>Dövr</span><span id="r-loop">-</span></div>
+      <div class="row" id="r-sim-row" style="display:none"><span>Sim</span><span id="r-sim">-</span></div>
+    </div>
+    <div class="card">
+      <h2>Hadisələr</h2>
+      <div id="events"></div>
+    </div>
+  </aside>
+</main>
+<div id="toast"></div>
+<div id="conn">Jetson ilə əlaqə yoxdur...<br><small>Robot joystik siqnalı gəlmədikdə özü dayanır.</small></div>
+<script>
+const $ = id => document.getElementById(id);
+const STATE_COLORS = { "İZLƏMƏ":"#0d9488", "GƏZİNTİ":"#16a34a", "ƏL İLƏ":"#9333ea", "PULT":"#2563eb", "GÖZLƏYİR":"#d97706", "DAYANIB":"#4b5563", "ƏMR":"#0891b2" };
+let st = null, failCount = 0;
+
+async function post(path, body) {
+  try {
+    const r = await fetch(path, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body || {}) });
+    const j = await r.json();
+    if (!j.ok && j.error) toast(j.error);
+    if (j.status) render(j.status);
+    return j;
+  } catch (e) { return null; }
+}
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.style.display = "block";
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = "none", 2500);
+}
+
+// ------------------------------------------------------------------ status
+async function poll() {
+  try {
+    const r = await fetch("/api/status", { cache:"no-store" });
+    const j = await r.json();
+    failCount = 0; $("conn").style.display = "none";
+    render(j.status);
+  } catch (e) {
+    if (++failCount > 4) $("conn").style.display = "flex";
+  }
+  setTimeout(poll, 200);
+}
+
+function render(s) {
+  if (!s || !s.state) return;
+  st = s;
+  const e = $("state"); e.textContent = s.state; e.style.background = STATE_COLORS[s.state] || "#333";
+  $("info").textContent = s.info || "";
+  $("notes").textContent = (s.notes || []).join(" · ");
+  refreshMap(s);
+  const bat = $("p-bat"); bat.querySelector("b").textContent = s.battery == null ? "-" : s.battery + "%";
+  bat.className = "pill" + (s.battery != null && s.battery < 20 ? " bad" : "");
+  $("p-lidar").textContent = s.lidar ? s.lidar + " nöqtə" : "YOXDUR";
+  $("p-lidar").parentElement.className = "pill" + (s.lidar ? "" : " bad");
+  $("p-front").textContent = s.front == null ? "-" : s.front.toFixed(2) + " m";
+  $("p-dry").style.display = s.dry_run ? "" : "none";
+  $("p-sim").style.display = s.sim ? "" : "none";
+  const a = $("auto"); a.textContent = "Gəzinti: " + (s.auto ? "AÇIQ" : "BAĞLI"); a.className = s.auto ? "on" : "";
+  $("resume").textContent = s.resume_after;
+  $("r-mm").textContent = s.motion_mode || "-";
+  $("r-sm").textContent = s.sport_mode == null ? "-" : s.sport_mode;
+  $("r-cmd").textContent = s.cmd.map(v => v.toFixed(2)).join(" / ");
+  $("r-loop").textContent = s.loop_ms + " ms";
+  if (s.sim) { $("r-sim-row").style.display = ""; $("r-sim").textContent =
+      `x ${s.sim.x} y ${s.sim.y} · ${s.sim.odo} m · toqquşma ${s.sim.collisions}`; }
+  if (!sliding) {
+    $("s-auto").max = $("s-man").max = s.max_speed;
+    $("s-auto").value = s.auto_speed; $("v-auto").textContent = s.auto_speed.toFixed(2);
+    $("s-man").value = s.manual_speed; $("v-man").textContent = s.manual_speed.toFixed(2);
+  }
+  $("guard").checked = s.guard;
+  $("camobs").checked = s.cam_obs;
+  renderCam(s);
+  const ev = $("events"), txt = (s.events || []).slice().reverse().join("\n");
+  if (ev.textContent !== txt) ev.textContent = txt;
+  drawRadar(s);
+  if (s.sim) drawSim(s);
+}
+
+// ------------------------------------------------------------------ kamera
+const BLANK = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+// Görüntü yalnız səhifə görünəndə axır (arxa plan tabında Wi-Fi və Jetson-un CPU-su boşuna işləməsin)
+let streamOn = false;
+function syncStream() {
+  const want = !document.hidden && st && st.cam && st.cam.ok;
+  if (want === streamOn) return;
+  streamOn = want;
+  $("video").src = want ? "/stream?t=" + Date.now() : BLANK;
+}
+document.addEventListener("visibilitychange", syncStream);
+$("video").onerror = () => { if (streamOn) { streamOn = false; setTimeout(syncStream, 1500); } };
+
+function renderCam(s) {
+  const c = s.cam, pc = $("p-cam"), tb = $("track");
+  pc.querySelector("b").textContent = !c ? "YOXDUR" : (c.age == null || c.age > 1 ? "gecikir" : c.fps.toFixed(0) + " fps");
+  pc.className = "pill" + (!c || c.age == null || c.age > 1 ? " bad" : "");
+  tb.disabled = !(c && c.detector);
+  tb.textContent = "İzləmə: " + (s.track ? "AÇIQ" : "BAĞLI") + (c && !c.detector ? " (model yoxdur)" : (!c ? " (kamera yoxdur)" : ""));
+  tb.className = s.track ? "on" : "";
+  {
+    $("cinfo").textContent = !c ? "Kamera qoşulmayıb" : (s.track ? (c.msg || "") + (c.dist != null ? " · " + c.dist.toFixed(2) + " m" : "")
+                                                         : "İzləmə bağlıdır — yalnız baxış");
+    $("camlabel").textContent = c && c.people ? "· " + c.people + " insan" : "";
+    $("c-ok").textContent = !c ? "yoxdur" : (c.age == null ? "kadr gözlənilir" : (c.age > 1 ? "gecikir (" + c.age + " s)" : "işləyir"));
+    $("c-fps").textContent = c ? `${c.fps} · ${c.proc_ms} ms · ${c.detector ? c.det_ms + " ms" : "model yoxdur"}` : "-";
+    $("c-people").textContent = c && c.people != null ? c.people : "-";
+    $("c-track").textContent = s.track ? (c.state || "-") + (c.msg ? " · " + c.msg : "") : "bağlı";
+    $("c-dist").textContent = c && c.dist != null ? c.dist.toFixed(2) + " m" : "-";
+    $("c-pose").textContent = c && c.pitch != null ? c.pitch + "° / " + c.height + " m" : "-";
+    $("c-obs").textContent = c && c.n_obs != null ? c.n_obs + (s.cam_obs ? "" : " (istifadə olunmur)") : "-";
+  }
+  syncStream();
+}
+
+// ------------------------------------------------------------------ simulyasiya xəritəsi
+const trail = [], jitterMarks = [], hitMarks = [];
+let lastSign = 0, signTimes = [], lastHits = 0;
+function drawSim(s) {
+  const m = s.sim; $("simcard").style.display = "";
+  $("simlabel").textContent = `${m.odo} m · toqquşma ${m.collisions} · titrəmə ${jitterMarks.length}`;
+  const last = trail[trail.length - 1];
+  if (!last || Math.hypot(last[0] - m.x, last[1] - m.y) > 0.03) trail.push([m.x, m.y]);
+  if (trail.length > 3000) trail.shift();
+  const wz = s.cmd[2], sg = wz > 0.05 ? 1 : (wz < -0.05 ? -1 : 0), now = performance.now();
+  if (sg && lastSign && sg !== lastSign) {
+    signTimes = signTimes.filter(t => now - t < 4000).concat([now]);
+    if (signTimes.length >= 4) { jitterMarks.push([m.x, m.y]); signTimes = []; }
+  }
+  if (sg) lastSign = sg;
+  if (m.collisions > lastHits) { hitMarks.push([m.x, m.y]); lastHits = m.collisions; }
+
+  const cv = $("simmap"), ctx = cv.getContext("2d"), [x0, x1, y0, y1] = m.room;
+  const pad = 20, k = Math.min((cv.width - 2 * pad) / (x1 - x0), (cv.height - 2 * pad) / (y1 - y0));
+  const P = (x, y) => [pad + (x - x0) * k, cv.height - pad - (y - y0) * k];   // dünya X sağa, Y yuxarı
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.strokeStyle = "#8b95a3"; ctx.lineWidth = 3;
+  let [a, b] = P(x0, y1), [c, d] = P(x1, y0); ctx.strokeRect(a, b, c - a, d - b);
+  ctx.fillStyle = "#4b5563";
+  for (const [bx0, bx1, by0, by1] of m.boxes) { [a, b] = P(bx0, by1); [c, d] = P(bx1, by0); ctx.fillRect(a, b, c - a, d - b); }
+  for (const [lx, ly] of m.legs) { [a, b] = P(lx, ly); ctx.fillRect(a - 3, b - 3, 6, 6); }
+  ctx.strokeStyle = "rgba(34,211,238,.6)"; ctx.lineWidth = 2; ctx.beginPath();
+  trail.forEach(([x, y], i) => { const [u, v] = P(x, y); i ? ctx.lineTo(u, v) : ctx.moveTo(u, v); }); ctx.stroke();
+  ctx.fillStyle = "#e879f9"; for (const [x, y] of jitterMarks) { [a, b] = P(x, y); ctx.beginPath(); ctx.arc(a, b, 5, 0, 7); ctx.fill(); }
+  ctx.fillStyle = "#ef4444"; for (const [x, y] of hitMarks) { [a, b] = P(x, y); ctx.beginPath(); ctx.arc(a, b, 7, 0, 7); ctx.fill(); }
+  // robot (gövdə 0.76 x 0.40 m), burnu istiqamətdə
+  const [u, v] = P(m.x, m.y);
+  ctx.save(); ctx.translate(u, v); ctx.rotate(-m.yaw_rad);
+  ctx.fillStyle = "#f5c400"; ctx.beginPath();
+  const fp = (s.grid && s.grid.fp) || [[-0.35, -0.17], [0.35, -0.17], [0.35, 0.17], [-0.35, 0.17]];
+  fp.forEach(([x, y], i) => i ? ctx.lineTo(x * k, -y * k) : ctx.moveTo(x * k, -y * k)); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#111"; ctx.beginPath(); ctx.moveTo(0.3 * k, 0); ctx.lineTo(0.16 * k, -0.07 * k); ctx.lineTo(0.16 * k, 0.07 * k); ctx.fill();
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ radar
+function drawRadar(s) {
+  const cv = $("radar"), ctx = cv.getContext("2d"), S = cv.width, c = S / 2, ppm = S / 2 / 4.2;
+  ctx.clearRect(0, 0, S, S);
+  ctx.strokeStyle = "#2a313b"; ctx.lineWidth = 1; ctx.fillStyle = "#56606d"; ctx.font = "12px system-ui";
+  for (let m = 1; m <= 4; m++) { ctx.beginPath(); ctx.arc(c, c, m * ppm, 0, 2 * Math.PI); ctx.stroke(); ctx.fillText(m + " m", c + 4, c - m * ppm + 14); }
+  const P = (x, y) => [c - y * ppm, c - x * ppm];          // gövdə: X irəli (yuxarı), Y sola
+  const g = s.grid;
+  if (g) {
+    // boş sahə: mərkəzdən xəritədəki ilk maneəyə qədər (sərhəd düz maneənin üstündədir)
+    ctx.beginPath();
+    g.free.forEach((d, i) => { const a = i * 5 * Math.PI / 180, [u, v] = P(Math.cos(a) * d, Math.sin(a) * d); i ? ctx.lineTo(u, v) : ctx.moveTo(u, v); });
+    ctx.closePath(); ctx.fillStyle = "rgba(34,197,94,.10)"; ctx.fill(); ctx.strokeStyle = "rgba(34,197,94,.55)"; ctx.stroke();
+    const cs = Math.max(2, 0.05 * ppm);
+    ctx.fillStyle = "#ff5a5a";
+    for (const [x, y] of g.occ) { const [u, v] = P(x, y); ctx.fillRect(u - cs / 2, v - cs / 2, cs, cs); }
+    if (g.path) {
+      ctx.strokeStyle = "rgba(34,211,238,.8)"; ctx.lineWidth = 2; ctx.setLineDash([6, 5]); ctx.beginPath();
+      g.path.forEach(([x, y], i) => { const [u, v] = P(x, y); i ? ctx.lineTo(u, v) : ctx.moveTo(u, v); }); ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (g.arc && g.arc.length > 1) {
+      ctx.strokeStyle = "#e879f9"; ctx.lineWidth = 3; ctx.beginPath();
+      g.arc.forEach(([x, y], i) => { const [u, v] = P(x, y); i ? ctx.lineTo(u, v) : ctx.moveTo(u, v); }); ctx.stroke();
+    }
+    if (g.goal) { const [u, v] = P(g.goal[0], g.goal[1]); ctx.fillStyle = "#22c55e"; ctx.beginPath(); ctx.arc(u, v, 8, 0, 7); ctx.fill(); }
+    ctx.fillStyle = "#f5c400"; ctx.strokeStyle = "#111"; ctx.lineWidth = 1; ctx.beginPath();
+    g.fp.forEach(([x, y], i) => { const [u, v] = P(x, y); i ? ctx.lineTo(u, v) : ctx.moveTo(u, v); });
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "#111"; ctx.beginPath(); const [h1, h2] = P(0.3, 0), [h3, h4] = P(0.16, 0.07), [h5, h6] = P(0.16, -0.07);
+    ctx.moveTo(h1, h2); ctx.lineTo(h3, h4); ctx.lineTo(h5, h6); ctx.fill();
+  }
+  // köhnə görünüş (xəritə yoxdursa): robot genişliyində dəhliz boyunca boş sahə
+  if (!g && s.lidar && s.clr && s.clr.length) {
+    ctx.beginPath();
+    s.clr.forEach((d, i) => {
+      const a = i * 5 * Math.PI / 180, r = (d + 0.3) * ppm;
+      const u = c - Math.sin(a) * r, v = c - Math.cos(a) * r;
+      i ? ctx.lineTo(u, v) : ctx.moveTo(u, v);
+    });
+    ctx.closePath(); ctx.fillStyle = "rgba(34,197,94,.10)"; ctx.fill(); ctx.strokeStyle = "rgba(34,197,94,.55)"; ctx.stroke();
+  }
+  // xam LiDAR nöqtələri (xəritə varsa solğun - yalnız müqayisə üçün)
+  ctx.fillStyle = g ? "rgba(255,255,255,.18)" : "#ff5a5a";
+  for (const [x, y] of s.pts || []) ctx.fillRect(c - y * ppm - 1, c - x * ppm - 1, 2, 2);
+  // kameranın gördüyü maneə nöqtələri (narıncı)
+  ctx.fillStyle = s.cam_obs ? "rgba(251,146,60,.85)" : "rgba(251,146,60,.3)";
+  for (const [x, y] of s.cpts || []) ctx.fillRect(c - y * ppm - 1.5, c - x * ppm - 1.5, 3, 3);
+  if (!g) {
+    ctx.fillStyle = "#f5c400"; ctx.strokeStyle = "#111";
+    ctx.fillRect(c - 0.2 * ppm, c - 0.38 * ppm, 0.4 * ppm, 0.76 * ppm);
+    ctx.beginPath(); ctx.moveTo(c, c - 0.5 * ppm); ctx.lineTo(c - 8, c - 0.38 * ppm + 2); ctx.lineTo(c + 8, c - 0.38 * ppm + 2); ctx.fill();
+  }
+  // əmr
+  const [vx, vy, wz] = s.cmd;
+  if (Math.abs(vx) + Math.abs(vy) > 0.01) {
+    const tx = c - vy * 2 * ppm, ty = c - vx * 2 * ppm;
+    ctx.strokeStyle = "#22d3ee"; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(c, c); ctx.lineTo(tx, ty); ctx.stroke();
+    const ang = Math.atan2(ty - c, tx - c);
+    ctx.beginPath(); ctx.moveTo(tx, ty);
+    ctx.lineTo(tx - 14 * Math.cos(ang - .45), ty - 14 * Math.sin(ang - .45));
+    ctx.lineTo(tx - 14 * Math.cos(ang + .45), ty - 14 * Math.sin(ang + .45)); ctx.closePath(); ctx.fillStyle = "#22d3ee"; ctx.fill();
+  }
+  if (Math.abs(wz) > 0.05) {
+    ctx.strokeStyle = "#e879f9"; ctx.lineWidth = 3; ctx.beginPath();
+    const st0 = -Math.PI / 2, sweep = -wz * 1.0;
+    ctx.arc(c, c, 0.65 * ppm, Math.min(st0, st0 + sweep), Math.max(st0, st0 + sweep)); ctx.stroke();
+  }
+  ctx.lineWidth = 1;
+}
+
+// ------------------------------------------------------------------ joystik + klaviatura
+const joy = { mx:0, my:0, t:0 };     // mx: yana (sağ +), my: irəli (+), t: dönmə (sağ +)
+const keys = new Set();
+let lastSentZero = true;
+
+function makePad(el, horizontalOnly, onMove) {
+  const knob = el.querySelector(".knob");
+  let id = null;
+  function upd(ev) {
+    const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const R = horizontalOnly ? r.width / 2 - 30 : r.width / 2 - 20;
+    let dx = (ev.clientX - cx) / R, dy = horizontalOnly ? 0 : (ev.clientY - cy) / R;
+    const n = Math.hypot(dx, dy); if (n > 1) { dx /= n; dy /= n; }
+    knob.style.transform = `translate(${dx * R}px, ${dy * R}px)`;
+    onMove(dx, -dy);
+  }
+  function end() { id = null; el.classList.remove("on"); knob.style.transform = ""; onMove(0, 0); }
+  el.addEventListener("pointerdown", ev => { id = ev.pointerId; el.setPointerCapture(id); el.classList.add("on"); upd(ev); ev.preventDefault(); });
+  el.addEventListener("pointermove", ev => { if (ev.pointerId === id) upd(ev); });
+  el.addEventListener("pointerup", ev => { if (ev.pointerId === id) end(); });
+  el.addEventListener("pointercancel", ev => { if (ev.pointerId === id) end(); });
+  el.addEventListener("lostpointercapture", ev => { if (ev.pointerId === id) end(); });
+}
+const dz = v => Math.abs(v) < 0.12 ? 0 : v;
+makePad($("padMove"), false, (x, y) => { joy.mx = dz(x); joy.my = dz(y); });
+makePad($("padTurn"), true, (x) => { joy.t = dz(x); });
+
+const KEYMAP = { KeyW:1, ArrowUp:1, KeyS:1, ArrowDown:1, KeyA:1, KeyD:1, KeyQ:1, KeyE:1, ArrowLeft:1, ArrowRight:1 };
+addEventListener("keydown", ev => {
+  if (ev.target.tagName === "INPUT" && ev.target.type !== "checkbox" && ev.target.type !== "range") return;
+  if (ev.code === "Space") { ev.preventDefault(); doStop(); return; }
+  if (ev.code === "KeyG" && !ev.repeat) { toggleAuto(); return; }
+  if (ev.code === "KeyT" && !ev.repeat) { toggleTrack(); return; }
+  if (KEYMAP[ev.code]) { keys.add(ev.code); ev.preventDefault(); }
+});
+addEventListener("keyup", ev => keys.delete(ev.code));
+addEventListener("blur", () => keys.clear());
+document.addEventListener("visibilitychange", () => { if (document.hidden) keys.clear(); });
+
+function command() {
+  const k = c => keys.has(c) ? 1 : 0;
+  let vx = joy.my + k("KeyW") + k("ArrowUp") - k("KeyS") - k("ArrowDown");
+  let vy = -joy.mx + k("KeyA") - k("KeyD");
+  let wz = -joy.t + k("KeyQ") + k("ArrowLeft") - k("KeyE") - k("ArrowRight");
+  const cl = v => Math.max(-1, Math.min(1, v));
+  return { vx:cl(vx), vy:cl(vy), wz:cl(wz) };
+}
+setInterval(() => {
+  const c = command(), zero = !c.vx && !c.vy && !c.wz;
+  if (!zero || !lastSentZero) post("/api/joy", c);   // buraxanda bir dəfə sıfır göndərilir
+  lastSentZero = zero;
+}, 100);
+
+// ------------------------------------------------------------------ düymələr
+function doStop() { keys.clear(); post("/api/stop"); }
+function toggleAuto() { post("/api/auto", { on: !(st && st.auto) }); }
+function toggleTrack() {
+  const on = !(st && st.track);
+  if (on && !confirm("İzləmə: robot əlini qaldıran insanın arxasınca özü hərəkət edəcək.\n" +
+                     "Pulta/joystikə toxunmaq və ya STOP onu dərhal dayandırır. Açılsın?")) return;
+  post("/api/track", { on });
+}
+$("track").onclick = toggleTrack;
+$("stop").onclick = doStop;
+$("auto").onclick = toggleAuto;
+let sliding = false, spdTimer = null;
+for (const [id, key, lab] of [["s-auto", "auto", "v-auto"], ["s-man", "manual", "v-man"]]) {
+  const el = $(id);
+  el.addEventListener("input", () => {
+    sliding = true; $(lab).textContent = (+el.value).toFixed(2);
+    clearTimeout(spdTimer);
+    spdTimer = setTimeout(async () => { await post("/api/speed", { [key]: +el.value }); sliding = false; }, 150);
+  });
+}
+$("guard").onchange = ev => post("/api/guard", { on: ev.target.checked });
+$("camobs").onchange = ev => post("/api/camobs", { on: ev.target.checked });
+let mapLoading = false, mapT = 0;
+function refreshMap(s) {
+  const now = performance.now();
+  if (mapLoading || now - mapT < 1000 || s.map_v == null) return;
+  mapLoading = true; mapT = now;
+  const img = $("mapimg");
+  img.onload = img.onerror = () => { mapLoading = false; };
+  img.src = "/api/map.png?v=" + s.map_v;
+  const n = s.nav || {};
+  $("maplabel").textContent = n.goal ? "hədəf (" + n.goal.join(", ") + ")" : "";
+}
+$("mapReset").onclick = () => { if (confirm("Xəritə silinsin?")) post("/api/map/reset"); };
+document.querySelectorAll("[data-act]").forEach(b => b.onclick = () => post("/api/action", { name: b.dataset.act }));
+syncStream();
+poll();
+</script>
+</body>
+</html>

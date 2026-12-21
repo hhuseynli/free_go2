@@ -1,0 +1,695 @@
+#!/usr/bin/env python3
+"""
+Go2 Gəzinti + Kamera + İdarə
+============================
+Robot öz-özünə təsadüfi istiqamətlərdə gəzir (LiDAR xəritəsi ilə maneələrdən qaçır) və ya
+əlini qaldıran insanı izləyir (Intel RealSense kamera); istənilən an idarəni ələ almaq olur:
+
+  1. Veb panel (telefon/noutbuk brauzeri, http://<jetson-ip>:8080), iki bölmə:
+       - "Gəzinti": radar, LiDAR xəritəsi
+       - "Kamera":  rəng + dərinlik görüntüsü, aşkarlanan insanlar, izləmə vəziyyəti
+       - virtual joystiklər (toxunma ekranı) və ya klaviatura: W/S irəli-geri, A/D yana, Q/E dönmə
+       - joystiki buraxanda robot dayanır, --resume-after saniyə sonra yenidən gəzintiyə/izləməyə qayıdır
+       - Gəzinti AÇ/BAĞLA, İzləmə AÇ/BAĞLA, STOP, sürət, "Qalx / Otur / Salam" əmrləri
+  2. Unitree pultu: stikə/düyməyə toxunan kimi proqram əmr göndərməyi DAYANDIRIR, idarə tam pultdadır.
+     Pult buraxılandan --resume-after saniyə sonra gəzinti davam edir.
+
+Təhlükəsizlik:
+  - gəzinti əmrləri nav.safety_filter-dən keçir (maneəyə 0.25 m-dən yaxın getmir, 1 m-dən yavaşlayır)
+  - əl ilə idarədə də "qoruma" açıqdırsa irəliyə maneəyə çırpılmağa icazə vermir (paneldə söndürmək olar)
+  - joystik siqnalı 0.5 s gəlməsə (şəbəkə qırıldı) -> əl ilə əmr sıfırlanır, robot dayanır
+  - LiDAR datası gəlmirsə gəzinti dayanır
+  - --need-panel: veb panel bağlanarsa (3 s) gəzinti də dayanır
+  - izləmədə kamera datası 0.5 s gəlməsə robot dayanır
+  - kamera maneə nöqtələri LiDAR-a əlavə olunur (yaxın maneədə təcili dayanma); --no-cam-obstacles söndürür
+  - --dry-run: hər şey işləyir, amma robota heç bir hərəkət əmri GÖNDƏRİLMİR
+
+İşə salma (Jetson):   ./run_wander.sh            (və ya: python3 wander.py --iface eth0)
+Robotsuz sınaq (PC):  python3 wander.py --sim --auto   ->  http://localhost:8080
+"""
+import os
+
+# librealsense-in OpenMP thread-ləri boşuna fırlanır (Orin Nano-da ~400% CPU). Bir thread kifayətdir.
+# numpy/cv2/pyrealsense2 import olunmazdan ƏVVƏL təyin edilməlidir.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
+import argparse
+import json
+import math
+import random
+import signal
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import numpy as np
+
+from nav import Follower, Obstacles, Wanderer, safety_filter, speed_factor
+from gridnav import FP_OUTLINE, GridMap, GridWanderer, check_cmd
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MAP_DIR = os.path.join(HERE, "maps")
+MAP_FILE = os.path.join(MAP_DIR, "last.npz")
+MAP_SAVE_SEC = 30.0
+
+JOY_TIMEOUT = 0.5      # s: veb joystikdən bu qədər siqnal gəlməsə, əl ilə əmr sıfırlanır
+PANEL_TIMEOUT = 3.0    # s: --need-panel üçün
+CAM_STALE = 0.5        # s: bundan köhnə kamera nəticəsi istifadə olunmur (izləmə dayanır)
+LYING_MODES = (5, 6, 7)  # SportModeState.mode: 5 lieDown, 6 jointLock, 7 damping -> robot yerdədir
+
+# ad -> (panel adı, neçə saniyə hərəkət əmri göndərilməsin, gəzintini söndürsünmü)
+ACTIONS = {
+    "qalx": ("Qalx", 4.0, False),
+    "otur": ("Otur", 3.0, True),
+    "salam": ("Salam", 5.0, False),
+    "stretch": ("Gərnəş", 6.0, False),
+}
+
+
+def clip(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+def manual_filter(cmd, obs):
+    """Əl ilə idarə üçün yumşaq qoruma: görünən tərəfdə maneəyə yaxınlaşdıqca sürəti azaldır.
+    LiDAR-ın görmədiyi tərəfə (arxa) hərəkət bağlanmır - operator özü görür."""
+    vx, vy, wz = cmd
+    notes = []
+    if not obs.has_lidar:
+        return cmd, ["LiDAR yoxdur - qoruma işləmir"]
+
+    def lim(v, ang, need_seen):
+        if v == 0.0 or (need_seen and not obs.seen(ang)):
+            return v
+        c = obs.clear(ang)
+        k = speed_factor(c, v)
+        if k < 1.0:
+            notes.append("maneə {:.2f} m".format(c))
+        return v * k
+
+    vx = lim(vx, 0.0, False) if vx > 0 else lim(vx, math.pi, True)
+    vy = lim(vy, math.pi / 2, True) if vy > 0 else lim(vy, -math.pi / 2, True)
+    return (vx, vy, wz), notes
+
+
+class Controller:
+    def __init__(self, args, robot):
+        self.args = args
+        self.robot = robot
+        self.lock = threading.Lock()      # paylaşılan vəziyyət
+        self.cmd_lock = threading.Lock()  # robota əmrlərin ardıcıllığı (Move / StopMove / əmrlər)
+        self.gen = 0                      # STOP/əmr basılanda artır -> köhnə Move göndərilmir
+
+        self.auto = args.auto
+        self.track = False                # əlini qaldıran insanı izləmə (kamera)
+        self.cam_obs = not getattr(args, "no_cam_obstacles", False)
+        self.auto_speed = args.speed
+        self.manual_speed = args.manual_speed
+        self.guard = True
+        self.joy = (0.0, 0.0, 0.0)
+        self.joy_t = 0.0
+        self.heartbeat = 0.0
+        self.busy_until = 0.0
+        self.busy_name = ""
+
+        now = time.monotonic()
+        self.last_manual = 0.0
+        self.last_remote = 0.0
+        self.wanderer = Wanderer()          # köhnə planlayıcı - yalnız odometriya (poza) yoxdursa
+        self.grid = GridMap()
+        self.gw = GridWanderer(self.grid)
+        self.view, self.pose = None, None
+        self.map_pending = False            # diskdən yüklənmiş xəritə hələ yoxlanılmayıb
+        self.map_saved_t = now
+        if not getattr(args, "sim", False) and not getattr(args, "fresh_map", False) and os.path.exists(MAP_FILE):
+            try:
+                self.grid.load(MAP_FILE)
+                self.map_pending = True
+            except Exception as e:  # noqa: BLE001
+                print("xəritə yüklənmədi:", e, flush=True)
+        self.pause_until = 0.0
+        self.next_pause = now + random.uniform(20, 45)
+        self.moving = False
+        self.state = ""
+        self.events = []
+        self.status = {}
+        self.motion_mode = "?"
+        self.loop_ms = 0.0
+        self.follower = Follower(getattr(args, "follow_dist", 1.5))
+        self.cam = None
+        if not getattr(args, "no_camera", True):
+            from camera_worker import CameraWorker
+            self.cam = CameraWorker(args, self.log, sim=getattr(args, "sim", False))
+            if not self.cam.ok:
+                self.cam = None
+        threading.Thread(target=self._poll_motion_mode, daemon=True).start()
+
+    # ------------------------------------------------------------ köməkçi
+    def log(self, msg):
+        line = time.strftime("%H:%M:%S ") + msg
+        print(line, flush=True)
+        with self.lock:
+            self.events = (self.events + [line])[-14:]
+
+    def _poll_motion_mode(self):
+        while True:
+            try:
+                self.motion_mode = self.robot.motion_mode()
+            except Exception as e:  # noqa: BLE001
+                self.motion_mode = "xeta:{}".format(e)
+            time.sleep(5.0)
+
+    def _sport_mode(self):
+        st = getattr(self.robot, "state", None)
+        try:
+            return int(st.mode) if st is not None else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    # ------------------------------------------------------------ əsas dövr
+    def run(self):
+        period = 1.0 / self.args.rate
+        while True:
+            t0 = time.monotonic()
+            try:
+                self.step(t0)
+            except Exception as e:  # noqa: BLE001
+                self.log("XƏTA: {!r} - dayandırıram".format(e))
+                self._send_stop(force=True)
+                time.sleep(0.5)
+            dt = time.monotonic() - t0
+            self.loop_ms = 0.8 * self.loop_ms + 0.2 * dt * 1000
+            time.sleep(max(0.0, period - dt))
+
+    def step(self, now):
+        a = self.args
+        pose = self.robot.pose() if hasattr(self.robot, "pose") else None
+        view = self._update_map(pose, now)
+        # xam LiDAR (təcili dayanma, panel nöqtələri): xəritə işləyirsə yalnız son kadr kifayətdir (sürətli)
+        try:
+            raw_pts = self.robot.lidar_points_base(latest_only=self.view is not None)
+        except TypeError:
+            raw_pts = self.robot.lidar_points_base()
+        cam = self.cam.latest() if self.cam is not None else None
+        cam_ok = cam is not None and cam[1] < CAM_STALE
+        cam_snap = cam[0] if cam_ok else None
+        obs = Obstacles(raw_pts, cam_snap["pts"] if (cam_snap is not None and self.cam_obs) else None)
+        remote = self.robot.remote_active()
+        if remote:
+            self.last_remote = now
+        sport_mode = self._sport_mode()
+        lying = sport_mode in LYING_MODES
+
+        with self.lock:
+            gen = self.gen
+            joy, joy_t = self.joy, self.joy_t
+            auto, guard, track = self.auto, self.guard, self.track
+            auto_speed, man_speed = self.auto_speed, self.manual_speed
+            busy, busy_name = now < self.busy_until, self.busy_name
+            panel_ok = now - self.heartbeat < PANEL_TIMEOUT
+
+        joy_on = now - joy_t < JOY_TIMEOUT and max(abs(v) for v in joy) > 0.02
+        if joy_on:
+            self.last_manual = now
+        resume_at = max(self.last_manual, self.last_remote, self.busy_until) + a.resume_after
+
+        cmd = None          # None -> heç nə göndərmə, "stop" -> StopMove, tuple -> Move
+        notes, info = [], ""
+        if remote:
+            state, info = "PULT", "Pult istifadə olunur - proqram əmr göndərmir"
+            self.moving = False          # idarə pultdadır, StopMove göndərmirik
+        elif busy:
+            state, info = "ƏMR", busy_name + " icra olunur"
+        elif joy_on:
+            state = "ƏL İLƏ"
+            raw = (joy[0] * man_speed, joy[1] * man_speed * 0.6, joy[2] * (0.8 + man_speed))
+            if not guard:
+                cmd, notes = raw, []
+            elif view is not None:
+                cmd, notes = check_cmd(view, pose, raw, obs.xy, horizon=0.5)
+            else:
+                cmd, notes = manual_filter(raw, obs)
+            info = "Joystik ilə idarə"
+        elif track and now >= resume_at:
+            if lying or (a.need_panel and not panel_ok) or cam_snap is None:
+                state, cmd = "GÖZLƏYİR", "stop"
+                if lying:
+                    info = "Robot yerdədir - 'Qalx' düyməsini bas"
+                elif cam_snap is None:
+                    info = "Kamera datası gəlmir - izləmə dayanıb"
+                else:
+                    info = "Veb panel bağlıdır (--need-panel)"
+            else:
+                state = "İZLƏMƏ"
+                if self.state != "İZLƏMƏ":
+                    self.log("İzləmə başladı - əlini qaldıran insanı gözləyirəm")
+                raw = self.follower.step(cam_snap["ang"], cam_snap["dist"], auto_speed, cam_snap["search"])
+                if view is not None:
+                    cmd, notes = check_cmd(view, pose, raw, obs.xy)
+                else:
+                    cmd, notes = safety_filter(raw, obs)
+                info = cam_snap["msg"] + (" | {:.2f} m".format(cam_snap["dist"]) if cam_snap["dist"] else "")
+        elif auto and now >= resume_at and (lying or (a.need_panel and not panel_ok) or not obs.has_lidar):
+            state, cmd = "GÖZLƏYİR", "stop"
+            if lying:
+                info = "Robot yerdədir - 'Qalx' düyməsini bas"
+            elif not obs.has_lidar:
+                info = "LiDAR datası gəlmir"
+            else:
+                info = "Veb panel bağlıdır (--need-panel)"
+        elif auto and now >= resume_at:
+            state = "GƏZİNTİ"
+            if self.state != "GƏZİNTİ":
+                self.wanderer.reset()            # iz və maneə yaddaşı qalır
+                self.gw.reset()
+                self.next_pause = now + random.uniform(20, 45)
+                self.log("Gəzinti başladı")
+            if not a.no_pauses and now >= self.next_pause and not self.wanderer.busy() and self.gw.stuck_acc == 0.0:
+                self.pause_until = now + random.uniform(2.0, 5.0)
+                self.next_pause = self.pause_until + random.uniform(20, 45)
+                info, cmd = "dayanıb ətrafa baxır", "stop"
+            elif now < self.pause_until:
+                info, cmd = "dayanıb ətrafa baxır", "stop"
+            elif view is not None:
+                raw = self.gw.step(view, pose, auto_speed, now, self.robot.velocity())
+                cmd, notes = check_cmd(view, pose, raw, obs.xy)
+                info = self.gw.msg
+            else:
+                raw = self.wanderer.step(obs, self.robot.yaw(), auto_speed, now, self.robot.velocity(), pose)
+                cmd, notes = safety_filter(raw, obs, keep_arc=True, rear_known=self.wanderer.rear_ok)
+                info = self.wanderer.msg
+        else:
+            cmd = "stop"
+            if auto or track:
+                state, info = "GÖZLƏYİR", "{:.0f} s sonra {} qayıdır".format(
+                    max(0.0, resume_at - now) + 0.49, "izləməyə" if track else "gəzintiyə")
+            else:
+                state, info = "DAYANIB", "Gəzinti bağlıdır - joystik və ya pultla idarə et"
+
+        if view is None and (state != "GƏZİNTİ" or now < self.pause_until):
+            self.wanderer.observe(obs, pose, now)  # əllə idarədə də iz/yaddaş yığılsın (köhnə planlayıcı)
+
+        if isinstance(cmd, tuple) and max(abs(c) for c in cmd) < 1e-3:
+            cmd = "stop"
+
+        if state != self.state and self.state:
+            if state == "PULT":
+                self.log("Pulta toxunuldu - idarə pultdadır")
+            elif state == "ƏL İLƏ":
+                self.log("Joystik ilə idarə")
+        self.state = state
+
+        # ---- göndər ----
+        with self.cmd_lock:
+            with self.lock:
+                stale = self.gen != gen
+            if not stale:
+                if cmd == "stop":
+                    self._send_stop()
+                elif cmd is not None:
+                    if not a.dry_run:
+                        self.robot.move(*cmd)
+                    self.moving = True
+
+        shown = cmd if isinstance(cmd, tuple) else (0.0, 0.0, 0.0)
+        self._update_status(now, state, info, notes, shown, obs, remote, sport_mode, resume_at, cam_snap)
+
+    # ------------------------------------------------------------ xəritə
+    def _update_map(self, pose, now):
+        clouds = self.robot.take_clouds() if hasattr(self.robot, "take_clouds") else []
+        for pts, cp in clouds:
+            if self.map_pending:
+                self._verify_map(pts, cp)
+            self.grid.update(pts, cp, now)
+        if pose is None or self.grid.ox is None or self.grid.ground_z is None:
+            self.view, self.pose = None, pose
+            return None
+        if not clouds:
+            self.grid.update(None, pose, now)
+        self.view, self.pose = self.grid.local(pose[0], pose[1], now), pose
+        if not getattr(self.args, "sim", False) and now - self.map_saved_t > MAP_SAVE_SEC and not self.map_pending:
+            self.map_saved_t = now
+            threading.Thread(target=self._save_map, daemon=True).start()
+        return self.view
+
+    def _verify_map(self, pts, cp):
+        """Diskdən yüklənmiş xəritə: robot eyni yerdədirmi (odometriya sıfırlanmayıb)? Yoxsa arxivə, təzə xəritə."""
+        if len(cp) > 3 and cp[3] != self.grid.src:
+            score = 0.0
+        else:
+            score = self.grid.match_score(pts, cp)
+            if score is None:
+                return
+        self.map_pending = False
+        if score >= 0.45:
+            self.log("Köhnə xəritə uyğun gəldi ({:.0f}%) - davam edirəm".format(score * 100))
+        else:
+            try:
+                os.replace(MAP_FILE, os.path.join(MAP_DIR, time.strftime("old_%Y%m%d_%H%M%S.npz")))
+            except OSError:
+                pass
+            self.grid.clear()
+            self.log("Köhnə xəritə bu yerə uyğun deyil ({:.0f}%) - arxivə, təzə xəritə".format(score * 100))
+
+    def _save_map(self):
+        try:
+            os.makedirs(MAP_DIR, exist_ok=True)
+            self.grid.save(MAP_FILE)
+        except Exception as e:  # noqa: BLE001
+            print("xəritə yazılmadı:", e, flush=True)
+
+    def map_png(self):
+        g = self.gw
+        return self.grid.render(g.path if g.goal is not None else None, g.goal)
+
+    def reset_map(self):
+        self.grid.clear()
+        self.gw.reset()
+        try:
+            os.remove(MAP_FILE)
+        except OSError:
+            pass
+        self.log("Xəritə silindi - yenidən qurulur")
+
+    def _viz(self, view, pose):
+        """Panel üçün: robot ətrafı (gövdə çərçivəsində) - xəritədəki maneələr, boş sahə, yol, hədəf."""
+        x, y, yaw = pose[0], pose[1], pose[2]
+        c, s = math.cos(yaw), math.sin(yaw)
+
+        def body(px, py):
+            dx, dy = np.asarray(px) - x, np.asarray(py) - y
+            return c * dx + s * dy, -s * dx + c * dy
+        ii, jj = np.nonzero(view.occ)
+        wx = view.ox + (ii + 0.5) * 0.05
+        wy = view.oy + (jj + 0.5) * 0.05
+        bx, by = body(wx, wy)
+        near = np.hypot(bx, by) < 4.3
+        bx, by = bx[near], by[near]
+        if len(bx) > 2500:
+            k = np.random.choice(len(bx), 2500, replace=False)
+            bx, by = bx[k], by[k]
+        angs = np.radians(np.arange(0, 360, 5)).astype(np.float32)
+        free = view.ray(x, y, yaw + angs)
+        out = {"occ": np.round(np.stack([bx, by], 1), 2).tolist(), "free": np.round(free, 2).tolist(),
+               "fp": FP_OUTLINE}
+        g = self.gw
+        for key, pts in (("path", g.path[::2] if g.goal is not None else []), ("arc", g.arc)):
+            if pts:
+                a, b = body([p[0] for p in pts], [p[1] for p in pts])
+                out[key] = np.round(np.stack([a, b], 1), 2).tolist()
+        if g.goal is not None:
+            a, b = body(g.goal[0], g.goal[1])
+            out["goal"] = [round(float(a), 2), round(float(b), 2)]
+        return out
+
+    def _send_stop(self, force=False):
+        if self.moving or force:
+            if not self.args.dry_run:
+                self.robot.stop()
+        self.moving = False
+
+    def _update_status(self, now, state, info, notes, cmd, obs, remote, sport_mode, resume_at, cam_snap=None):
+        xy = obs.xy
+        if len(xy) > 600:
+            xy = xy[np.random.choice(len(xy), 600, replace=False)]
+        xy = xy[np.hypot(xy[:, 0], xy[:, 1]) < 4.5] if len(xy) else xy
+        angs = np.radians(np.arange(0, 360, 5)).astype(np.float32)
+        clr = obs.clearance(angs) if obs.has_lidar else np.zeros(len(angs), np.float32)
+        dbg = self.robot.debug() if hasattr(self.robot, "debug") else None
+        cxy = cam_snap["obs_xy"] if cam_snap is not None else np.zeros((0, 2), np.float32)
+        if len(cxy) > 300:
+            cxy = cxy[np.random.choice(len(cxy), 300, replace=False)]
+        with self.lock:
+            self.status = {
+                "state": state, "info": info, "notes": notes,
+                "auto": self.auto, "guard": self.guard, "track": self.track, "cam_obs": self.cam_obs,
+                "cam": self.cam.status() if self.cam is not None else None,
+                "cpts": np.round(cxy, 2).tolist(),
+                "auto_speed": self.auto_speed, "manual_speed": self.manual_speed,
+                "max_speed": self.args.max_speed, "dry_run": self.args.dry_run,
+                "need_panel": self.args.need_panel,
+                "resume_in": round(max(0.0, resume_at - now), 1), "resume_after": self.args.resume_after,
+                "remote": remote, "battery": getattr(self.robot, "battery", None),
+                "motion_mode": self.motion_mode, "sport_mode": sport_mode,
+                "lidar": obs.n_lidar, "front": round(obs.clear(0.0), 2) if obs.has_lidar else None,
+                "cmd": [round(c, 2) for c in cmd], "loop_ms": round(self.loop_ms),
+                "pts": np.round(xy, 2).tolist(), "clr": np.round(clr, 2).tolist(),
+                "events": list(self.events), "sim": dbg,
+                "nav": self.gw.debug() if self.view is not None else self.wanderer.debug(),
+                "grid": self._viz(self.view, self.pose) if self.view is not None else None,
+                "map_v": self.grid.version,
+            }
+
+    # ------------------------------------------------------------ veb API
+    def api(self, path, body):
+        now = time.monotonic()
+        self.heartbeat = now
+        if path == "/api/joy":
+            try:
+                j = tuple(clip(float(body.get(k, 0.0)), -1.0, 1.0) for k in ("vx", "vy", "wz"))
+            except (TypeError, ValueError):
+                j = (0.0, 0.0, 0.0)
+            with self.lock:
+                self.joy, self.joy_t = j, now
+        elif path == "/api/auto":
+            on = bool(body.get("on"))
+            if on:
+                self._set_track(False, "gəzinti açıldı")
+            with self.lock:
+                changed = self.auto != on
+                self.auto = on
+                if not on:
+                    self.gen += 1
+            if not on:
+                with self.cmd_lock:
+                    self._send_stop()
+            if changed:
+                self.log("Gəzinti " + ("AÇILDI" if on else "BAĞLANDI") + " (veb panel)")
+        elif path == "/api/track":
+            on = bool(body.get("on"))
+            if on and (self.cam is None or not self.cam.can_track()):
+                return {"ok": False, "error": "İzləmə mümkün deyil: " + (
+                    "kamera yoxdur" if self.cam is None else "poza modeli yüklənməyib")}
+            if on:
+                with self.lock:
+                    was_auto, self.auto = self.auto, False
+                if was_auto:
+                    self.log("Gəzinti BAĞLANDI (izləmə açılır)")
+            self._set_track(on, "veb panel")
+        elif path == "/api/camobs":
+            with self.lock:
+                self.cam_obs = bool(body.get("on"))
+            self.log("Kamera maneələri " + ("AÇIQ" if self.cam_obs else "SÖNDÜRÜLDÜ"))
+        elif path == "/api/stop":
+            self._set_track(False, None)
+            with self.lock:
+                self.auto = False
+                self.joy, self.joy_t = (0.0, 0.0, 0.0), 0.0
+                self.gen += 1
+            with self.cmd_lock:
+                self._send_stop(force=True)
+            self.log("STOP - gəzinti bağlandı")
+        elif path == "/api/speed":
+            with self.lock:
+                if "auto" in body:
+                    self.auto_speed = clip(float(body["auto"]), 0.1, self.args.max_speed)
+                if "manual" in body:
+                    self.manual_speed = clip(float(body["manual"]), 0.1, self.args.max_speed)
+        elif path == "/api/guard":
+            with self.lock:
+                self.guard = bool(body.get("on"))
+            self.log("Əl ilə idarədə maneə qoruması " + ("AÇIQ" if self.guard else "SÖNDÜRÜLDÜ"))
+        elif path == "/api/map/reset":
+            self.reset_map()
+        elif path == "/api/action":
+            err = self.action(str(body.get("name", "")))
+            if err:
+                return {"ok": False, "error": err}
+        with self.lock:
+            st = dict(self.status)
+        return {"ok": True, "status": st}
+
+    def _set_track(self, on, why):
+        with self.lock:
+            changed = self.track != on
+            self.track = on
+            if changed and not on:
+                self.gen += 1
+        if self.cam is not None:
+            self.cam.set_tracking(on)
+        if changed and not on:
+            with self.cmd_lock:
+                self._send_stop()
+        if changed and why:
+            self.log("İzləmə " + ("AÇILDI" if on else "BAĞLANDI") + " (" + why + ")")
+
+    def action(self, name):
+        if name not in ACTIONS:
+            return "Naməlum əmr: " + name
+        if self.robot.remote_active():
+            return "Pult istifadə olunur"
+        label, dur, disable_auto = ACTIONS[name]
+        if self.args.dry_run:
+            self.log("[dry-run] əmr göndərilmədi: " + label)
+            return "DRY-RUN: robota əmr göndərilmir"
+        with self.lock:
+            self.gen += 1
+            self.busy_until = time.monotonic() + dur
+            self.busy_name = label
+            self.joy, self.joy_t = (0.0, 0.0, 0.0), 0.0
+            if disable_auto:
+                self.auto = False
+        if disable_auto:
+            self._set_track(False, None)
+        with self.cmd_lock:
+            self._send_stop(force=True)
+            if name == "qalx":
+                code = self.robot.action("recovery")
+            elif name == "otur":
+                code = self.robot.action("standdown")
+            elif name == "salam":
+                code = self.robot.action("hello")
+            else:
+                code = self.robot.action("stretch")
+        if name == "qalx" and code == 0:
+            # RecoveryStand-dan sonra yerimək üçün BalanceStand lazımdır
+            def _balance(g=self.gen):
+                time.sleep(2.5)
+                with self.cmd_lock:
+                    with self.lock:
+                        if self.gen != g:
+                            return
+                    self.robot.action("balancestand")
+            threading.Thread(target=_balance, daemon=True).start()
+        self.log("Əmr: {} -> kod {}".format(label, code) + (" (gəzinti bağlandı)" if disable_auto else ""))
+        if code != 0:
+            with self.lock:
+                self.busy_until = 0.0
+            return "Robot əmri qəbul etmədi (kod {})".format(code)
+        return None
+
+
+# ============================================================================ HTTP
+def serve(ctl, port):
+    page_path = os.path.join(HERE, "wander_ui.html")
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, ctype, data):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path in ("/", "/index.html"):
+                with open(page_path, "rb") as f:
+                    self._send(200, "text/html; charset=utf-8", f.read())
+            elif self.path == "/api/status":
+                self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
+            elif self.path.startswith("/api/map.png"):
+                self._send(200, "image/png", ctl.map_png())
+            elif self.path.startswith("/stream") and ctl.cam is not None:
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    for j in ctl.cam.stream_frames():
+                        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                         + str(len(j)).encode() + b"\r\n\r\n" + j + b"\r\n")
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(body, dict):
+                    body = {}
+            except ValueError:
+                body = {}
+            try:
+                res = ctl.api(self.path, body)
+            except (TypeError, ValueError) as e:
+                res = {"ok": False, "error": str(e)}
+            self._send(200, "application/json", json.dumps(res).encode())
+
+    srv = ThreadingHTTPServer(("0.0.0.0", port), H)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print("[WEB] http://<jetson-ip>:{}".format(port), flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Go2: təsadüfi gəzinti + veb/pult ilə idarə")
+    ap.add_argument("--iface", default="eth0", help="Go2-yə baxan şəbəkə interfeysi")
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--auto", action="store_true", help="proqram açılan kimi gəzintiyə başla")
+    ap.add_argument("--speed", type=float, default=0.3, help="gəzinti sürəti, m/s")
+    ap.add_argument("--manual-speed", type=float, default=0.5, help="joystik sürəti, m/s")
+    ap.add_argument("--max-speed", type=float, default=0.8, help="paneldə maksimum sürət, m/s")
+    ap.add_argument("--resume-after", type=float, default=3.0,
+                    help="joystik/pult buraxılandan neçə saniyə sonra gəzinti davam etsin")
+    ap.add_argument("--no-pauses", action="store_true", help="gəzintidə təsadüfi dayanmalar olmasın")
+    ap.add_argument("--need-panel", action="store_true", help="veb panel bağlananda gəzinti dayansın")
+    ap.add_argument("--dry-run", action="store_true", help="robota hərəkət əmri göndərmə")
+    ap.add_argument("--sim", action="store_true", help="robotsuz sınaq: simulyasiya olunmuş otaq")
+    ap.add_argument("--sim-scene", default="room", choices=["room", "tight", "deadend"], help="simulyasiya səhnəsi")
+    ap.add_argument("--fresh-map", action="store_true", help="diskdəki köhnə xəritəni yükləmə")
+    ap.add_argument("--keep-builtin-avoid", action="store_true",
+                    help="Go2-nin daxili maneə qaçmasını söndürmə (default: proqram işləyəndə söndürülür, çıxanda bərpa)")
+    ap.add_argument("--rate", type=float, default=10.0, help="idarə tezliyi, Hz")
+    ap.add_argument("--no-camera", action="store_true", help="RealSense kameranı açma (izləmə olmayacaq)")
+    ap.add_argument("--no-cam-obstacles", action="store_true", help="kamera nöqtələrini maneə kimi istifadə etmə")
+    ap.add_argument("--model", default=os.path.join(HERE, "models", "yolov8n-pose.engine"),
+                    help="YOLOv8-pose modeli (.engine Jetson-da, .onnx kompüterdə)")
+    ap.add_argument("--follow-dist", type=float, default=1.5, help="izləmədə insana qədər saxlanılan məsafə, m")
+    ap.add_argument("--cam-height", type=float, default=None, help="kameranın döşəmədən hündürlüyü, m (verilməsə ölçülür)")
+    ap.add_argument("--cam-x", type=float, default=0.30, help="kameranın gövdə mərkəzindən irəli məsafəsi, m")
+    args = ap.parse_args()
+
+    if args.sim:
+        from sim_robot import SimRobot
+        robot = SimRobot(args.sim_scene)
+    else:
+        from robot_io import RobotIO
+        robot = RobotIO(args.iface)
+
+    ctl = Controller(args, robot)
+    # pkill/systemd SIGTERM göndərir: onu KeyboardInterrupt-a çeviririk ki, finally-də StopMove getsin
+    # (əks halda robot son Move əmri ilə qalır)
+    def _on_term(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, _on_term)
+    serve(ctl, args.port)
+    # Go2-nin daxili maneə qaçması irəli/geri hərəkəti ~0.3 m-də bloklayır - robot dalandan geri çıxa bilmir.
+    # Proqram işləyərkən söndürülür (maneədən qorunma planlayıcı + safety_filter-dədir), çıxanda əvvəlki hala qaytarılır.
+    avoid_prev = None
+    if not args.sim and not args.dry_run and not args.keep_builtin_avoid and hasattr(robot, "set_builtin_avoid"):
+        avoid_prev = robot.set_builtin_avoid(False)
+        ctl.log("Go2 daxili maneə qaçması söndürüldü" + (" (əvvəl açıq idi)" if avoid_prev else ""))
+    ctl.log("Hazır. Gəzinti: " + ("AÇIQ" if args.auto else "BAĞLI")
+            + (" [DRY-RUN: robot hərəkət etməyəcək]" if args.dry_run else "")
+            + (" [SİMULYASİYA]" if args.sim else ""))
+    try:
+        ctl.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if not args.dry_run:
+            robot.stop()
+        if avoid_prev:
+            robot.set_builtin_avoid(True)
+        if ctl.cam is not None:
+            ctl.cam.stop()
+
+
+if __name__ == "__main__":
+    main()
