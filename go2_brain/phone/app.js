@@ -77,7 +77,7 @@ function render(s) {
     if (main === "lidar" || pip === "lidar") drawRadar(s, document.querySelector("#v-lidar canvas"));
     maps(s);
   }
-  if (page() === "map") { maps(s); $("mHome").disabled = !busy && (!s.home || !s.home.known || s.charging !== false); text($("mHome"), busy ? "Cancel going back" : "Go back and charge"); }
+  if (page() === "map") { maps(s); $("wUndo").disabled = !s.walls; text($("wUndo"), "Remove the last line" + (s.walls ? " (" + s.walls + " now)" : "")); $("mHome").disabled = !busy && (!s.home || !s.home.known || s.charging !== false); text($("mHome"), busy ? "Cancel going back" : "Go back and charge"); }
   const last = (s.alerts || []).slice(-1)[0];
   if (last && last.id !== seenAlert) { if (last.id > seenAlert) { toast(last.text); buzz([80, 60, 80]); } seenAlert = last.id; store("alert", seenAlert); }
   if (sheetFor) fillSheet();
@@ -235,6 +235,8 @@ $("tHome").onclick = $("mHome").onclick = goHome; $("tCard").onclick = card; $("
 $("go").onclick = () => show("control"); $("back").onclick = () => show("home");
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => show(b.dataset.p));
 $("chip").lastElementChild.onclick = () => post("/api/auto", { on: false }).then(() => st && st.track && post("/api/track", { on: false }));
+$("wAdd").onclick = async () => { const r = await post("/api/wall", {}); if (r && r.ok) toast("Neo will not go past here"); };
+$("wUndo").onclick = () => post("/api/wall", { undo: true });
 $("mClear").onclick = () => { if (confirm("Clear the map? Neo has to learn the room and the charger again.")) post("/api/map/reset"); };
 $("guard").onchange = e => { const on = e.target.checked; if (on || confirm("Without the guard you can drive Neo into people and things. Switch it off?")) post("/api/guard", { on }); else e.target.checked = true; };
 $("camobs").onchange = e => post("/api/camobs", { on: e.target.checked });

@@ -298,7 +298,7 @@ class GridMap:
         self.virtual = [v for v in self.virtual if v[2] > now]
         if self.virtual:
             occ = occ.copy()
-            for vx, vy, _ in self.virtual:
+            for vx, vy, *_ in self.virtual:
                 a, b = int((vx - self.ox) / RES) - i0, int((vy - self.oy) / RES) - j0
                 if 0 <= a < occ.shape[0] and 0 <= b < occ.shape[1]:
                     occ[a, b] = True

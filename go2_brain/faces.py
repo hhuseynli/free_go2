@@ -74,8 +74,10 @@ class Reader:
 
     def __init__(self, models=MODELS):
         import cv2
-        self.det = cv2.FaceDetectorYN.create(os.path.join(models, DET), "", (320, 320), 0.8)
-        self.rec = cv2.FaceRecognizerSF.create(os.path.join(models, REC), "")
+        self.det = getattr(cv2.FaceDetectorYN, "create", None) or cv2.FaceDetectorYN_create
+        self.det = self.det(os.path.join(models, DET), "", (320, 320), 0.8)
+        self.rec = getattr(cv2.FaceRecognizerSF, "create", None) or cv2.FaceRecognizerSF_create
+        self.rec = self.rec(os.path.join(models, REC), "")
 
     def __call__(self, bgr):
         import cv2
