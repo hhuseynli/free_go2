@@ -84,9 +84,18 @@ class DockPlanTest(unittest.TestCase):
 
     def test_centres_at_33_cm(self):
         r = D.plan([observe(at(0.33, deg=10))])                     # there, but turned: tag on the right
+        self.assertGreaterEqual(abs(r["cmd"][2]), D.W_MIN - 1e-6)
         self.assertFalse(r["at_dock"])
         self.assertEqual(r["cmd"][0], 0.0)
         self.assertLess(r["cmd"][2], 0)                             # turn right to centre it
+
+    def test_in_place_band_has_hysteresis(self):
+        r = D.plan([observe(at(0.33, deg=3))])                      # tag ~5.7 deg off (camera swings too): in place
+        self.assertTrue(D.CENTER_DEG < abs(r["e_b"]) < D.CENTER_OK_DEG, r)
+        self.assertTrue(r["at_dock"])
+        self.assertFalse(r["aimed"])
+        self.assertLess(r["cmd"][2], 0)
+        self.assertGreaterEqual(abs(r["cmd"][2]), D.W_MIN - 1e-6)   # never a turn too small to move
 
     def test_backs_up_when_too_close(self):
         r = D.plan([observe(at(0.25))])

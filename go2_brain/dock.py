@@ -24,15 +24,17 @@ TAG_STALE = 0.6         # s
 
 # shadow command: proportional, capped; "at dock" inside the tolerances
 K_LIN, K_YAW = 0.8, 1.0
-V_MAX, W_MAX = 0.10, 0.25          # m/s, rad/s
+V_MAX, W_MAX = 0.25, 0.50          # m/s, rad/s
 # "in place": room for foot placement; the pad charged with the robot 8-10 deg off the taught heading.
 TOL_D, TOL_L, TOL_YAW = 0.04, 0.04, 8.0    # m, m, deg  (outer: good enough to lie down)
 AIM_D, AIM_L, AIM_YAW = 0.025, 0.025, 4.0  # m, m, deg  (inner: stop driving at once)
-V_MIN, W_MIN = 0.05, 0.15                   # the Go2 barely moves below these
+# 2026-12-22 run: Move(0.1, 0, 0) and Move(0, 0, 0.15) alone left the Go2 standing (tag size / bearing frozen
+# for 20-44 s); Move(0.1, 0, 0.23) did move it. So nothing below these:
+V_MIN, W_MIN = 0.18, 0.30
 
 
 TAG_SIZE_M = 0.100     # black square of the printed tag
-SMOOTH_S = 0.5         # s of frames whose median is used near the dock
+SMOOTH_S = 0.3         # s of frames whose median is used (short: it lags the robot's turning)
 
 
 def tag_view(tag):
@@ -78,8 +80,9 @@ def load_teach(path=TEACH_FILE):
 
 
 STOP_DIST = 0.33       # m: walk at the tag until it is this far from the camera (user, 2026-12-22)
-DIST_TOL = (-0.04, 0.03)   # m around STOP_DIST that counts as "there"; closer than that -> back up slowly
-CENTER_DEG = 3.5       # deg: tag counts as centred
+DIST_TOL = (-0.06, 0.03)   # m around STOP_DIST that counts as "there"; closer than that -> back up slowly
+CENTER_DEG = 3.5       # deg: stop turning inside this
+CENTER_OK_DEG = 7.0    # deg: still "in place" (the pad charged 8-11 deg off); no flicker at the 3.5 edge
 WALK_MAX_DEG = 15.0    # deg: turn on the spot first if the tag is further off-centre than this
 
 
@@ -102,6 +105,7 @@ def plan(tags, teach=None):
     e_d = d - STOP_DIST
     turn = 0.0 if abs(b) < CENTER_DEG else math.copysign(min(W_MAX, max(W_MIN, abs(K_YAW * math.radians(b)))), b)
     centred = abs(b) < CENTER_DEG
+    centred_ok = abs(b) < CENTER_OK_DEG
     there = DIST_TOL[0] <= e_d <= DIST_TOL[1]
     if e_d > DIST_TOL[1]:                                   # walk in, keep the tag centred
         vx = 0.0 if abs(b) > WALK_MAX_DEG else min(V_MAX, max(V_MIN, K_LIN * e_d))
@@ -110,7 +114,7 @@ def plan(tags, teach=None):
                 "cmd": (round(vx, 3), 0.0, round(turn, 3))}
     vx = -V_MIN if e_d < DIST_TOL[0] else 0.0             # too close: back up slowly
     return {"ok": True, "why": "", "far": False, "e_b": round(b, 1), "e_d": round(e_d, 3), "e_l": 0.0,
-            "e_yaw": round(b, 1), "at_dock": there and centred, "aimed": there and centred, "dist": round(d, 3),
+            "e_yaw": round(b, 1), "at_dock": there and centred_ok, "aimed": there and centred, "dist": round(d, 3),
             "cmd": (round(vx, 3), 0.0, 0.0 if vx else round(turn, 3))}
 
 
@@ -128,7 +132,7 @@ class DockRun:
     VERIFY_S = 15.0       # s after lying down to see charging
     STANDUP_S = 5.0
     BACKOFF_S = 3.0       # s backwards at BACKOFF_V before trying again
-    BACKOFF_V = -0.08
+    BACKOFF_V = -0.20       # slower than ~0.18 the Go2 does not move at all
     LIDAR_OFF_S = 10.0    # s of charging before the LiDAR goes off
     LIDAR_ON_SOC = 85     # %: LiDAR on again, ready for undocking at 90 %
     MAX_ATTEMPTS = 3
