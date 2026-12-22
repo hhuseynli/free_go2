@@ -137,6 +137,10 @@ class Controller:
         self.charging_last = None
         self.audio = None                  # AudioPlayer (Go2 speaker), set in main()
         self.disp = None                   # Dispenser (card dispenser over Wi-Fi), set in main()
+        self.dock_sens = None              # dock.DockSensors (front-camera tag + LiDAR wall), made on first use
+        self.dock_on = False               # shadow docking: computes and shows, NEVER sends motion
+        self.dock_teach = None
+        self.dock_at = None
         self.loop_ms = 0.0
         self.follower = Follower(getattr(args, "follow_dist", 1.5))
         self.cam = None
@@ -427,6 +431,7 @@ class Controller:
             if self.charging_last is not None or charging:
                 self.log("Şarj: " + {True: "BƏLİ", False: "yox", None: "bilinmir"}[charging])
             self.charging_last = charging
+        dock_st = self._dock_shadow(now)
         with self.lock:
             self.status = {
                 "state": state, "info": info, "notes": notes,
@@ -441,6 +446,7 @@ class Controller:
                 "battery_ma": getattr(self.robot, "battery_ma", None), "charging": charging,
                 "audio": self.audio.status() if self.audio is not None else None,
                 "card": self.disp.status() if self.disp is not None else None,
+                "dock": dock_st,
                 "motion_mode": self.motion_mode, "sport_mode": sport_mode,
                 "lidar": obs.n_lidar, "front": round(obs.clear(0.0), 2) if obs.has_lidar else None,
                 "cmd": [round(c, 2) for c in cmd], "loop_ms": round(self.loop_ms),
@@ -450,6 +456,40 @@ class Controller:
                 "grid": self._viz(self.view, self.pose) if self.view is not None else None,
                 "map_v": self.grid.version,
             }
+
+    # ------------------------------------------------------------ dok (kölgə)
+    def _dock_shadow(self, now):
+        """Shadow docking: what the robot WOULD do to reach the taught dock spot. Sends nothing."""
+        if not self.dock_on or self.dock_sens is None:
+            return {"on": False}
+        import dock
+        tag, wall, err = self.dock_sens.latest(now)
+        p = dock.plan(tag, wall, self.dock_teach)
+        if p.get("ok") and p["at_dock"] != self.dock_at:
+            self.log("Dok (kölgə): " + ("YERİNDƏDİR - burada uzanardı" if p["at_dock"] else "yerindən çıxdı"))
+            self.dock_at = p["at_dock"]
+        return {"on": True, "teach": self.dock_teach.get("time", ""), "plan": p, "err": err,
+                "tag": None if tag is None else {k: tag[k] for k in ("side", "off_x", "dist_m")},
+                "wall": None if wall is None else {k: wall[k] for k in ("dist", "yaw_deg", "inliers", "rms")}}
+
+    def _set_dock_shadow(self, on):
+        if on:
+            if getattr(self.args, "sim", False):
+                return "Dok simulyasiyada yoxdur"
+            import dock
+            try:
+                self.dock_teach = dock.load_teach()     # read again each time: a new teach applies at once
+            except (OSError, ValueError) as e:
+                return "Dok öyrədilməyib: %s" % e
+            if self.dock_sens is None:
+                self.dock_sens = dock.DockSensors(self.robot, log=self.log)
+        if self.dock_sens is not None:
+            self.dock_sens.set_enabled(on)
+        if self.disp is not None:                       # dispenser LED reflects on the tag
+            self.disp.set_light(0, 0, 0) if on else self.disp.light_auto()
+        self.dock_on, self.dock_at = on, None
+        self.log("Dok kölgə rejimi " + ("AÇIQ (hərəkət göndərilmir)" if on else "bağlı"))
+        return ""
 
     # ------------------------------------------------------------ veb API
     def api(self, path, body):
@@ -518,6 +558,10 @@ class Controller:
                 return {"ok": False, "error": "Səs yoxdur (--no-audio)"}
             if not self.audio.play(name):
                 return {"ok": False, "error": "Səs çalınmadı: " + name}
+        elif path == "/api/dock_shadow":
+            err = self._set_dock_shadow(bool(body.get("on")))
+            if err:
+                return {"ok": False, "error": err}
         elif path == "/api/card":
             if self.disp is None:
                 return {"ok": False, "error": "Kart verici qoşulmayıb (--no-dispenser)"}
