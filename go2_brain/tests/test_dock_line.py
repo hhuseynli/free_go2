@@ -54,7 +54,7 @@ def world(x, y, yaw, extra=()):
     return nav.Obstacles(np.vstack((floor, b))), gridnav.LocalView(ox, oy, occ, np.ones_like(occ))
 
 
-def simulate(x, y, deg, px=0.1, drop=0.1, extra=(), secs=150, rock=0.03, seed=1):
+def simulate(x, y, deg, px=0.1, drop=0.1, extra=(), secs=200, rock=0.03, seed=1):
     """Runs a dock at 10 Hz. Returns the run and what happened.
     px: corner noise; the robot showed 0.1-0.2 deg of angle noise standing 0.9-1.1 m away."""
     rng = np.random.default_rng(seed)
@@ -64,6 +64,8 @@ def simulate(x, y, deg, px=0.1, drop=0.1, extra=(), secs=150, rock=0.03, seed=1)
     for i in range(int(secs * 10)):
         t = i * .1
         tag = see(x, y, yaw, rng, px)
+        if run.phase == "search" and out["cmds"] and out["cmds"][-1] != "stop":
+            tag = None                                  # turning blurs the search pictures, as on the robot
         tags = (tags + [tag])[-3:] if tag and rng.random() > drop else []
         p = d.plan(tags)
         if p["ok"]:
@@ -111,6 +113,21 @@ class LineTest(unittest.TestCase):
             self.assertLess(abs(yaw), 6.0, (x, y, deg, out["end"]))
             self.assertAlmostEqual(dist, d.TARGET_M, delta=0.06)
             self.assertLessEqual(out["pad_turn"], dl.STEER + 1e-6)          # no turning on the pad
+
+    def test_finds_the_tag_when_facing_away(self):
+        for deg in (180., 100., -70.):
+            run, out = simulate(0.3, .3, deg)
+            self.assertEqual(run.phase, "docked", (deg, run.result, out["end"]))
+
+    def test_unconfirmed_glimpse_goes_on_searching(self):
+        run = d.DockRun(0, log=Mock())
+        one = dict(see(0., 0., 0.))
+        run.step(.5, d.plan([one]), 0., False)
+        self.assertEqual(run.phase, "lock")
+        self.assertEqual(run.step(1., d.plan([]), 0., False)[0], "stop")
+        run.step(2.5, d.plan([]), 0., False)
+        self.assertEqual(run.phase, "search")
+        self.assertEqual(run.step(4., d.plan([]), 0., False)[0], (0., 0., d.TURN))
 
     def test_old_way_ends_at_an_angle(self):
         with unittest.mock.patch.object(d.DockRun, "SQUARE_UP", False):

@@ -178,6 +178,7 @@ class ControllerTest(unittest.TestCase):
     def start(self):
         self.assertTrue(self.ctl.api("/api/dock", {"on": True, "target_cm": 40})["ok"])
         self.ctl.dockrun.started -= 1
+        self.ctl.dockrun.look_t -= 1.1       # first look done
         self.ctl.step(time.monotonic())
 
     def test_panel_abort_and_stop(self):

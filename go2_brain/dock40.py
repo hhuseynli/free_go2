@@ -61,8 +61,11 @@ class DockRun:
     search -> lock -> align/approach to 1.2 m -> measure -> square -> sidestep -> measure -> straight -> settle -> lie.
     SQUARE_UP=False is the old way: only centre the tag in the image, whatever the angle."""
     SQUARE_UP = True
-    SEARCH_S = 35.0
-    TIMEOUT_S = 150.0
+    # Turning blurs the camera (tag seen in 0 of 111 checks during a non-stop sweep): turn a step, stop, look.
+    STEP = math.radians(30)     # the image is ~80 deg wide, so every direction gets two sharp looks
+    LOOK_S = 1.0                # s standing still per look
+    SEARCH_S = 70.0
+    TIMEOUT_S = 200.0
     LOST_S = 4.0
     VERIFY_S = 30.0    # one good dock showed charge current only 27 s after lying down
     SETTLE_S = 1.5
@@ -74,6 +77,8 @@ class DockRun:
         self.started = self.since = self.last_seen = now
         self.last_yaw = None
         self.swept = 0.0
+        self.look_t = now          # start of the current look; None while turning a step
+        self.step_from = 0.0
         self.seen = False
         self.lidar_off = False
         self.stable = self.blocked_since = self.reference = None
@@ -302,8 +307,10 @@ class DockRun:
             self.stable = self.reference = None
             if self.camera_lost is None:
                 self.camera_lost = now
-            if self.phase == "search":
-                waiting = now - self.started < 5.0
+            if self.phase == "search" and self.look_t is not None:
+                self.look_t = now                   # a look without pictures does not count
+            if self.phase == "search" and now - self.started < 5.0:
+                waiting = True
             else:
                 waiting = now - self.camera_lost < 2.5 and self.phase != "reposition"
             if waiting:
@@ -321,6 +328,11 @@ class DockRun:
                 if now - self.last_seen >= self.LOST_S:
                     return self.fail("Tag lost")
                 return "stop", None, "Tag lost · holding position"
+            if self.phase == "lock":                # a glimpse that was not confirmed: go on searching from here
+                if now - self.last_seen < 1.5:
+                    return "stop", None, "Confirming tag"
+                self._enter("search", now)
+                self.look_t, self.step_from = now, self.swept
             if p["why"] != "No tag":
                 return self.fail(p["why"])
             if not math.isfinite(yaw):
@@ -332,13 +344,17 @@ class DockRun:
             elapsed = now - self.started
             if self.swept >= 2 * math.pi or elapsed >= self.SEARCH_S:
                 return self.fail("Tag 0 not found")
-            if elapsed > 5.0 and self.swept < math.radians(5):
+            if elapsed > 8.0 and self.swept < math.radians(5):
                 return self.fail("Search turn stalled")
-            if elapsed < 0.6:
-                return "stop", None, "Checking for tag 0"
+            if self.look_t is not None:
+                if now - self.look_t < self.LOOK_S:
+                    return "stop", None, "Looking for tag 0 · %.0f°" % math.degrees(self.swept)
+                self.look_t, self.step_from = None, self.swept
+            elif self.swept - self.step_from >= self.STEP:
+                self.look_t = now
+                return "stop", None, "Looking for tag 0 · %.0f°" % math.degrees(self.swept)
             return (0.0, 0.0, TURN), None, "Searching · %.0f°" % math.degrees(self.swept)
 
-        self.seen = True
         if not p["locked"]:
             self.stable = None
             if now - self.last_seen >= self.LOST_S and self.phase != "search":
@@ -347,6 +363,7 @@ class DockRun:
                 self._enter("lock", now)
                 self.last_seen = now
             return "stop", None, "Confirming tag"
+        self.seen = True
         self.last_seen = now
         # closer than MIN_STAGE_M it is already at the pad: never turn there, just check whether it is lined up
         if self.SQUARE_UP and p["dist"] <= dl.STAGE_M and (p["centred"] or p["dist"] < dl.MIN_STAGE_M):
