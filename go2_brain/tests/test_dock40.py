@@ -63,13 +63,18 @@ class RunTest(unittest.TestCase):
 
     def test_sensor_stale_and_missed_frame(self):
         s = dock.DockSensors.__new__(dock.DockSensors)
-        s.lock, s.recent = threading.Lock(), []
+        s.lock, s.recent, s.misses = threading.Lock(), [], 0
         s._record(1, tag())
         self.assertTrue(s.latest(1.1)[0])
         self.assertFalse(s.latest(1.1, after=1)[0])
         self.assertTrue(s.latest(1.5)[1])
         s._record(1.6, None)
-        self.assertEqual(s.latest(1.61), ([], ""))
+        self.assertEqual(s.latest(1.61), ([], ""))      # the old sighting is not brought back
+        s._record(1.62, tag())
+        s._record(1.65, None)
+        self.assertTrue(s.latest(1.66)[0])              # one blurred frame does not lose the tag
+        s._record(1.68, None)
+        self.assertEqual(s.latest(1.69), ([], ""))      # two do
         s._record(1.7, None, "RPC")
         self.assertEqual(s.latest(1.71), ([], "RPC"))
 

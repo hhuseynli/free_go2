@@ -603,7 +603,8 @@ class Controller:
                         and cam_snap.get("people") == 0 and obs.has_cam):
                     def station_check():
                         return dock_space.station_corridor(view, pose, q, obs, dock40.TARGET_M)
-                cmd, notes = dock_filter(cmd, obs, q.get("dist"), station_check)
+                cmd, notes = dock_filter(cmd, obs, q.get("dist"), station_check,
+                                         side_mapped=fresh and view is not None)
                 if any(n.startswith("Dock edge") for n in notes):
                     info = "Approaching · dock edge outside lane"
                     if not dr.edge_logged:

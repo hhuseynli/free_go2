@@ -44,7 +44,8 @@ FOCAL_PX = 1100.0           # rough guess for 1920x1080 from the docked-pose pho
 class FrontCamera:
     """Go2 head camera via the video service. grab() -> BGR image or None."""
 
-    def __init__(self, timeout=3.0):
+    # A frame takes ~10 ms, but about 1 request in 150 is never answered: ask again soon, do not wait 3 s for it.
+    def __init__(self, timeout=0.25):
         from unitree_sdk2py.go2.video.video_client import VideoClient
         self.c = VideoClient()
         self.c.SetTimeout(timeout)

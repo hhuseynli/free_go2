@@ -305,7 +305,7 @@ class DockRun:
             if self.phase == "search":
                 waiting = now - self.started < 5.0
             else:
-                waiting = now - self.camera_lost < 1.0 and self.phase != "reposition"
+                waiting = now - self.camera_lost < 2.5 and self.phase != "reposition"
             if waiting:
                 return "stop", None, "Waiting for front camera"
             return self.fail("Front camera unavailable")

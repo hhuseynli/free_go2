@@ -78,7 +78,7 @@ def simulate(x, y, deg, px=0.1, drop=0.1, extra=(), secs=150, rock=0.03, seed=1)
         if isinstance(cmd, tuple) and run.phase != "reposition":
             q = run.filter_p if run.phase == "straight" and run.filter_p else p
             want = cmd
-            cmd, _ = nav.dock_filter(cmd, obs, q.get("dist"))
+            cmd, _ = nav.dock_filter(cmd, obs, q.get("dist"), side_mapped=True)
             cmd, _ = gridnav.check_cmd(view, pose, cmd, obs.xy)
             if max(map(abs, cmd)) < 1e-3 or abs(cmd[1]) < .7 * abs(want[1]):
                 cmd = "stop"
@@ -130,6 +130,17 @@ class LineTest(unittest.TestCase):
         self.assertIsNone(out["down"])
         side = [c for c in out["cmds"] if isinstance(c, tuple) and c[1]]
         self.assertLess(len(side) * .1 * dl.SIDE_V, .45)                     # stopped before the box
+
+    def test_sidestep_uses_the_map_when_the_scan_is_thin(self):
+        floor = [[1.2, 0., -.32]] * 400                                       # nothing seen to the side
+        cmd = (0., -dl.SIDE_V, 0.)
+        obs = nav.Obstacles(np.array(floor))
+        self.assertEqual(nav.dock_filter(cmd, obs)[0][1], 0.)                 # 21:28 run: blocked
+        self.assertEqual(nav.dock_filter(cmd, obs, side_mapped=True)[0], cmd)
+        view = gridnav.LocalView(-2., -2., np.zeros((80, 80), bool), np.zeros((80, 80), bool))
+        self.assertEqual(gridnav.check_cmd(view, (0., 0., 0.), cmd, obs.xy)[0][1], 0.)   # unknown floor still blocks
+        near = nav.Obstacles(np.array(floor + [[.1, -.40, 0.]] * 3))
+        self.assertEqual(nav.dock_filter(cmd, near, side_mapped=True)[0], (0., 0., 0.))
 
     def test_flipping_angle_is_not_trusted(self):
         s = dl.Samples()

@@ -207,12 +207,19 @@ def safety_filter(cmd, obs, keep_arc=False, rear_known=False):
     return (vx, vy, wz), notes
 
 
-def dock_filter(cmd, obs, tag_dist=None, station_clearance=None):
+def dock_filter(cmd, obs, tag_dist=None, station_clearance=None, side_mapped=False):
     """safety_filter for docking. The only exception: the wall carrying the tag may be approached without the
     usual slowing down (that would stall the robot before the pad). Forward is allowed while the space ahead
     matches the tag's distance; anything clearly nearer than the tag (a leg, a chair) or closer than STOP_DIST
     stops it. Reverse only retraces the way it came (rear_known), the body sweep is still checked."""
     vx, vy, wz = cmd
+    if side_mapped and vx == 0 and vy != 0 and obs.has_lidar:
+        # Sidestep: one LiDAR scan sees too little to the side. The caller checks the body's path on the map with
+        # unknown cells blocking (check_cmd); here anything the sensors see now within the next second stops it.
+        a = math.copysign(math.pi / 2, vy)
+        if obs.clear(a) < STOP_DIST + 0.10 or not translate_free(obs, a, abs(vy) + 0.05):
+            return (0.0, 0.0, 0.0), ["Obstacle %.2f m to the %s" % (obs.clear(a), "left" if vy > 0 else "right")]
+        return (0.0, vy, wz), []
     if vx <= 0 or tag_dist is None:
         return safety_filter(cmd, obs, rear_known=True)
     (_, vy, wz), notes = safety_filter((0.0, vy, wz), obs)

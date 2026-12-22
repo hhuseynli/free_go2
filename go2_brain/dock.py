@@ -286,6 +286,7 @@ class DockSensors:
         self.enabled = threading.Event()
         self.recent = []                  # [(t, tag)]
         self.frame_t = 0.0
+        self.misses = 0                   # frames in a row without the tag
         self.err = ""
         self._cam = self._finder = None
         self.viewers = 0
@@ -307,8 +308,11 @@ class DockSensors:
     def _record(self, captured, tag, error=""):
         with self.lock:
             self.frame_t, self.err = captured, error
-            if tag is None or error:
+            self.misses = 0 if tag is not None else self.misses + 1
+            if error or self.misses > 1:
                 self.recent = []
+            elif tag is None:              # one blurred frame while moving: keep the last sightings, never old ones
+                self.recent = [(ts, t) for ts, t in self.recent if captured - ts < SMOOTH_S]
             else:
                 self.recent = [(ts, t) for ts, t in self.recent if captured - ts < SMOOTH_S]
                 self.recent.append((captured, tag))
