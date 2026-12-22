@@ -1,16 +1,11 @@
 """
-Docking from the AprilTag alone (front camera). The LiDAR wall is not used: at 2+ m its fit jumped by
-+-40 cm / +-10 deg between frames (2026-12-22 run), and the user wants the tag to decide.
+Docking from the AprilTag alone (front camera); the LiDAR wall is not used.
 
-Geometry (body frame: x forward, y left, metres), from the tag's four corners (solvePnP, iterative):
-  n      the tag's normal, pointing from the robot into the tag (= into the wall)
-  p      the tag centre;  D = n.p (distance to the tag's plane),  l = t.p with t = (-n_y, n_x) (sideways)
-  yaw    angle of n against the robot's forward axis
-  move   to get back to the taught spot: translate (D - D0) * n + (l - l0) * t, turn (yaw - yaw0)
-Far away the corners are too close together for a stable angle, so beyond ~0.7 m (tag under half its
-taught size) the robot only turns to put the tag where it was when taught and walks straight at it.
-Near, the median of the last few frames is used. The taught and the live view go through the same
-uncalibrated camera model (FOCAL_PX, CAM_X), so those errors cancel at the end point.
+As the user asked (2026-12-22): when the robot sees the tag it turns to keep it centred in the image and
+walks at it until the tag is STOP_DIST (33 cm) from the camera, then turns on the spot until the tag is
+centred, holds still 1 s and lies down (DockRun); charging decides whether that worked. The distance comes
+from the tag's size in pixels (rough focal length; the taught docked spot read 0.34 m).
+tag_view() (robot pose from the four corners) is kept for diagnostics, not used for driving.
 """
 import json
 import math
@@ -82,52 +77,41 @@ def load_teach(path=TEACH_FILE):
             "bearing": bearing(rec["tag"]), "side": rec["tag"]["side"]}
 
 
-FAR_SIDE = 0.5        # far mode while the tag is smaller than this x taught size (~0.7 m away)
+STOP_DIST = 0.33       # m: walk at the tag until it is this far from the camera (user, 2026-12-22)
+DIST_TOL = (-0.04, 0.03)   # m around STOP_DIST that counts as "there"; closer than that -> back up slowly
+CENTER_DEG = 3.5       # deg: tag counts as centred
+WALK_MAX_DEG = 15.0    # deg: turn on the spot first if the tag is further off-centre than this
 
 
-def far_plan(tag, teach):
-    """Turn to put the tag where it was when taught, and walk straight at it."""
-    e_b = math.degrees(bearing(tag) - teach["bearing"])
-    wz = 0.0 if abs(e_b) < 3.0 else math.copysign(min(W_MAX, max(W_MIN, abs(K_YAW * math.radians(e_b)))), e_b)
-    vx = V_MAX if abs(e_b) < 15.0 else 0.0
-    return {"ok": True, "far": True, "why": "", "e_b": round(e_b, 1), "at_dock": False, "aimed": False,
-            "cmd": (round(vx, 3), 0.0, round(wz, 3))}
+def tag_dist(side):
+    """Camera to tag, m, from the tag's size in pixels (same rough focal length everywhere)."""
+    return FOCAL_PX * TAG_SIZE_M / side
 
 
-def plan(tags, teach):
-    """Errors against the taught view and the command the robot would get. Pure function.
-    tags: recent detections, newest last (empty: not seen).
-    Returns dict: ok, why, far, e_d (m, + = still too far), e_l (m, + = must go left), e_yaw (deg, + = must turn
-    left), at_dock, aimed, cmd (vx, vy, wz) in the body frame."""
+def plan(tags, teach=None):
+    """Tag-only docking, as the user asked: walk at the tag keeping it centred until it is STOP_DIST away,
+    then turn on the spot until it is centred. Pure function; tags = recent detections, newest last
+    (their median is used). teach is not needed any more (kept for the callers).
+    Returns dict: ok, why, far (still walking in), e_d (m still to go, + = forward), e_l (0), e_yaw
+    (deg to turn, + = left), at_dock, aimed, cmd (vx, vy, wz)."""
     if not tags:
         return {"ok": False, "why": "no tag"}
-    if tags[-1]["side"] < FAR_SIDE * teach["side"]:
-        return far_plan(tags[-1], teach)
-    views = [v for v in (tag_view(t) for t in tags) if v is not None]
-    if not views:
-        return {"ok": False, "why": "tag pose failed"}
-    d = float(np.median([v[0] for v in views]))
-    l = float(np.median([v[1] for v in views]))
-    yaw = float(np.median([v[2] for v in views]))
-    n = np.array([math.cos(math.radians(yaw)), math.sin(math.radians(yaw))])
-    t = np.array([-n[1], n[0]])
-    e_d, e_l, e_yaw = d - teach["D"], l - teach["l"], yaw - teach["yaw"]
-    move = e_d * n + e_l * t                    # body-frame translation still needed
-    aim_xy = abs(e_d) < AIM_D and abs(e_l) < AIM_L
-    aim_yaw = abs(e_yaw) < AIM_YAW
-    vx, vy = K_LIN * move
-    sp = math.hypot(vx, vy)
-    if aim_xy:
-        vx = vy = 0.0
-    elif sp > 0:
-        sp2 = min(V_MAX, max(V_MIN, sp))
-        vx, vy = vx * sp2 / sp, vy * sp2 / sp
-    wz = 0.0 if aim_yaw else math.copysign(min(W_MAX, max(W_MIN, abs(K_YAW * math.radians(e_yaw)))), e_yaw)
-    at = abs(e_d) < TOL_D and abs(e_l) < TOL_L and abs(e_yaw) < TOL_YAW
-    return {"ok": True, "why": "", "far": False, "e_d": round(e_d, 3), "e_l": round(e_l, 3),
-            "e_yaw": round(e_yaw, 1), "at_dock": at, "aimed": aim_xy and aim_yaw,
-            "cmd": (round(float(vx), 3), round(float(vy), 3), round(wz, 3)),
-            "D": round(d, 3), "l": round(l, 3), "n_frames": len(views)}
+    side = float(np.median([t["side"] for t in tags]))
+    b = math.degrees(float(np.median([bearing(t) for t in tags])))      # + = tag is to the left
+    d = tag_dist(side)
+    e_d = d - STOP_DIST
+    turn = 0.0 if abs(b) < CENTER_DEG else math.copysign(min(W_MAX, max(W_MIN, abs(K_YAW * math.radians(b)))), b)
+    centred = abs(b) < CENTER_DEG
+    there = DIST_TOL[0] <= e_d <= DIST_TOL[1]
+    if e_d > DIST_TOL[1]:                                   # walk in, keep the tag centred
+        vx = 0.0 if abs(b) > WALK_MAX_DEG else min(V_MAX, max(V_MIN, K_LIN * e_d))
+        return {"ok": True, "why": "", "far": True, "e_b": round(b, 1), "e_d": round(e_d, 3), "e_l": 0.0,
+                "e_yaw": round(b, 1), "at_dock": False, "aimed": False, "dist": round(d, 3),
+                "cmd": (round(vx, 3), 0.0, round(turn, 3))}
+    vx = -V_MIN if e_d < DIST_TOL[0] else 0.0             # too close: back up slowly
+    return {"ok": True, "why": "", "far": False, "e_b": round(b, 1), "e_d": round(e_d, 3), "e_l": 0.0,
+            "e_yaw": round(b, 1), "at_dock": there and centred, "aimed": there and centred, "dist": round(d, 3),
+            "cmd": (round(vx, 3), 0.0, 0.0 if vx else round(turn, 3))}
 
 
 class DockRun:

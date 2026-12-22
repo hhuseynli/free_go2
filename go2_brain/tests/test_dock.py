@@ -43,75 +43,68 @@ def observe(pose, rng=None, noise_px=0.0):
     return {"corners": c, "img": [IMG_W, IMG_H], "cx": float(np.mean([q[0] for q in c])), "side": float(side)}
 
 
+def at(dist, y=None, deg=0.0):
+    """Pose whose camera is `dist` m from the tag plane, straight in front of it unless y is given."""
+    return (WALL_X - D.CAM_X - dist, TAG_Y if y is None else y, math.radians(deg))
+
+
 class DockPlanTest(unittest.TestCase):
     def setUp(self):
         self.rng = np.random.default_rng(1)
-        self.teach_pose = (0.0, 0.0, math.radians(-2.7))       # taught: a bit turned right, like the real one
-        tag = observe(self.teach_pose)
-        v = D.tag_view(tag)
-        self.teach = {"D": v[0], "l": v[1], "yaw": v[2], "bearing": D.bearing(tag), "side": tag["side"]}
 
-    def check_back(self, pose, tol_m=0.01, tol_deg=0.5, tags=None):
-        r = D.plan(tags or [observe(pose)], self.teach)
-        self.assertTrue(r["ok"], r)
-        self.assertFalse(r["far"], r)
-        x0, y0, th0 = self.teach_pose
-        want = body([x0, y0], pose)                                  # where the taught spot is, in the body frame
-        n = np.array([math.cos(math.radians(r["e_yaw"] + self.teach["yaw"])),
-                      math.sin(math.radians(r["e_yaw"] + self.teach["yaw"]))])
-        got = r["e_d"] * n + r["e_l"] * np.array([-n[1], n[0]])
-        self.assertLess(np.linalg.norm(got - want), tol_m, (pose, got, want))
-        self.assertAlmostEqual(r["e_yaw"], math.degrees(th0 - pose[2]), delta=tol_deg)
-        return r
+    def test_distance_from_size(self):
+        r = D.plan([observe(at(0.60))])
+        self.assertAlmostEqual(r["dist"], 0.60, delta=0.01)
 
-    def test_pose_from_corners(self):
-        v = D.tag_view(observe((0.0, 0.0, 0.0)))
-        self.assertAlmostEqual(v[0], WALL_X, delta=0.002)           # distance to the tag plane from the body centre
-        self.assertAlmostEqual(v[1], TAG_Y, delta=0.002)            # tag is 5 cm to the left
-        self.assertAlmostEqual(v[2], 0.0, delta=0.2)
+    def test_walks_in_with_tag_centred(self):
+        r = D.plan([observe(at(1.5))])
+        self.assertTrue(r["ok"] and r["far"])
+        self.assertGreater(r["cmd"][0], 0.05)                       # walk
+        self.assertEqual(r["cmd"][2], 0.0)                          # tag already centred: no turn
+        self.assertFalse(r["at_dock"])
 
-    def test_at_teach_pose(self):
-        r = self.check_back(self.teach_pose)
+    def test_turns_first_when_tag_far_off_centre(self):
+        r = D.plan([observe(at(1.5, deg=-30))])                     # turned 30 deg right: tag on the left
+        self.assertEqual(r["cmd"][0], 0.0)
+        self.assertGreater(r["cmd"][2], 0)
+        r = D.plan([observe(at(1.5, deg=8))])                       # slightly off: walk and turn together
+        self.assertGreater(r["cmd"][0], 0)
+        self.assertLess(r["cmd"][2], 0)
+
+    def test_slows_down_near(self):
+        far, near = D.plan([observe(at(1.5))]), D.plan([observe(at(0.40))])
+        self.assertLess(near["cmd"][0], far["cmd"][0])
+        self.assertGreaterEqual(near["cmd"][0], D.V_MIN - 1e-6)
+
+    def test_stops_at_33_cm_and_is_docked_when_centred(self):
+        r = D.plan([observe(at(0.33))])
+        self.assertFalse(r["far"])
         self.assertTrue(r["at_dock"] and r["aimed"])
         self.assertEqual(r["cmd"], (0.0, 0.0, 0.0))
 
-    def test_many_near_poses(self):
-        for x in (-0.25, -0.1, 0.0):
-            for y in (-0.1, 0.0, 0.08):
-                for deg in (-12, 0, 10):
-                    self.check_back((x, y, math.radians(deg)))
-
-    def test_noisy_corners_median(self):
-        pose = (-0.15, 0.05, math.radians(6))
-        tags = [observe(pose, self.rng, noise_px=0.7) for _ in range(5)]
-        self.check_back(pose, tol_m=0.03, tol_deg=3.0, tags=tags)
-
-    def test_small_offset_not_at_dock(self):
-        r = self.check_back((0.0, 0.06, self.teach_pose[2]))
+    def test_centres_at_33_cm(self):
+        r = D.plan([observe(at(0.33, deg=10))])                     # there, but turned: tag on the right
         self.assertFalse(r["at_dock"])
-        self.assertLess(r["cmd"][1], 0)                             # 6 cm too far left -> slide right
-        self.assertGreaterEqual(abs(r["cmd"][1]), D.V_MIN - 1e-3)   # never a speed too small to move
+        self.assertEqual(r["cmd"][0], 0.0)
+        self.assertLess(r["cmd"][2], 0)                             # turn right to centre it
 
-    def test_inside_tolerance_is_at_dock(self):
-        r = self.check_back((0.02, 0.03, self.teach_pose[2] + math.radians(6)))
-        self.assertTrue(r["at_dock"])
+    def test_backs_up_when_too_close(self):
+        r = D.plan([observe(at(0.25))])
+        self.assertLess(r["cmd"][0], 0)
+        self.assertFalse(r["at_dock"])
+
+    def test_median_of_noisy_frames(self):
+        tags = [observe(at(0.33, deg=1), self.rng, noise_px=1.0) for _ in range(5)]
+        self.assertTrue(D.plan(tags)["at_dock"])
 
     def test_no_tag(self):
-        self.assertFalse(D.plan([], self.teach)["ok"])
+        self.assertFalse(D.plan([])["ok"])
 
-    def test_far_mode_heads_for_the_tag(self):
-        tag = observe((-2.2, 0.3, math.radians(-30)))                # turned 30 deg right: tag far to the left
-        r = D.plan([tag], self.teach)
-        self.assertTrue(r["ok"] and r["far"], r)
-        self.assertGreater(r["cmd"][2], 0)                          # turn left first
-        self.assertEqual(r["cmd"][0], 0.0)                          # and do not walk yet
-        r = D.plan([observe((-2.2, TAG_Y, self.teach_pose[2]))], self.teach)
-        self.assertTrue(r["far"])
-        self.assertGreater(r["cmd"][0], 0)                          # straight at it: walk
-
-    def test_far_until_half_size_then_near(self):
-        self.assertTrue(D.plan([observe((-1.0, 0.0, 0.0))], self.teach)["far"])
-        self.assertFalse(D.plan([observe((-0.2, 0.0, 0.0))], self.teach)["far"])
+    def test_pose_from_corners_kept_for_diagnostics(self):
+        v = D.tag_view(observe((0.0, 0.0, 0.0)))
+        self.assertAlmostEqual(v[0], WALL_X, delta=0.002)
+        self.assertAlmostEqual(v[1], TAG_Y, delta=0.002)
+        self.assertAlmostEqual(v[2], 0.0, delta=0.2)
 
 
 def P(e_d=0.0, e_l=0.0, e_yaw=0.0):

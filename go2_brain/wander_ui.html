@@ -248,7 +248,8 @@ function render(s) {
     const p = dk.plan || {}, cm = v => (v * 100).toFixed(0) + " cm";
     $("d-st").textContent = dk.err ? ("ERROR: " + dk.err) : !p.ok ? p.why : p.at_dock ? "✅ IN PLACE (would lie down here)" : "would drive to the dock";
     $("d-see").textContent = dk.tag ? dk.tag.side.toFixed(0) + " px, ~" + dk.tag.dist_m.toFixed(2) + " m" + (p.far ? " (far: heading for it)" : "") : "no tag";
-    $("d-err").textContent = p.ok && p.far ? "turn " + p.e_b.toFixed(1) + "°, walking at the tag" : p.ok ? ("fwd " + cm(p.e_d) + " · " + (p.e_l >= 0 ? "left " : "right ") + cm(Math.abs(p.e_l))
+    $("d-err").textContent = p.ok && p.dist != null ? ("tag " + (p.dist * 100).toFixed(0) + " cm (stop at 33) · "
+      + (Math.abs(p.e_b) < 3.5 ? "centred" : "turn " + (p.e_b > 0 ? "left " : "right ") + Math.abs(p.e_b).toFixed(1) + "°")) : p.ok ? ("fwd " + cm(p.e_d) + " · " + (p.e_l >= 0 ? "left " : "right ") + cm(Math.abs(p.e_l))
       + " · turn " + (p.e_yaw >= 0 ? "left " : "right ") + Math.abs(p.e_yaw).toFixed(1) + "°") : "-";
     $("d-cmd").textContent = p.ok ? p.cmd.map(v => v.toFixed(2)).join(" / ") : "-";
     $("d-teach").textContent = dk.teach || "-";
