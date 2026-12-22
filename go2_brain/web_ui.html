@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="az">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -47,64 +47,64 @@
 <body>
 <header>
   <h1>Go2 Brain</h1>
-  <span class="pill">Rejim: <b id="p-mode">-</b></span>
-  <span class="pill" id="p-bat">Batareya: <b>-</b></span>
-  <span class="pill">Hərəkət servisi: <b id="p-mm">-</b></span>
+  <span class="pill">Mode: <b id="p-mode">-</b></span>
+  <span class="pill" id="p-bat">Battery: <b>-</b></span>
+  <span class="pill">Motion service: <b id="p-mm">-</b></span>
   <span class="pill">FPS: <b id="p-fps">-</b> · <b id="p-ms">-</b> ms</span>
-  <span class="pill warn" id="p-dry" style="display:none">DRY-RUN: robot hərəkət etmir</span>
-  <span class="pill warn" id="p-remote" style="display:none">Pult istifadə olunur</span>
+  <span class="pill warn" id="p-dry" style="display:none">DRY-RUN: the robot does not move</span>
+  <span class="pill warn" id="p-remote" style="display:none">The remote is in use</span>
 </header>
 <main>
   <section>
-    <img id="video" src="/stream" alt="Kamera və maneə xəritəsi">
+    <img id="video" src="/stream" alt="Camera and obstacle map">
     <div id="info"></div>
     <div id="notes"></div>
   </section>
   <aside>
-    <button id="stop" title="Boşluq (Space) düyməsi">STOP</button>
+    <button id="stop" title="Space key">STOP</button>
 
     <div class="card">
-      <h2>Rejim</h2>
+      <h2>Mode</h2>
       <div class="modes">
-        <button data-mode="MANUAL">Normal (pult)<small>Robot yalnız pultla idarə olunur</small></button>
-        <button data-mode="FREE">Free ride<small>Təsadüfi gəzinti, maneələrdən qaçır</small></button>
-        <button data-mode="TRACK" id="btn-track">İnsan izləmə<small>Əlini qaldıranı izləyir · iki əl = dayan</small></button>
+        <button data-mode="MANUAL">Normal (remote)<small>The robot is driven only by the remote</small></button>
+        <button data-mode="FREE">Free ride<small>Random wandering, avoids obstacles</small></button>
+        <button data-mode="TRACK" id="btn-track">Follow a person<small>Follows whoever raises a hand · both hands = stop</small></button>
       </div>
     </div>
 
     <div class="card">
-      <h2>Sürət: <span id="spd-val">0.30</span> m/s</h2>
+      <h2>Speed: <span id="spd-val">0.30</span> m/s</h2>
       <input type="range" id="spd" min="0.1" max="0.8" step="0.05" value="0.3">
     </div>
 
     <div class="card">
-      <h2>Vəziyyət</h2>
-      <div class="row"><span>Qarşıda boş məsafə</span><span id="s-front">-</span></div>
-      <div class="row"><span>Arxada boş məsafə</span><span id="s-rear">-</span></div>
-      <div class="row"><span>LiDAR nöqtələri</span><span id="s-lidar">-</span></div>
-      <div class="row"><span>Kamera nöqtələri</span><span id="s-cam">-</span></div>
-      <div class="row"><span>Kamera əyilməsi / hündürlüyü</span><span id="s-pose">-</span></div>
-      <div class="row"><span>Görünən insan</span><span id="s-people">-</span></div>
-      <div class="row"><span>Əmr (vx, vy, wz)</span><span id="s-cmd">-</span></div>
+      <h2>Status</h2>
+      <div class="row"><span>Free distance ahead</span><span id="s-front">-</span></div>
+      <div class="row"><span>Free distance behind</span><span id="s-rear">-</span></div>
+      <div class="row"><span>LiDAR points</span><span id="s-lidar">-</span></div>
+      <div class="row"><span>Camera points</span><span id="s-cam">-</span></div>
+      <div class="row"><span>Camera tilt / height</span><span id="s-pose">-</span></div>
+      <div class="row"><span>People in view</span><span id="s-people">-</span></div>
+      <div class="row"><span>Command (vx, vy, wz)</span><span id="s-cmd">-</span></div>
     </div>
 
     <div class="card">
-      <h2>Əmrlər (yalnız Normal rejimdə)</h2>
+      <h2>Actions (Normal mode only)</h2>
       <div class="acts">
-        <button data-act="standup">Ayağa qalx</button>
-        <button data-act="standdown">Uzan</button>
-        <button data-act="balancestand">Balans dur</button>
-        <button data-act="recovery">Yıxılıbsa qalx</button>
+        <button data-act="standup">Stand up</button>
+        <button data-act="standdown">Lie down</button>
+        <button data-act="balancestand">Balance stand</button>
+        <button data-act="recovery">Get up after a fall</button>
       </div>
     </div>
 
     <div class="card">
-      <h2>Hadisələr</h2>
+      <h2>Events</h2>
       <div id="events"></div>
     </div>
   </aside>
 </main>
-<div id="conn">Robotla əlaqə yoxdur…</div>
+<div id="conn">No connection to the robot…</div>
 <script>
 const $ = id => document.getElementById(id);
 let fails = 0, speedTouched = 0;
@@ -119,7 +119,7 @@ function render(s) {
   if (!s || !s.mode) return;
   $("p-mode").textContent = s.mode;
   const bat = $("p-bat");
-  bat.innerHTML = "Batareya: <b>" + (s.battery == null ? "-" : s.battery + "%") + "</b>";
+  bat.innerHTML = "Battery: <b>" + (s.battery == null ? "-" : s.battery + "%") + "</b>";
   bat.className = "pill" + (s.battery != null && s.battery < 20 ? " bad" : "");
   $("p-mm").textContent = s.motion_mode || "-";
   $("p-fps").textContent = s.fps; $("p-ms").textContent = s.loop_ms;
@@ -130,7 +130,7 @@ function render(s) {
   $("info").textContent = s.info || "";
   $("notes").textContent = (s.notes || []).join(" · ");
   $("s-front").textContent = s.front.toFixed(2) + " m";
-  $("s-rear").textContent = !s.lidar_pts ? "LiDAR yoxdur" : (s.rear == null ? "görünmür (geri hərəkət bağlı)" : s.rear.toFixed(2) + " m");
+  $("s-rear").textContent = !s.lidar_pts ? "no LiDAR" : (s.rear == null ? "not visible (no moving back)" : s.rear.toFixed(2) + " m");
   $("s-lidar").textContent = s.lidar_pts + (s.lidar_frame ? " (" + s.lidar_frame + ")" : "");
   $("s-cam").textContent = s.cam_pts;
   $("s-pose").textContent = s.cam_pitch + "° / " + s.cam_height + " m";
@@ -142,9 +142,9 @@ function render(s) {
   if (Date.now() - speedTouched > 1500) { spd.value = s.speed; $("spd-val").textContent = s.speed.toFixed(2); }
 }
 
-// Ürək döyüntüsü: panel açıq olduqca avtonom rejim işləyir; bağlansa robot dayanır.
-// Worker-də işləyir, çünki brauzer arxa plandakı tabların taymerlərini yavaşladır.
-// DİQQƏT: blob: worker-də nisbi ünvan ("/api/...") işləmir - tam ünvan (origin) ötürülməlidir.
+// Heartbeat: the autonomous mode runs while the panel is open; when it is closed the robot stops.
+// Runs in a worker because browsers slow down the timers of background tabs.
+// NOTE: in a blob: worker a relative address ("/api/...") does not work - the full address (origin) must be passed.
 const HB_URL = location.origin + "/api/heartbeat";
 const workerSrc = `
   async function beat() {
@@ -160,14 +160,14 @@ function onBeat(ok, data) {
   if (ok) { fails = 0; $("conn").style.display = "none"; render(data.status); }
   else if (++fails > 3) $("conn").style.display = "flex";
 }
-// Ehtiyat: worker işləməsə, adi səhifə dövrü ilə göndər
+// Fallback: if the worker does not run, send from the normal page loop
 async function mainBeat() {
   try { const r = await post("/api/heartbeat"); onBeat(true, r); } catch (e) { onBeat(false); }
   setTimeout(mainBeat, 300);
 }
 function startFallback(why) {
   if (fallback) return;
-  fallback = true; console.warn("heartbeat worker işləmir:", why); mainBeat();
+  fallback = true; console.warn("heartbeat worker not running:", why); mainBeat();
 }
 try {
   const hb = new Worker(URL.createObjectURL(new Blob([workerSrc], {type: "text/javascript"})));
@@ -181,8 +181,8 @@ try {
 
 document.querySelectorAll(".modes button").forEach(b => b.onclick = async () => {
   if (b.dataset.mode !== "MANUAL" &&
-      !confirm(b.textContent.trim().split("\n")[0] + " rejimi robotu özü hərəkət etdirəcək.\n" +
-               "Ətraf təhlükəsizdir? Pulta toxunmaq və ya STOP robotu dərhal dayandırır.")) return;
+      !confirm(b.textContent.trim().split("\n")[0] + ": this mode moves the robot by itself.\n" +
+               "Is the area safe? Touching the remote or STOP stops the robot at once.")) return;
   const r = await post("/api/mode", {mode: b.dataset.mode});
   if (!r.ok) alert(r.error); else render(r.status);
 });

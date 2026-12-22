@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
 """
-Unitree Go2 EDU + Intel RealSense (Jetson) - vizualizasiya paneli.
+Unitree Go2 EDU + Intel RealSense (Jetson) - visualisation panel.
 
-Göstərir:
-  1. Rəngli görüntü (RGB) + mərkəz məsafəsi + klik etdiyin nöqtənin məsafəsi
-  2. Dərinlik xəritəsi (rənglənmiş depth)
-  3. Lokal maneə xəritəsi (yuxarıdan baxış / bird's-eye occupancy grid)
-  4. Qlobal xəritə (Go2 odometriyası varsa robot hərəkət etdikcə yığılır)
-  + FPS, qarşıdakı ən yaxın maneə, (D435i/D455 varsa) IMU məlumatı
+Shows:
+  1. Colour picture (RGB) + distance at the centre + distance of the point you click
+  2. Depth map (coloured depth)
+  3. Local obstacle map (bird's-eye occupancy grid)
+  4. Global map (with Go2 odometry it grows as the robot moves)
+  + FPS, nearest obstacle ahead, IMU data (if D435i/D455)
 
-İşə salma (Jetson-da):
-  python3 realsense_viewer.py                      # ekran (monitor) varsa
-  python3 realsense_viewer.py --web --no-gui       # ekransız: brauzerdə http://<jetson-ip>:8080
-  python3 realsense_viewer.py --go2-iface eth0     # Go2 odometriyası ilə qlobal xəritə
+Start (on the Jetson):
+  python3 realsense_viewer.py                      # with a screen (monitor)
+  python3 realsense_viewer.py --web --no-gui       # without a screen: in a browser http://<jetson-ip>:8080
+  python3 realsense_viewer.py --go2-iface eth0     # global map with Go2 odometry
 
-Düymələr (GUI pəncərəsində):
-  q / ESC - çıxış    s - snapshot saxla    r - qlobal xəritəni sıfırla
-  sol klik - RGB və ya depth panelində nöqtənin məsafəsini göstər
+Keys (in the GUI window):
+  q / ESC - quit    s - save a snapshot    r - reset the global map
+  left click - show the distance of a point in the RGB or depth panel
 """
 
 import argparse
@@ -34,10 +34,10 @@ PANEL_W, PANEL_H = 640, 480
 
 
 # ----------------------------------------------------------------------------
-# Go2 odometriyası (istəyə bağlı, unitree_sdk2_python lazımdır)
+# Go2 odometry (optional, needs unitree_sdk2_python)
 # ----------------------------------------------------------------------------
 class Go2Odometry:
-    """rt/sportmodestate topic-indən robotun mövqeyini (x, y, yaw) oxuyur."""
+    """Reads the robot's position (x, y, yaw) from the rt/sportmodestate topic."""
 
     def __init__(self, iface):
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
@@ -62,7 +62,7 @@ class Go2Odometry:
 
 
 # ----------------------------------------------------------------------------
-# Kamera
+# Camera
 # ----------------------------------------------------------------------------
 class RealSenseCamera:
     def __init__(self, width, height, fps, use_imu):
@@ -85,7 +85,7 @@ class RealSenseCamera:
         intr = self.profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
         self.fx, self.fy, self.cx, self.cy = intr.fx, intr.fy, intr.ppx, intr.ppy
 
-        # IMU ayrıca pipeline-da (D435i, D455). Yoxdursa sakitcə söndürülür.
+        # IMU in its own pipeline (D435i, D455). Quietly switched off if there is none.
         self.imu_pipeline = None
         self.imu_lock = threading.Lock()
         self.accel = None
@@ -99,7 +99,7 @@ class RealSenseCamera:
                 icfg.enable_stream(rs.stream.gyro)
                 self.imu_pipeline.start(icfg, self._on_imu)
             except Exception as e:  # noqa: BLE001
-                print(f"[IMU] aktiv edilə bilmədi ({e}); IMU-suz davam edirəm.")
+                print(f"[IMU] could not be started ({e}); going on without IMU.")
                 self.imu_pipeline = None
 
     def _on_imu(self, frame):
@@ -118,7 +118,7 @@ class RealSenseCamera:
             return self.accel, self.gyro
 
     def read(self):
-        """(color_bgr, depth_m) qaytarır; depth color-a uyğunlaşdırılıb (aligned)."""
+        """Returns (color_bgr, depth_m); depth is aligned to color."""
         frames = self.pipeline.wait_for_frames(5000)
         frames = self.align.process(frames)
         depth = frames.get_depth_frame()
@@ -139,13 +139,13 @@ class RealSenseCamera:
 
 
 # ----------------------------------------------------------------------------
-# Nöqtə buludu -> robot koordinatları
+# Point cloud -> robot coordinates
 # ----------------------------------------------------------------------------
 def depth_to_robot_points(depth_m, cam, args, step=4):
     """
-    Depth şəklini robot gövdə koordinatlarına çevirir:
-      X - irəli, Y - sola, Z - yuxarı (yerdən hündürlük).
-    Kamera hündürlüyü (--cam-height) və aşağı əyilmə bucağı (--cam-pitch) nəzərə alınır.
+    Turns the depth image into robot body coordinates:
+      X - forward, Y - left, Z - up (height above the floor).
+    Uses the camera height (--cam-height) and the downward tilt (--cam-pitch).
     """
     d = depth_m[::step, ::step]
     h, w = d.shape
@@ -155,8 +155,8 @@ def depth_to_robot_points(depth_m, cam, args, step=4):
 
     valid = (d > args.min_range) & (d < args.max_range)
     z = d[valid]
-    x = (u[valid] - cam.cx) * z / cam.fx  # sağa
-    y = (v[valid] - cam.cy) * z / cam.fy  # aşağı
+    x = (u[valid] - cam.cx) * z / cam.fx  # to the right
+    y = (v[valid] - cam.cy) * z / cam.fy  # down
 
     p = math.radians(args.cam_pitch)
     cp, sp = math.cos(p), math.sin(p)
@@ -173,13 +173,13 @@ def classify(Z, args):
 
 
 # ----------------------------------------------------------------------------
-# Lokal xəritə (robotun özünə görə, yuxarıdan baxış)
+# Local map (relative to the robot, from above)
 # ----------------------------------------------------------------------------
 def render_local_map(X, Y, Z, args):
     res = args.map_res
     size_m = args.max_range
     cells = int(size_m / res)
-    img = np.full((cells, cells * 2, 3), 40, np.uint8)  # irəli: yuxarı, robot: aşağı mərkəz
+    img = np.full((cells, cells * 2, 3), 40, np.uint8)  # forward: up, robot: bottom centre
 
     floor, obst = classify(Z, args)
 
@@ -190,16 +190,16 @@ def render_local_map(X, Y, Z, args):
         return r[ok], c[ok]
 
     r, c = to_px(X[floor], Y[floor])
-    img[r, c] = (70, 140, 70)  # boş döşəmə - yaşıl
+    img[r, c] = (70, 140, 70)  # free floor - green
     r, c = to_px(X[obst], Y[obst])
-    img[r, c] = (60, 60, 255)  # maneə - qırmızı
+    img[r, c] = (60, 60, 255)  # obstacle - red
 
     img = cv2.resize(img, (PANEL_W, int(PANEL_W / 2)), interpolation=cv2.INTER_NEAREST)
     out = np.full((PANEL_H, PANEL_W, 3), 25, np.uint8)
     oy = PANEL_H - img.shape[0] - 10
     out[oy:oy + img.shape[0]] = img
 
-    # metr dairələri
+    # metre circles
     ppm = PANEL_W / (2 * size_m)
     origin = (PANEL_W // 2, oy + img.shape[0])
     for m in range(1, int(size_m) + 1):
@@ -212,7 +212,7 @@ def render_local_map(X, Y, Z, args):
 
 
 # ----------------------------------------------------------------------------
-# Qlobal xəritə (odometriya ilə yığılır)
+# Global map (built up with odometry)
 # ----------------------------------------------------------------------------
 class GlobalMap:
     def __init__(self, size_m=20.0, res=0.05):
@@ -221,7 +221,7 @@ class GlobalMap:
         self.reset()
 
     def reset(self):
-        self.score = np.zeros((self.n, self.n), np.float32)  # + maneə, - boş
+        self.score = np.zeros((self.n, self.n), np.float32)  # + obstacle, - free
         self.trail = []
 
     def _idx(self, gx, gy):
@@ -248,10 +248,10 @@ class GlobalMap:
 
     def render(self, pose):
         img = np.full((self.n, self.n, 3), 40, np.uint8)
-        img[self.score < -1] = (200, 200, 200)  # boş
-        img[self.score > 3] = (30, 30, 220)      # maneə
+        img[self.score < -1] = (200, 200, 200)  # free
+        img[self.score > 3] = (30, 30, 220)      # obstacle
 
-        # robot ətrafında 8x6 m pəncərə kəsirik ki, detallar görünsün
+        # cut an 8x6 m window around the robot so details are visible
         x0, y0, yaw = pose if pose is not None else (0.0, 0.0, 0.0)
         cx = int(x0 / self.res + self.n / 2)
         cy = int(self.n / 2 - y0 / self.res)
@@ -261,8 +261,8 @@ class GlobalMap:
         crop = pad[cy:cy + 2 * half_h, cx:cx + 2 * half_w]
         out = cv2.resize(crop, (PANEL_W, PANEL_H), interpolation=cv2.INTER_NEAREST)
 
-        # izi və robotu böyüdülmüş panel üzərində çəkirik (kəskin görünsün)
-        ppm = PANEL_W / (2 * half_w * self.res)  # piksel / metr
+        # the trail and the robot are drawn on the enlarged panel (to look sharp)
+        ppm = PANEL_W / (2 * half_w * self.res)  # pixels / metre
 
         def px_of(x, y):
             return (int(PANEL_W / 2 + (x - x0) * ppm), int(PANEL_H / 2 - (y - y0) * ppm))
@@ -277,7 +277,7 @@ class GlobalMap:
 
 
 # ----------------------------------------------------------------------------
-# Brauzer üçün MJPEG server (ekransız Jetson üçün)
+# MJPEG server for the browser (for a Jetson without a screen)
 # ----------------------------------------------------------------------------
 class MjpegServer:
     def __init__(self, port):
@@ -323,7 +323,7 @@ class MjpegServer:
         self.httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
         self.httpd.daemon_threads = True
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-        print(f"[WEB] Brauzerdə aç: http://<jetson-ip>:{port}")
+        print(f"[WEB] Open in a browser: http://<jetson-ip>:{port}")
 
     def publish(self, frame_bgr):
         ok, buf = cv2.imencode(".jpg", frame_bgr, [cv2.IMWRITE_JPEG_QUALITY, 75])
@@ -334,7 +334,7 @@ class MjpegServer:
 
 
 # ----------------------------------------------------------------------------
-# Köməkçilər
+# Helpers
 # ----------------------------------------------------------------------------
 def label(img, text, pos=(10, 25), scale=0.6, color=(255, 255, 255)):
     cv2.putText(img, text, pos, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 3, cv2.LINE_AA)
@@ -343,7 +343,7 @@ def label(img, text, pos=(10, 25), scale=0.6, color=(255, 255, 255)):
 
 def colorize_depth(depth_m, max_range):
     d8 = np.clip(depth_m / max_range * 255.0, 0, 255).astype(np.uint8)
-    col = cv2.applyColorMap(255 - d8, cv2.COLORMAP_JET)  # yaxın = qırmızı
+    col = cv2.applyColorMap(255 - d8, cv2.COLORMAP_JET)  # near = red
     col[depth_m <= 0] = 0
     return col
 
@@ -361,31 +361,31 @@ def nearest_front_obstacle(X, Y, Z, args, half_width=0.25):
 
 
 # ----------------------------------------------------------------------------
-# Əsas dövr
+# Main loop
 # ----------------------------------------------------------------------------
 def main():
-    ap = argparse.ArgumentParser(description="Go2 + RealSense vizualizasiya")
+    ap = argparse.ArgumentParser(description="Go2 + RealSense visualisation")
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--height", type=int, default=480)
     ap.add_argument("--fps", type=int, default=30)
-    ap.add_argument("--no-gui", action="store_true", help="OpenCV pəncərəsi açma")
-    ap.add_argument("--web", action="store_true", help="MJPEG web server işə sal")
+    ap.add_argument("--no-gui", action="store_true", help="do not open an OpenCV window")
+    ap.add_argument("--web", action="store_true", help="start the MJPEG web server")
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--imu", action="store_true", help="IMU (D435i/D455) göstər")
-    ap.add_argument("--go2-iface", default=None, help="Go2 DDS şəbəkə interfeysi (məs. eth0)")
-    ap.add_argument("--cam-height", type=float, default=0.30, help="kameranın yerdən hündürlüyü, m")
-    ap.add_argument("--cam-pitch", type=float, default=0.0, help="kameranın aşağı əyilməsi, dərəcə")
-    ap.add_argument("--cam-x", type=float, default=0.30, help="kameranın gövdə mərkəzindən irəli məsafəsi, m")
+    ap.add_argument("--imu", action="store_true", help="show IMU (D435i/D455)")
+    ap.add_argument("--go2-iface", default=None, help="Go2 DDS network interface (e.g. eth0)")
+    ap.add_argument("--cam-height", type=float, default=0.30, help="camera height above the floor, m")
+    ap.add_argument("--cam-pitch", type=float, default=0.0, help="downward tilt of the camera, degrees")
+    ap.add_argument("--cam-x", type=float, default=0.30, help="how far the camera is ahead of the body centre, m")
     ap.add_argument("--min-range", type=float, default=0.15)
     ap.add_argument("--max-range", type=float, default=4.0)
-    ap.add_argument("--obs-min-h", type=float, default=0.08, help="bundan alçaq = döşəmə, m")
-    ap.add_argument("--obs-max-h", type=float, default=0.80, help="bundan hündür = nəzərə alınmır, m")
-    ap.add_argument("--map-res", type=float, default=0.05, help="xəritə hüceyrəsi, m")
+    ap.add_argument("--obs-min-h", type=float, default=0.08, help="lower than this = floor, m")
+    ap.add_argument("--obs-max-h", type=float, default=0.80, help="higher than this = ignored, m")
+    ap.add_argument("--map-res", type=float, default=0.05, help="map cell, m")
     ap.add_argument("--save-dir", default="snapshots")
     args = ap.parse_args()
 
     if args.no_gui and not args.web:
-        print("Xəbərdarlıq: --no-gui verildi, amma --web yoxdur; heç nə görünməyəcək. --web əlavə edirəm.")
+        print("Warning: --no-gui without --web; nothing would be visible. Adding --web.")
         args.web = True
 
     cam = RealSenseCamera(args.width, args.height, args.fps, args.imu)
@@ -395,9 +395,9 @@ def main():
     if args.go2_iface:
         try:
             odom = Go2Odometry(args.go2_iface)
-            print(f"[GO2] odometriya {args.go2_iface} üzərindən dinlənilir")
+            print(f"[GO2] listening for odometry on {args.go2_iface}")
         except Exception as e:  # noqa: BLE001
-            print(f"[GO2] qoşula bilmədi ({e}); qlobal xəritə odometriyasız (yerində) qurulacaq.")
+            print(f"[GO2] could not connect ({e}); the global map is built without odometry (in place).")
 
     gmap = GlobalMap(size_m=20.0, res=args.map_res)
     web = MjpegServer(args.port) if args.web else None
@@ -409,7 +409,7 @@ def main():
 
         def on_mouse(event, x, y, flags, _):
             if event == cv2.EVENT_LBUTTONDOWN and y < PANEL_H and x < 2 * PANEL_W:
-                # RGB (sol) və depth (sağ) panelləri eyni piksellərə uyğundur (aligned)
+                # the RGB (left) and depth (right) panels show the same pixels (aligned)
                 u = int((x % PANEL_W) * args.width / PANEL_W)
                 v = int(y * args.height / PANEL_H)
                 click["pt"] = (u, v)
@@ -441,7 +441,7 @@ def main():
             cu, cv_ = w // 2, h // 2
             dc = median_depth(depth_m, cu, cv_)
             cv2.drawMarker(rgb, (cu, cv_), (0, 255, 0), cv2.MARKER_CROSS, 20, 2)
-            label(rgb, f"merkez: {dc:.2f} m", (cu + 12, cv_ - 10), 0.55, (0, 255, 0))
+            label(rgb, f"centre: {dc:.2f} m", (cu + 12, cv_ - 10), 0.55, (0, 255, 0))
             if click["pt"]:
                 u, v = click["pt"]
                 dp = median_depth(depth_m, u, v)
@@ -452,21 +452,21 @@ def main():
 
             # --- Panel 2: Depth ---
             dimg = cv2.resize(colorize_depth(depth_m, args.max_range), (PANEL_W, PANEL_H))
-            label(dimg, f"Derinlik (0 - {args.max_range:.0f} m, qirmizi = yaxin)")
+            label(dimg, f"Depth (0 - {args.max_range:.0f} m, red = near)")
             valid = depth_m[depth_m > 0]
             if valid.size:
-                label(dimg, f"min {valid.min():.2f} m   orta {np.median(valid):.2f} m",
+                label(dimg, f"min {valid.min():.2f} m   median {np.median(valid):.2f} m",
                       (10, PANEL_H - 15), 0.5)
 
-            # --- Panel 3: Lokal xəritə ---
+            # --- Panel 3: Local map ---
             lmap = render_local_map(X, Y, Z, args)
             near = nearest_front_obstacle(X, Y, Z, args)
-            label(lmap, "Lokal xerite (yuxaridan)  yasil=bos  qirmizi=manee")
+            label(lmap, "Local map (from above)  green=free  red=obstacle")
             if near is not None:
                 col = (0, 0, 255) if near < 0.6 else (0, 200, 255) if near < 1.2 else (0, 255, 0)
-                label(lmap, f"Qarsida en yaxin manee: {near:.2f} m", (10, 50), 0.6, col)
+                label(lmap, f"Nearest obstacle ahead: {near:.2f} m", (10, 50), 0.6, col)
             else:
-                label(lmap, "Qarsida manee yoxdur", (10, 50), 0.6, (0, 255, 0))
+                label(lmap, "No obstacle ahead", (10, 50), 0.6, (0, 255, 0))
             if args.imu:
                 acc, gyr = cam.imu()
                 if acc:
@@ -474,15 +474,15 @@ def main():
                 if gyr:
                     label(lmap, f"gyro  {gyr[0]:+.2f} {gyr[1]:+.2f} {gyr[2]:+.2f}", (10, 95), 0.45)
 
-            # --- Panel 4: Qlobal xəritə ---
+            # --- Panel 4: Global map ---
             gimg = gmap.render(pose)
             if odom is None:
-                status = "odometriya YOX (yalniz yerinde)"
+                status = "NO odometry (in place only)"
             else:
                 status = f"x={pose[0]:.2f} y={pose[1]:.2f} yaw={math.degrees(pose[2]):.0f}"
                 if not fresh:
-                    status += " [GO2 data gelmir]"
-            label(gimg, "Qlobal xerite (8x6 m pencere)")
+                    status += " [no GO2 data]"
+            label(gimg, "Global map (8x6 m window)")
             label(gimg, status, (10, 50), 0.5)
 
             dash = np.vstack([np.hstack([rgb, dimg]), np.hstack([lmap, gimg])])
@@ -497,7 +497,7 @@ def main():
                     break
                 if key == ord("r"):
                     gmap.reset()
-                    print("[MAP] qlobal xəritə sıfırlandı")
+                    print("[MAP] global map reset")
                 if key == ord("s"):
                     ts = time.strftime("%Y%m%d_%H%M%S")
                     cv2.imwrite(os.path.join(args.save_dir, f"{ts}_color.png"), color)

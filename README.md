@@ -1,110 +1,110 @@
-# Go2 EDU + RealSense vizualizasiya
+# Go2 EDU + RealSense visualisation
 
-`realsense_viewer.py` Jetson-da işləyir və bir pəncərədə 4 panel göstərir:
+`realsense_viewer.py` runs on the Jetson and shows 4 panels in one window:
 
-| RGB görüntü + məsafə ölçmə | Dərinlik xəritəsi (rənglənmiş) |
+| RGB picture + distance measuring | Depth map (coloured) |
 |---|---|
-| **Lokal maneə xəritəsi** (yuxarıdan baxış) | **Qlobal xəritə** (Go2 odometriyası ilə) |
+| **Local obstacle map** (from above) | **Global map** (with Go2 odometry) |
 
-## Quraşdırma (Jetson)
+## Installation (Jetson)
 
 ```bash
 sudo apt install python3-opencv python3-numpy
-pip3 install pyrealsense2        # aarch64 wheel yoxdursa librealsense-i mənbədən qur:
+pip3 install pyrealsense2        # if there is no aarch64 wheel, build librealsense from source:
 #   cmake .. -DBUILD_PYTHON_BINDINGS=true -DFORCE_RSUSB_BACKEND=true -DPYTHON_EXECUTABLE=$(which python3)
-# Qlobal xəritə üçün (istəyə bağlı):
+# For the global map (optional):
 #   git clone https://github.com/unitreerobotics/unitree_sdk2_python && pip3 install -e unitree_sdk2_python
 ```
 
-Yoxlama: `rs-enumerate-devices` kameranı göstərməlidir.
+Check: `rs-enumerate-devices` should list the camera.
 
-## İşə salma
+## Starting
 
 ```bash
-# Jetson-a monitor qoşulubsa:
+# With a monitor connected to the Jetson:
 python3 realsense_viewer.py
 
-# Ekransız (SSH ilə) — brauzerdə http://<jetson-ip>:8080 aç:
+# Without a screen (over SSH) — open http://<jetson-ip>:8080 in a browser:
 python3 realsense_viewer.py --no-gui --web
 
-# Go2 odometriyası ilə qlobal xəritə (interfeys robota baxan şəbəkə kartıdır):
+# Global map with Go2 odometry (the interface is the network card towards the robot):
 python3 realsense_viewer.py --web --go2-iface eth0
 
-# D435i / D455 IMU məlumatı ilə:
+# With IMU data from a D435i / D455:
 python3 realsense_viewer.py --imu
 ```
 
-## Kamera montajını kalibrlə
+## Calibrate the camera mount
 
-Xəritənin düzgün olması üçün bunları real montaja uyğun ver:
+For a correct map, set these to match the real mount:
 
-- `--cam-height 0.30` — kameranın yerdən hündürlüyü (m)
-- `--cam-pitch 0` — kamera aşağı əyilibsə, dərəcə ilə (məs. `15`)
-- `--cam-x 0.30` — kameranın gövdə mərkəzindən irəli məsafəsi (m)
+- `--cam-height 0.30` — height of the camera above the floor (m)
+- `--cam-pitch 0` — if the camera is tilted down, in degrees (e.g. `15`)
+- `--cam-x 0.30` — how far the camera is ahead of the body centre (m)
 
-Yoxlamaq üçün: robotu boş döşəməyə qoy. Lokal xəritədə hər şey **yaşıl** olmalıdır.
-Döşəmə qırmızı görünürsə, `--cam-height` və ya `--cam-pitch` səhvdir.
+To check: put the robot on an empty floor. Everything on the local map should be **green**.
+If the floor shows up red, `--cam-height` or `--cam-pitch` is wrong.
 
-Maneə hündürlük aralığı: `--obs-min-h 0.08 --obs-max-h 0.80`.
+Height range that counts as an obstacle: `--obs-min-h 0.08 --obs-max-h 0.80`.
 
-## Düymələr
+## Keys
 
-`q`/`ESC` çıxış · `s` snapshot (`snapshots/`) · `r` qlobal xəritəni sıfırla · sol klik — nöqtənin məsafəsi
+`q`/`ESC` quit · `s` snapshot (`snapshots/`) · `r` reset the global map · left click — distance of a point
 
-## Gəzinti + kamera + idarə (`go2_brain/wander.py`)
+## Wandering + camera + control (`go2_brain/wander.py`)
 
-Robot təsadüfi gəzir (Go2-nin öz LiDAR-ı ilə maneələrdən qaçır) və ya əlini qaldıran insanı izləyir (RealSense kamera);
-eyni anda telefondan/PC-dən və ya pultla idarə olunur. Panel bir səhifədir: yuxarıda kamera (rəng + dərinlik,
-aşkarlanan insanlar), altında yan-yana LiDAR radarı (LiDAR qırmızı, kamera maneələri narıncı) və LiDAR xəritəsi,
-sonra joystik. Görüntü yalnız səhifə görünəndə axır.
+The robot wanders at random (avoiding obstacles with the Go2's own LiDAR) or follows the person who raises a hand
+(RealSense camera); at the same time it can be driven from a phone/PC or with the remote. The panel is one page: the
+camera on top (colour + depth, detected people), below it side by side the LiDAR radar (LiDAR red, camera obstacles
+orange) and the LiDAR map, then the joystick. The picture streams only while the page is visible.
 
-Gəzinti və izləmə eyni anda işləmir (biri açılanda o biri bağlanır).
-Kamera qoşulmayıbsa proqram yenə işləyir (yalnız LiDAR, izləməsiz). Kamera maneə nöqtələri LiDAR-a əlavə olunur
-(paneldə söndürmək olar, və ya `--no-cam-obstacles`); kameranı ümumiyyətlə açmamaq: `--no-camera`.
+Wandering and following do not run at the same time (switching one on switches the other off).
+Without a camera the program still works (LiDAR only, no following). Camera obstacle points are added to the LiDAR
+(can be switched off in the panel, or with `--no-cam-obstacles`); to not open the camera at all: `--no-camera`.
 
 ```bash
 cd ~/free_go2/go2_brain
-./run_wander.sh            # işə sal (gəzinti bağlı) -> brauzerdə http://<jetson-ip>:8080
-./run_wander.sh --auto     # açılan kimi gəzintiyə başla
-./run_wander.sh --dry-run  # sınaq: robota hərəkət əmri getmir
-./run_wander.sh stop       # dayandır
+./run_wander.sh            # start (wandering off) -> http://<jetson-ip>:8080 in a browser
+./run_wander.sh --auto     # start wandering at once
+./run_wander.sh --dry-run  # test: no motion command goes to the robot
+./run_wander.sh stop       # stop
 ```
 
-- Joystik / klaviatura (W/S/A/D, Q/E) ilə idarəni ələ al; buraxanda 3 s sonra gəzinti davam edir.
-- Pulta toxunan kimi proqram əmr göndərmir, idarə pultdadır; pult buraxılandan 3 s sonra gəzinti davam edir.
-- `Space` = STOP (gəzinti və izləmə bağlanır), `G` = gəzinti aç/bağla, `T` = izləmə aç/bağla.
-- İzləmə: əlini ~1 s qaldır -> robot 1.5 m məsafədə izləyir; iki əlini 1 s qaldır -> buraxır; kamera datası 0.5 s
-  gəlməsə dayanır. Sürəti "Gəzinti / izləmə" sürgüsüdür.
-- Parametrlər: `--speed 0.3 --manual-speed 0.5 --resume-after 3 --no-pauses --need-panel`,
-  kamera: `--follow-dist 1.5 --model models/yolov8n-pose.engine --cam-height --cam-x 0.30` (`python3 wander.py --help`).
-- Robotsuz sınaq (PC-də): `python3 wander.py --sim --auto` (`--sim-scene tight` - dar otaq: 0.75 m qapı, 0.9 m dəhliz).
-  Paneldə yuxarıdan xəritə: robotun yolu, titrəmə (bənövşəyi) və toqquşma (qırmızı) yerləri.
-- Gəzinti planlayıcısı (`nav.Wanderer`): hər 100 ms-də ~65 qövs robotun düzbucaqlı gövdəsi ilə 1.2 m+ irəli
-  yoxlanılır (künclər də), dar keçidlərdən keçir; yerində dönmə tərəfi robot 0.4 m uzaqlaşana qədər dəyişmir.
-- Dalan: robot irəli əmr alıb 2 s tərpənmirsə (və ya dönməyə yer yoxdursa) gəldiyi izlə geri çəkilir (LiDAR arxanı
-  görmür - arxa maneələr son 15 s-in yaddaşından), dönməyə yer olanda dönür və 20 s / 1 m dalana tərəf getmir.
-  Sınaq: `python3 wander.py --sim --auto --sim-scene deadend`.
-- **gridnav.py (2026-12-15-dən əsas planlayıcı):** odometriya çərçivəsində 5 sm-lik davamlı xəritə (küy süzülür:
-  xana yalnız təkrar nöqtələrlə maneə olur, LiDAR arxasını görəndə silinir; döşəmə müstəvisi dayanıqlı
-  uyğunlaşdırılır; LiDAR-ın düz altındakı yalançı "rampa" nöqtələri atılır). Go2-nin real forması: gövdə+baş ±0.10 m,
-  ayaqlar ±0.165 m, arxa dizlər -0.39 m-ə qədər. Hədəf: ətrafında dönməyə yer olan (≥0.45 m), əlçatan, az gedilmiş
-  yer; yol maneələrdən uzaq keçir (Dijkstra), DWA onu izləyir. Dalana (dönmək olmayan dar cib) hədəf seçilmir;
-  geri getmək yalnız son çarə. Xəritə paneldə görünür (/api/map.png), hər 30 s `maps/last.npz`-ə yazılır,
-  növbəti açılışda yer uyğun gəlsə istifadə olunur (`--fresh-map` - təzədən). Poza yoxdursa köhnə nav.Wanderer işləyir.
-- **Tor xəritə + yol planlaması (`gridnav.py`, odometriya - LiDAR pozası - olduqda istifadə olunur):**
-  - 5 sm-lik xanalarla davamlı xəritə (odometriya çərçivəsində). Xana bir neçə kadrda təsdiqlənəndə maneə olur,
-    yalnız LiDAR onun arxasını görəndə silinir - sərhədlər titrəmir; arxadakı maneələr yadda qalır.
-    Döşəmə hündürlüyü hər 25 sm-lik sahənin ən aşağı nöqtələrindən; LiDAR-ın düz altındakı döşəmə (şüa dik
-    aşağıdır, xəta böyükdür) üçün hündürlük həddi yüksəkdir.
-  - Gövdə forması ölçülüb (bud 0.72, diz -1.52 rad): gövdə+baş ±0.10 m (-0.24..+0.33), ön ayaqlar
-    0..+0.28, arxa ayaqlar -0.39..-0.11 (arxa dizlər arxaya çıxır), en ±0.165. Bütün yoxlamalar bu forma iledir.
-  - Hədəf: ətrafında yerində dönməyə yer olan (≥0.45 m), əlçatan, az gedilmiş xana. Yol (Dijkstra) maneələrdən
-    ~0.65 m uzaq qalmağa çalışır - künclərə geniş qövslə girir. Dar cibə (dalana) hədəf seçilmir -> ora girmir.
-    Geri getmək ağır cərimə ilə yalnız son çarədir.
-  - Xəritə `maps/last.npz`-ə yazılır (30 s-dən bir); proqram yenidən açılanda robot eyni yerdədirsə davam
-    edir, deyilsə (robot yenidən yüklənib) arxivə gedir. Paneldə "Xəritə" kartı və "Xəritəni sil" düyməsi.
-    `--fresh-map` - köhnəni yükləmə. Hələ yoxdur: sürüşmə düzəlişi / yenidən yükləmədən sonra yerini tapma.
-  - Simulyasiya testi: `python3 wander.py --sim --auto --sim-scene deadend` (dalanlara girmir).
-- Go2-nin daxili maneə qaçması (ObstaclesAvoid) wander.py işləyərkən SÖNDÜRÜLÜR (o, ~0.3 m-də irəli və geri
-  hərəkəti bloklayır, robot dalandan çıxa bilmirdi); proqram dayananda əvvəlki vəziyyət bərpa olunur.
-  Söndürməmək üçün: `./run_wander.sh --keep-builtin-avoid`.
+- Take over with the joystick / keyboard (W/S/A/D, Q/E); 3 s after releasing it wandering goes on.
+- As soon as the remote is touched the program sends no commands and the remote has control; 3 s after releasing it wandering goes on.
+- `Space` = STOP (wandering and following off), `G` = wandering on/off, `T` = following on/off.
+- Following: raise a hand for ~1 s -> the robot follows at 1.5 m; raise both hands for 1 s -> it lets go; without camera
+  data for 0.5 s it stops. Its speed is the "Wander / follow" slider.
+- Options: `--speed 0.3 --manual-speed 0.5 --resume-after 3 --no-pauses --need-panel`,
+  camera: `--follow-dist 1.5 --model models/yolov8n-pose.engine --cam-height --cam-x 0.30` (`python3 wander.py --help`).
+- Test without a robot (on a PC): `python3 wander.py --sim --auto` (`--sim-scene tight` - narrow room: 0.75 m door, 0.9 m corridor).
+  The panel shows a map from above: the robot's path, places of jitter (purple) and of collisions (red).
+- Wander planner (`nav.Wanderer`): every 100 ms ~65 arcs are checked 1.2 m+ ahead with the robot's rectangular body
+  (corners too), it passes narrow places; the side for turning on the spot does not change until the robot has moved 0.4 m.
+- Dead end: when the robot is told to go forward and does not move for 2 s (or has no room to turn) it backs up along its
+  trail (the LiDAR does not see behind - obstacles there come from the memory of the last 15 s), turns where there is room
+  and does not go towards the dead end for 20 s / 1 m. Test: `python3 wander.py --sim --auto --sim-scene deadend`.
+- **gridnav.py (the main planner since 2026-12-15):** lasting map in 5 cm cells in the odometry frame (noise is filtered:
+  a cell becomes an obstacle only with repeated points and is cleared when the LiDAR sees behind it; the floor plane is
+  fitted robustly; false "ramp" points right below the LiDAR are dropped). Real shape of the Go2: body+head ±0.10 m,
+  legs ±0.165 m, rear knees up to -0.39 m. Goal: a reachable, little visited place with room to turn around (≥0.45 m);
+  the path keeps away from obstacles (Dijkstra) and DWA follows it. No goals in dead ends (narrow pockets without room to
+  turn); reversing is only a last resort. The map is shown in the panel (/api/map.png), saved to `maps/last.npz` every
+  30 s and used again at the next start if the place matches (`--fresh-map` - start anew). Without a pose the old nav.Wanderer runs.
+- **Occupancy grid + path planning (`gridnav.py`, used when there is odometry - the LiDAR pose):**
+  - Lasting map in 5 cm cells (odometry frame). A cell becomes an obstacle when several frames confirm it and is cleared
+    only when the LiDAR sees behind it - edges do not flicker; obstacles behind the robot are remembered.
+    Floor height from the lowest points of each 25 cm area; for the floor right below the LiDAR (the ray points
+    steeply down, the error is large) the height limit is higher.
+  - The body shape was measured (thigh 0.72, calf -1.52 rad): body+head ±0.10 m (-0.24..+0.33), front legs
+    0..+0.28, rear legs -0.39..-0.11 (the rear knees stick out behind), width ±0.165. All checks use this shape.
+  - Goal: a reachable, little visited cell with room to turn on the spot (≥0.45 m). The path (Dijkstra) tries to stay
+    ~0.65 m away from obstacles - enters corners in a wide arc. No goals in narrow pockets (dead ends) -> it does not go in.
+    Reversing carries a heavy penalty and is only a last resort.
+  - The map is saved to `maps/last.npz` (every 30 s); when the program starts again and the robot is in the same place it
+    goes on with it. If not (the robot was restarted), the old map is set aside and `mapfind.py` looks for the robot's
+    place on it while it wanders. The panel has a "Map" card and a "Clear map" button. `--fresh-map` - do not load the old one.
+  - Simulation test: `python3 wander.py --sim --auto --sim-scene deadend` (it does not enter the dead ends).
+- The Go2's built-in obstacle avoidance (ObstaclesAvoid) is switched OFF while wander.py runs (it blocks forward and
+  backward motion at ~0.3 m, so the robot could not get out of a dead end); it is put back as it was when the program stops.
+  To leave it on: `./run_wander.sh --keep-builtin-avoid`.

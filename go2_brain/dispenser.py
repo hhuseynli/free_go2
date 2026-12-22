@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Card dispenser client: the ESP32 "Kart Verici" on the office Wi-Fi. Never moves the robot.
+Client for the ESP32 card dispenser on the office Wi-Fi. Never moves the robot.
 
 HTTP API (read from the device's own web page, captured 2026-12-21):
     GET  /api/status            state (idle/dispensing), last_result, dispense_id, cards_available,
@@ -151,11 +151,11 @@ class Dispenser:
             s = self.c.status()
         except DispenserError as e:
             if self._st["online"] is not False:
-                self.log("[kart] dispenser not reachable: %s" % e)
+                self.log("[card] dispenser not reachable: %s" % e)
             self._set(online=False, error=str(e))
             return None
         if self._st["online"] is False:
-            self.log("[kart] dispenser reachable again")
+            self.log("[card] dispenser reachable again")
         self._set(online=True, device={k: s.get(k) for k in STATUS_KEYS}, error="")
         return s
 
@@ -169,13 +169,13 @@ class Dispenser:
                 self._st["last"] = dict(out)
                 self._st["phase"] = "idle"
                 self._st["given" if result == "success" else "failed"] += 1
-            self.log("[kart] %s%s (%.1f s)" % (result, "" if taken is None else
+            self.log("[card] %s%s (%.1f s)" % (result, "" if taken is None else
                                                (", card taken" if taken else ", card NOT taken"), out["secs"]))
             if self.on_done is not None:
                 try:
                     self.on_done(dict(out))
                 except Exception as e:  # noqa: BLE001
-                    self.log("[kart] on_done failed: %s" % e)
+                    self.log("[card] on_done failed: %s" % e)
 
         self._set(phase="dispensing")
         s = self._read()
@@ -240,7 +240,7 @@ class Dispenser:
                 elif kind == "led_auto":
                     self.c.led_auto()
             except Exception as e:  # noqa: BLE001  never let the worker die
-                self.log("[kart] %s failed: %s" % (kind, e))
+                self.log("[card] %s failed: %s" % (kind, e))
                 with self.lock:
                     if kind == "give":
                         self._st["phase"] = "idle"
@@ -260,7 +260,7 @@ def main(argv=None):
         try:
             print(json.dumps(c.status(), indent=1))
         except DispenserError as e:
-            print("[kart]", e)
+            print("[card]", e)
             return 1
     if a.watch:
         last, t_end = None, time.time() + a.watch
@@ -278,11 +278,11 @@ def main(argv=None):
         d = Dispenser(a.host).start()
         time.sleep(0.5)
         if not d.give_card("cli"):
-            print("[kart] could not queue")
+            print("[card] could not queue")
             return 1
         while d.status()["phase"] != "idle":
             time.sleep(0.2)
-        print("[kart] outcome:", d.status()["last"])
+        print("[card] outcome:", d.status()["last"])
     return 0
 
 

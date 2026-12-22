@@ -136,9 +136,9 @@
     <div class="card">
       <h2>Actions</h2>
       <div class="acts">
-        <button data-act="qalx">Stand up</button>
-        <button data-act="otur">Sit</button>
-        <button data-act="salam">Hello</button>
+        <button data-act="stand">Stand up</button>
+        <button data-act="sit">Sit</button>
+        <button data-act="hello">Hello</button>
         <button data-act="stretch">Stretch</button>
       </div>
       <div class="acts" id="sounds" style="margin-top:8px"></div>
@@ -203,8 +203,6 @@
 <script>
 const $ = id => document.getElementById(id);
 const STATE_COLORS = { "DOCK":"#f59e0b", "FOLLOW":"#0d9488", "WANDER":"#16a34a", "MANUAL":"#9333ea", "REMOTE":"#2563eb", "WAITING":"#d97706", "STOPPED":"#4b5563", "ACTION":"#0891b2" };
-// wander.py still sends Azerbaijani state names: shown in English here
-const STATE_EN = { "İZLƏMƏ":"FOLLOW", "GƏZİNTİ":"WANDER", "ƏL İLƏ":"MANUAL", "PULT":"REMOTE", "GÖZLƏYİR":"WAITING", "DAYANIB":"STOPPED", "ƏMR":"ACTION" };
 let st = null, failCount = 0;
 
 async function post(path, body) {
@@ -237,7 +235,7 @@ async function poll() {
 function render(s) {
   if (!s || !s.state) return;
   st = s;
-  const e = $("state"), sn = STATE_EN[s.state] || s.state; e.textContent = sn; e.style.background = STATE_COLORS[sn] || "#333";
+  const e = $("state"), sn = s.state; e.textContent = sn; e.style.background = STATE_COLORS[sn] || "#333";
   $("info").textContent = s.info || "";
   $("notes").textContent = (s.notes || []).join(" · ");
   refreshMap(s);
@@ -313,9 +311,9 @@ function render(s) {
   if (s.sim) drawSim(s);
 }
 
-// ------------------------------------------------------------------ kamera
+// ------------------------------------------------------------------ camera
 const BLANK = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-// Görüntü yalnız səhifə görünəndə axır (arxa plan tabında Wi-Fi və Jetson-un CPU-su boşuna işləməsin)
+// The picture streams only while the page is visible (no needless Wi-Fi and Jetson CPU load from a background tab)
 let streamOn = false;
 let frontOn = false;
 function syncStream() {
@@ -336,7 +334,7 @@ $("video").onerror = () => { if (streamOn) { streamOn = false; setTimeout(syncSt
 
 function renderCam(s) {
   const c = s.cam, pc = $("p-cam"), tb = $("track");
-  pc.querySelector("b").textContent = !c ? "YOXDUR" : (c.age == null || c.age > 1 ? "gecikir" : c.fps.toFixed(0) + " fps");
+  pc.querySelector("b").textContent = !c ? "none" : (c.age == null || c.age > 1 ? "late" : c.fps.toFixed(0) + " fps");
   pc.className = "pill" + (!c || c.age == null || c.age > 1 ? " bad" : "");
   tb.disabled = !(c && c.detector);
   tb.textContent = "Follow: " + (s.track ? "ON" : "OFF") + (c && !c.detector ? " (no model)" : (!c ? " (no camera)" : ""));
@@ -344,9 +342,9 @@ function renderCam(s) {
   {
     $("cinfo").textContent = !c ? "Camera not connected" : (s.track ? (c.msg || "") + (c.dist != null ? " · " + c.dist.toFixed(2) + " m" : "")
                                                          : "");
-    $("camlabel").textContent = c && c.people ? "· " + c.people + " insan" : "";
+    $("camlabel").textContent = c && c.people ? "· " + c.people + " people" : "";
     $("c-ok").textContent = !c ? "none" : (c.age == null ? "waiting for a frame" : (c.age > 1 ? "late (" + c.age + " s)" : "working"));
-    $("c-fps").textContent = c ? `${c.fps} · ${c.proc_ms} ms · ${c.detector ? c.det_ms + " ms" : "model yoxdur"}` : "-";
+    $("c-fps").textContent = c ? `${c.fps} · ${c.proc_ms} ms · ${c.detector ? c.det_ms + " ms" : "no model"}` : "-";
     $("c-people").textContent = c && c.people != null ? c.people : "-";
     $("c-track").textContent = s.track ? (c.state || "-") + (c.msg ? " · " + c.msg : "") : "off";
     $("c-dist").textContent = c && c.dist != null ? c.dist.toFixed(2) + " m" : "-";
@@ -356,7 +354,7 @@ function renderCam(s) {
   syncStream();
 }
 
-// ------------------------------------------------------------------ simulyasiya xəritəsi
+// ------------------------------------------------------------------ simulation map
 const trail = [], jitterMarks = [], hitMarks = [];
 let lastSign = 0, signTimes = [], lastHits = 0;
 function drawSim(s) {
@@ -375,7 +373,7 @@ function drawSim(s) {
 
   const cv = $("simmap"), ctx = cv.getContext("2d"), [x0, x1, y0, y1] = m.room;
   const pad = 20, k = Math.min((cv.width - 2 * pad) / (x1 - x0), (cv.height - 2 * pad) / (y1 - y0));
-  const P = (x, y) => [pad + (x - x0) * k, cv.height - pad - (y - y0) * k];   // dünya X sağa, Y yuxarı
+  const P = (x, y) => [pad + (x - x0) * k, cv.height - pad - (y - y0) * k];   // world X to the right, Y up
   ctx.clearRect(0, 0, cv.width, cv.height);
   ctx.strokeStyle = "#8b95a3"; ctx.lineWidth = 3;
   let [a, b] = P(x0, y1), [c, d] = P(x1, y0); ctx.strokeRect(a, b, c - a, d - b);
@@ -386,7 +384,7 @@ function drawSim(s) {
   trail.forEach(([x, y], i) => { const [u, v] = P(x, y); i ? ctx.lineTo(u, v) : ctx.moveTo(u, v); }); ctx.stroke();
   ctx.fillStyle = "#e879f9"; for (const [x, y] of jitterMarks) { [a, b] = P(x, y); ctx.beginPath(); ctx.arc(a, b, 5, 0, 7); ctx.fill(); }
   ctx.fillStyle = "#ef4444"; for (const [x, y] of hitMarks) { [a, b] = P(x, y); ctx.beginPath(); ctx.arc(a, b, 7, 0, 7); ctx.fill(); }
-  // robot (gövdə 0.76 x 0.40 m), burnu istiqamətdə
+  // robot (body 0.76 x 0.40 m), nose in the direction it faces
   const [u, v] = P(m.x, m.y);
   ctx.save(); ctx.translate(u, v); ctx.rotate(-m.yaw_rad);
   ctx.fillStyle = "#f5c400"; ctx.beginPath();
@@ -402,10 +400,10 @@ function drawRadar(s) {
   ctx.clearRect(0, 0, S, S);
   ctx.strokeStyle = "#2a313b"; ctx.lineWidth = 1; ctx.fillStyle = "#56606d"; ctx.font = "12px system-ui";
   for (let m = 1; m <= 4; m++) { ctx.beginPath(); ctx.arc(c, c, m * ppm, 0, 2 * Math.PI); ctx.stroke(); ctx.fillText(m + " m", c + 4, c - m * ppm + 14); }
-  const P = (x, y) => [c - y * ppm, c - x * ppm];          // gövdə: X irəli (yuxarı), Y sola
+  const P = (x, y) => [c - y * ppm, c - x * ppm];          // body: X forward (up), Y left
   const g = s.grid;
   if (g) {
-    // boş sahə: mərkəzdən xəritədəki ilk maneəyə qədər (sərhəd düz maneənin üstündədir)
+    // free area: from the centre to the first obstacle on the map (the edge lies right on the obstacle)
     ctx.beginPath();
     g.free.forEach((d, i) => { const a = i * 5 * Math.PI / 180, [u, v] = P(Math.cos(a) * d, Math.sin(a) * d); i ? ctx.lineTo(u, v) : ctx.moveTo(u, v); });
     ctx.closePath(); ctx.fillStyle = "rgba(34,197,94,.10)"; ctx.fill(); ctx.strokeStyle = "rgba(34,197,94,.55)"; ctx.stroke();
@@ -427,7 +425,7 @@ function drawRadar(s) {
     ctx.fillStyle = "#111"; ctx.beginPath(); const [h1, h2] = P(0.3, 0), [h3, h4] = P(0.16, 0.07), [h5, h6] = P(0.16, -0.07);
     ctx.moveTo(h1, h2); ctx.lineTo(h3, h4); ctx.lineTo(h5, h6); ctx.fill();
   }
-  // köhnə görünüş (xəritə yoxdursa): robot genişliyində dəhliz boyunca boş sahə
+  // old view (without a map): free area along a robot-wide corridor
   if (!g && s.lidar && s.clr && s.clr.length) {
     ctx.beginPath();
     s.clr.forEach((d, i) => {
@@ -437,10 +435,10 @@ function drawRadar(s) {
     });
     ctx.closePath(); ctx.fillStyle = "rgba(34,197,94,.10)"; ctx.fill(); ctx.strokeStyle = "rgba(34,197,94,.55)"; ctx.stroke();
   }
-  // xam LiDAR nöqtələri (xəritə varsa solğun - yalnız müqayisə üçün)
+  // raw LiDAR points (pale when there is a map - only to compare)
   ctx.fillStyle = g ? "rgba(255,255,255,.18)" : "#ff5a5a";
   for (const [x, y] of s.pts || []) ctx.fillRect(c - y * ppm - 1, c - x * ppm - 1, 2, 2);
-  // kameranın gördüyü maneə nöqtələri (narıncı)
+  // obstacle points the camera sees (orange)
   ctx.fillStyle = s.cam_obs ? "rgba(251,146,60,.85)" : "rgba(251,146,60,.3)";
   for (const [x, y] of s.cpts || []) ctx.fillRect(c - y * ppm - 1.5, c - x * ppm - 1.5, 3, 3);
   if (!g) {
@@ -448,7 +446,7 @@ function drawRadar(s) {
     ctx.fillRect(c - 0.2 * ppm, c - 0.38 * ppm, 0.4 * ppm, 0.76 * ppm);
     ctx.beginPath(); ctx.moveTo(c, c - 0.5 * ppm); ctx.lineTo(c - 8, c - 0.38 * ppm + 2); ctx.lineTo(c + 8, c - 0.38 * ppm + 2); ctx.fill();
   }
-  // əmr
+  // command
   const [vx, vy, wz] = s.cmd;
   if (Math.abs(vx) + Math.abs(vy) > 0.01) {
     const tx = c - vy * 2 * ppm, ty = c - vx * 2 * ppm;
@@ -466,8 +464,8 @@ function drawRadar(s) {
   ctx.lineWidth = 1;
 }
 
-// ------------------------------------------------------------------ joystik + klaviatura
-const joy = { mx:0, my:0, t:0 };     // mx: yana (sağ +), my: irəli (+), t: dönmə (sağ +)
+// ------------------------------------------------------------------ joystick + keyboard
+const joy = { mx:0, my:0, t:0 };     // mx: sideways (right +), my: forward (+), t: turn (right +)
 const keys = new Set();
 let lastSentZero = true;
 
@@ -515,11 +513,11 @@ function command() {
 }
 setInterval(() => {
   const c = command(), zero = !c.vx && !c.vy && !c.wz;
-  if (!zero || !lastSentZero) post("/api/joy", c);   // buraxanda bir dəfə sıfır göndərilir
+  if (!zero || !lastSentZero) post("/api/joy", c);   // on release zero is sent once
   lastSentZero = zero;
 }, 100);
 
-// ------------------------------------------------------------------ düymələr
+// ------------------------------------------------------------------ buttons
 function doStop() { keys.clear(); post("/api/stop"); }
 function toggleAuto() { post("/api/auto", { on: !(st && st.auto) }); }
 function toggleTrack() {

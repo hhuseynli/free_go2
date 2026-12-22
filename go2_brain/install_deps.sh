@@ -1,8 +1,8 @@
 #!/bin/bash
-# Jetson-da (internetsiz) Go2 Brain asılılıqlarını quraşdırır. Hamısı yalnız istifadəçi üçün (--user), sudo lazım deyil.
-#   1) typing_extensions   - cyclonedds üçün
-#   2) cyclonedds 0.10.2   - Python DDS; Jetson-dakı hazır cyclonedds 0.10.2 C kitabxanasına qarşı qurulur
-#   3) unitree_sdk2py      - Unitree rəsmi Python SDK (redaktə edilə bilən rejimdə)
+# Installs the Go2 Brain dependencies on the Jetson (without internet). All for the user only (--user), no sudo needed.
+#   1) typing_extensions   - for cyclonedds
+#   2) cyclonedds 0.10.2   - Python DDS; built against the cyclonedds 0.10.2 C library already on the Jetson
+#   3) unitree_sdk2py      - official Unitree Python SDK (in editable mode)
 set -e
 cd ~/free_go2/deps
 export CYCLONEDDS_HOME=$HOME/cyclonedds_ws/install/cyclonedds

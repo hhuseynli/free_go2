@@ -1,9 +1,9 @@
 """
-Kamera işçisi: Intel RealSense (rəng + dərinlik) -> maneə nöqtələri, insan/poza aşkarlama,
-əl qaldıran insanı izləmə və veb panel üçün MJPEG görüntü.
+Camera worker: Intel RealSense (colour + depth) -> obstacle points, person/pose detection,
+following a person who raises a hand, and an MJPEG picture for the web panel.
 
-Öz thread-ində işləyir: idarə dövrü (wander.py, 10 Hz) kameranı gözləmir, yalnız son nəticəni
-(latest()) oxuyur. Aşkarlayıcı yalnız izləmə açıq olanda və ya kimsə kameraya baxanda işləyir.
+Runs in its own thread: the control loop (wander.py, 10 Hz) does not wait for the camera, it only reads the
+last result (latest()). The detector runs only while following is on or somebody watches the camera.
 """
 import math
 import os
@@ -17,8 +17,8 @@ from nav import OBS_MAX_H, OBS_MIN_H, ROBOT_HALF_LEN, ROBOT_HALF_W
 
 SKELETON = [(5, 7), (7, 9), (6, 8), (8, 10), (5, 6), (5, 11), (6, 12), (11, 12),
             (11, 13), (13, 15), (12, 14), (14, 16), (0, 5), (0, 6)]
-DEPTH_MAX = 5.0       # m, dərinlik rənglənməsinin yuxarı həddi
-STREAM_FPS = 10.0     # panelə göndərilən kadr tezliyi
+DEPTH_MAX = 5.0       # m, upper limit of the depth colours
+STREAM_FPS = 10.0     # frame rate sent to the panel
 
 
 def txt(img, s, pos, color=(255, 255, 255), scale=0.6):
@@ -27,12 +27,12 @@ def txt(img, s, pos, color=(255, 255, 255), scale=0.6):
 
 
 class SimCamera:
-    """--sim üçün saxta kamera (panel sınağı): sintetik şəkil, sabit dərinlik, maneə nöqtəsi yoxdur."""
+    """Fake camera for --sim (panel test): synthetic picture, constant depth, no obstacle points."""
 
     def __init__(self, W=640, H=480):
         self.W, self.H = W, H
         self.fx, self.fy, self.cx, self.cy = 615.0, 615.0, W / 2, H / 2
-        self.height, self.name = 0.30, "SİMULYASİYA"
+        self.height, self.name = 0.30, "SIMULATION"
         self._t0 = time.time()
 
     def latest(self):
@@ -41,7 +41,7 @@ class SimCamera:
         img[:] = (40, 34, 28)
         x = int((math.sin(t - self._t0) * 0.4 + 0.5) * self.W)
         cv2.circle(img, (x, self.H // 2), 40, (0, 160, 255), -1)
-        txt(img, "SIMULYASIYA KAMERASI", (20, 40))
+        txt(img, "SIMULATED CAMERA", (20, 40))
         depth = np.full((self.H, self.W), 2.5, np.float32)
         depth[:, : self.W // 3] = 1.2
         time.sleep(1 / 15)
@@ -61,7 +61,7 @@ class SimCamera:
 
 
 class CameraWorker:
-    STALE = 0.5   # s: bundan köhnə kamera nəticəsi istifadə olunmur
+    STALE = 0.5   # s: camera results older than this are not used
 
     def __init__(self, args, log, sim=False):
         self.log = log
@@ -85,14 +85,14 @@ class CameraWorker:
             else:
                 from perception import Camera
                 self.cam = Camera(cam_height=args.cam_height, cam_x=args.cam_x)
-            log("Kamera açıldı: " + getattr(self.cam, "name", "RealSense"))
+            log("Camera opened: " + getattr(self.cam, "name", "RealSense"))
         except Exception as e:  # noqa: BLE001
             self.error = str(e)
-            log("Kamera açılmadı ({}) - izləmə və kamera görüntüsü olmayacaq".format(e))
+            log("Camera did not open ({}) - no following and no camera picture".format(e))
             return
         threading.Thread(target=self._run, args=(args.model,), daemon=True).start()
 
-    # ------------------------------------------------------------ xarici API
+    # ------------------------------------------------------------ public API
     @property
     def ok(self):
         return self.cam is not None
@@ -103,11 +103,11 @@ class CameraWorker:
     def set_tracking(self, on):
         with self.lock:
             if self.tracking != on:
-                self._reset_req = True      # izləyici yalnız kamera thread-ində dəyişdirilir
+                self._reset_req = True      # the tracker is changed only in the camera thread
             self.tracking = on
 
     def latest(self):
-        """(snapshot, yaş s) və ya None. snapshot: pts, ang, dist, search, people, state, msg."""
+        """(snapshot, age s) or None. snapshot: pts, ang, dist, search, people, state, msg."""
         with self.lock:
             s = self.snap
         if s is None:
@@ -131,7 +131,7 @@ class CameraWorker:
         return out
 
     def stream_frames(self):
-        """MJPEG üçün generator: yeni kadr gələndə JPEG baytları."""
+        """Generator for MJPEG: JPEG bytes whenever a new frame arrives."""
         with self.lock:
             self.viewers += 1
         last = -1
@@ -158,16 +158,16 @@ class CameraWorker:
 
     # ------------------------------------------------------------ thread
     def _run(self, model):
-        # TensorRT/CUDA bu thread-də yaradılır və yalnız burada istifadə olunur
+        # TensorRT/CUDA is created in this thread and used only here
         if model and os.path.exists(model):
             try:
                 from perception import PoseDetector
                 self.detector = PoseDetector(model)
-                self.log("Poza modeli yükləndi: " + os.path.basename(model))
+                self.log("Pose model loaded: " + os.path.basename(model))
             except Exception as e:  # noqa: BLE001
-                self.log("Poza modeli yüklənmədi: {}".format(e))
+                self.log("Pose model not loaded: {}".format(e))
         else:
-            self.log("Poza modeli tapılmadı ({}) - izləmə işləməyəcək".format(model))
+            self.log("Pose model not found ({}) - following will not work".format(model))
 
         last_t, last_pub, t_prev = 0.0, 0.0, time.time()
         while self.running:
@@ -187,7 +187,7 @@ class CameraWorker:
                 self.fps = 0.9 * self.fps + 0.1 / max(now - t_prev, 1e-3)
                 t_prev = now
             except Exception as e:  # noqa: BLE001
-                self.log("Kamera XƏTA: {!r}".format(e))
+                self.log("Camera ERROR: {!r}".format(e))
                 time.sleep(0.5)
 
     def _process(self, color, depth, t, publish):
@@ -212,7 +212,7 @@ class CameraWorker:
             dist = cam.depth_at_box(depth, target["box"])
         elif tracking and self.tracker.state == "SEARCH":
             search = 1.0 if self.tracker.last_side < 0 else -1.0
-        # maneə nöqtələri (panel üçün; idarə dövrü tam (N,3) massivini Obstacles-a verir)
+        # obstacle points (for the panel; the control loop gives the full (N,3) array to Obstacles)
         keep = (pts[:, 2] > OBS_MIN_H) & (pts[:, 2] < OBS_MAX_H) & \
                ~((np.abs(pts[:, 0]) < ROBOT_HALF_LEN) & (np.abs(pts[:, 1]) < ROBOT_HALF_W))
         snap = {"t": t, "pts": pts, "obs_xy": pts[keep, :2], "n_obs": int(keep.sum()),
@@ -223,7 +223,7 @@ class CameraWorker:
         if publish:
             self._publish(self._render(color, depth, people, target, dist, tracking))
 
-    # ------------------------------------------------------------ görüntü
+    # ------------------------------------------------------------ picture
     def _render(self, color, depth, people, target, dist, tracking):
         from perception import hands_up
         img = color.copy()
@@ -237,11 +237,11 @@ class CameraWorker:
                 if k[a, 2] > 0.4 and k[b, 2] > 0.4:
                     cv2.line(img, (int(k[a, 0]), int(k[a, 1])), (int(k[b, 0]), int(k[b, 1])), col, 2)
             if p is target:
-                txt(img, "HEDEF" + (" {:.2f} m".format(dist) if dist else ""), (x1, max(20, y1 - 8)), col)
+                txt(img, "TARGET" + (" {:.2f} m".format(dist) if dist else ""), (x1, max(20, y1 - 8)), col)
             elif up >= 1:
-                txt(img, "el qalxib", (x1, max(20, y1 - 8)), col)
+                txt(img, "hand up", (x1, max(20, y1 - 8)), col)
         if tracking:
-            txt(img, "IZLEME: " + self.tracker.state, (10, 25), (0, 255, 0))
+            txt(img, "FOLLOWING: " + self.tracker.state, (10, 25), (0, 255, 0))
 
         d8 = np.clip(depth * (255.0 / DEPTH_MAX), 0, 255).astype(np.uint8)
         dv = cv2.applyColorMap(255 - d8, cv2.COLORMAP_JET)
@@ -249,7 +249,7 @@ class CameraWorker:
         if target is not None:
             x1, y1, x2, y2 = [int(v) for v in target["box"]]
             cv2.rectangle(dv, (x1, y1), (x2, y2), (255, 255, 255), 2)
-        txt(dv, "Derinlik 0-{:.0f} m (qirmizi = yaxin)".format(DEPTH_MAX), (10, 25), scale=0.55)
+        txt(dv, "Depth 0-{:.0f} m (red = near)".format(DEPTH_MAX), (10, 25), scale=0.55)
         if dv.shape[0] != img.shape[0]:
             dv = cv2.resize(dv, (int(dv.shape[1] * img.shape[0] / dv.shape[0]), img.shape[0]))
         return np.hstack([img, dv])

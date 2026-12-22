@@ -1,22 +1,22 @@
 """
-gridnav - tor xəritə (occupancy grid) əsaslı naviqasiya, Go2-nin REAL gövdə forması ilə.
+gridnav - navigation on an occupancy grid, with the REAL body shape of the Go2.
 
-  GridMap      odometriya (dünya) çərçivəsində davamlı xəritə, 5 sm xanalar.
-               LiDAR küyü süzülür: xana yalnız bir neçə nöqtə/kadrla təsdiqlənəndə "maneə" olur və yalnız
-               LiDAR onun arxasını görəndə (şüa oradan keçəndə) silinir -> sərhədlər titrəmir.
-               Arxa kor zonadakı maneələr yadda qalır; robotun gövdəsinin olduğu yer "boş" işarələnir.
-               Diskə yazılır (maps/last.npz) - növbəti dəfə eyni yerdə açılanda istifadə olunur.
-  FOOTPRINT    gövdə forması (yuxarıdan): gövdə+baş, ön ayaqlar, arxa ayaqlar. Duran Go2-də ölçülüb
-               (bud 0.72 rad, diz -1.52 rad): arxa dizlər mərkəzdən ~0.36 m ARXAYA çıxır (döşəmədən ~16 sm),
-               ayaqlar arası gövdə dar (±0.10 m).
-  GridWanderer təsadüfi gəzinti: xəritədə ƏTRAFINDA DÖNMƏYƏ YER OLAN, əlçatan, az gedilmiş yer hədəf seçilir;
-               maneələrdən mümkün qədər uzaq keçən yol (naviqasiya funksiyası, Dijkstra) qurulur; DWA həmin
-               yolla gedir - künclərə düz yox, geniş qövslə, açıq tərəfdən girir. Dönməyə yer olmayan dar cibə
-               hədəf seçilmədiyi üçün robot dalana girmir. Geri getmək yalnız son çarədir (ağır cərimə).
-  check_cmd    son təhlükəsizlik yoxlaması (gəzinti və joystik üçün): əmr 0.8 s ərzində gövdə formasına görə
-               maneəyə dəyəcəksə azaldılır/kəsilir; çox yaxın xam LiDAR nöqtələri (insan) - təcili dayanma.
+  GridMap      lasting map in the odometry (world) frame, 5 cm cells.
+               LiDAR noise is filtered: a cell becomes an "obstacle" only when several points/frames confirm it, and
+               it is cleared only when the LiDAR sees behind it (a ray passes through) -> edges do not flicker.
+               Obstacles in the blind zone behind are remembered; where the robot's body is gets marked "free".
+               Saved to disk (maps/last.npz) and used again the next time it starts in the same place.
+  FOOTPRINT    body shape from above: body+head, front legs, rear legs. Measured on a standing Go2
+               (thigh 0.72 rad, calf -1.52 rad): the rear knees stick out ~0.36 m BEHIND the centre (~16 cm above the floor),
+               the body between the legs is narrow (±0.10 m).
+  GridWanderer random wandering: picks a goal on the map that is reachable, little visited and has ROOM TO TURN AROUND;
+               plans a path that stays as far from obstacles as it can (navigation function, Dijkstra); DWA follows
+               that path - enters corners from the open side in a wide arc, not straight. Goals are never set in a narrow
+               pocket without room to turn, so the robot does not enter dead ends. Reversing is a last resort (heavy penalty).
+  check_cmd    last safety check (wandering and joystick): a command is reduced/cut when the body shape would hit
+               an obstacle within 0.8 s; raw LiDAR points that are very close (a person) - emergency stop.
 
-Koordinatlar: dünya - odometriya (X, Y), gövdə - X irəli, Y sola. Python 3.8 / numpy 1.17 / scipy 1.3 / cv2 4.1.
+Coordinates: world - odometry (X, Y), body - X forward, Y left. Python 3.8 / numpy 1.17 / scipy 1.3 / cv2 4.1.
 """
 import math
 import os
@@ -29,20 +29,20 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 
 RES = 0.05
-OBS_MIN_H, OBS_MAX_H = 0.10, 0.75     # döşəmədən bu hündürlükdəki nöqtələr maneədir
-LIDAR_X = 0.28                         # L1 başdadır, gövdə mərkəzindən ~0.28 m qabaqda
+OBS_MIN_H, OBS_MAX_H = 0.10, 0.75     # points at this height above the floor are obstacles
+LIDAR_X = 0.28                         # the L1 is in the head, ~0.28 m ahead of the body centre
 
-# (x0, x1, yarı-en) - gövdə koordinatlarında düzbucaqlılar; birləşməsi robotun yuxarıdan formasıdır
+# (x0, x1, half width) - rectangles in body coordinates; together they are the robot's shape from above
 FOOTPRINT = (
-    (-0.24, 0.33, 0.10),     # gövdə + baş (LiDAR)
-    (0.00, 0.28, 0.165),     # ön ayaqlar: diz (+0.05) .. bud mühərriki, addım yellənməsi ilə
-    (-0.39, -0.11, 0.165),   # arxa ayaqlar: arxaya çıxan dizlər (-0.36) .. addım
+    (-0.24, 0.33, 0.10),     # body + head (LiDAR)
+    (0.00, 0.28, 0.165),     # front legs: knee (+0.05) .. thigh motor, with the swing of a step
+    (-0.39, -0.11, 0.165),   # rear legs: knees sticking out behind (-0.36) .. step
 )
-R_CIRC = max(math.hypot(x, hw) for x0, x1, hw in FOOTPRINT for x in (x0, x1))   # yerində dönmə radiusu ~0.42
+R_CIRC = max(math.hypot(x, hw) for x0, x1, hw in FOOTPRINT for x in (x0, x1))   # radius for turning on the spot ~0.42
 HALF_W = max(hw for _, _, hw in FOOTPRINT)                                         # 0.165
-R_PASS = HALF_W + 0.03     # yol bu qədər genişlikdən keçə bilər (mərkəzdən maneəyə)
-R_TURN = R_CIRC + 0.03     # hədəf nöqtəsində yerində dönmək mümkün olsun
-R_PREF = 0.65              # yol maneədən bu qədər uzaq olmağa çalışır
+R_PASS = HALF_W + 0.03     # a path may pass through this much width (centre to obstacle)
+R_TURN = R_CIRC + 0.03     # room to turn on the spot at the goal
+R_PREF = 0.65              # the path tries to stay this far from obstacles
 
 
 def wrap(a):
@@ -57,7 +57,7 @@ def fp_contains(bx, by, pad=0.0):
 
 
 def fp_samples(spacing=0.05, pad=0.0):
-    """Gövdə sahəsini (kənarlar daxil) örtən nöqtələr."""
+    """Points covering the body area (edges included)."""
     out = []
     for x0, x1, hw in FOOTPRINT:
         xa, xb, h = x0 - pad, x1 + pad, hw + pad
@@ -71,7 +71,7 @@ def fp_samples(spacing=0.05, pad=0.0):
 
 
 def fp_outline():
-    """Panel üçün gövdə konturu (çoxbucaqlı), gövdə koordinatlarında."""
+    """Body outline (polygon) for the panel, in body coordinates."""
     s = 0.005
     xs, ys = np.arange(-0.45, 0.40, s), np.arange(-0.22, 0.22, s)
     X, Y = np.meshgrid(xs, ys, indexing="ij")
@@ -81,20 +81,20 @@ def fp_outline():
     return [[round(float(xs[r]), 3), round(float(ys[c]), 3)] for c, r in cnt]
 
 
-FP_PTS = fp_samples(0.05)        # xəritədə gövdəni işarələmək
+FP_PTS = fp_samples(0.05)        # for marking the body on the map
 # Whole box around the legs. Between front and back legs the body is narrower: specks there are never seen again
 # (LiDAR blind spot) and blocked every move, though nothing solid can stand between the legs.
 _hx, _hy = np.meshgrid(np.arange(-0.39, 0.331, 0.04), np.linspace(-HALF_W, HALF_W, 9))
 FP_BOX = np.stack([_hx.ravel(), _hy.ravel()], 1).astype(np.float32)
-# Planlaşdırma üçün seyrək (8 sm) nöqtələr kifayətdir: yoxlama məsafə sahəsi ilə (d < ehtiyat + 2.5 sm) aparılır,
-# nöqtələr arası boşluq ən çox ~4 sm-dir. Son yoxlama (check_cmd, ehtiyat 0) üçün sıx 4 sm-lik dəst.
+# Sparse (8 cm) points are enough for planning: the check uses a distance field (d < margin + 2.5 cm),
+# the gaps between points are at most ~4 cm. A dense 4 cm set for the last check (check_cmd, margin 0).
 FP_PLAN = fp_samples(0.08)
 FP_FINE = fp_samples(0.04)
 FP_OUTLINE = fp_outline()
 
 
 def _first_per_bin(b, r, nb, largest=False):
-    """Hər qutu üçün ən kiçik (və ya ən böyük) r - np.minimum.at-dan çox sürətli."""
+    """Smallest (or largest) r per bin - much faster than np.minimum.at."""
     out = np.full(nb, -1.0 if largest else np.inf, np.float32)
     if len(b) == 0:
         return out
@@ -117,12 +117,12 @@ def _shift(a, sx, sy):
 
 # =============================================================================
 class GridMap:
-    OCC_T = 2.0        # bu qədər "dəlil" - maneə (bir küy nöqtəsi = 1)
+    OCC_T = 2.0        # this much "evidence" - an obstacle (one noise point = 1)
     EV_MAX = 8.0
-    DECAY = 0.7        # boş görünən kadrda dəlil bu qədər azalır (~0.4 s-də silinir)
+    DECAY = 0.7        # evidence drops by this much in a frame that sees the cell free (gone in ~0.4 s)
     MAX_RANGE = 5.0
-    NB = 720           # polar qutular (0.5°)
-    VISIT = 4          # ziyarət xəritəsi 4 xana = 20 sm
+    NB = 720           # polar bins (0.5°)
+    VISIT = 4          # visit map: 4 cells = 20 cm
 
     def __init__(self, size_m=40.0):
         self.n = int(round(size_m / RES)) // self.VISIT * self.VISIT
@@ -138,11 +138,11 @@ class GridMap:
         self.ground_tilt = (0.0, 0.0)
         self.src = None
         self.version = 0
-        self.virtual = []          # [(x, y, bitmə vaxtı)] - LiDAR-ın görmədiyi maneələr (şüşə və s.)
+        self.virtual = []          # [(x, y, end time)] - obstacles the LiDAR does not see (glass etc.)
         self.pose = None
         self.trail = []
 
-    # ---------------------------------------------------------------- koordinatlar
+    # ---------------------------------------------------------------- coordinates
     def cell(self, x, y):
         return int(math.floor((x - self.ox) / RES)), int(math.floor((y - self.oy) / RES))
 
@@ -164,9 +164,9 @@ class GridMap:
         self.ox += sx * RES
         self.oy += sy * RES
 
-    # ---------------------------------------------------------------- yeniləmə
+    # ---------------------------------------------------------------- update
     def update(self, pts, pose, now=None):
-        """pts: (N,3) dünya çərçivəsində LiDAR nöqtələri; pose: (x, y, yaw[, mənbə]) kadr anında."""
+        """pts: (N,3) LiDAR points in the world frame; pose: (x, y, yaw[, source]) at the time of the frame."""
         x, y, yaw = pose[0], pose[1], pose[2]
         src = pose[3] if len(pose) > 3 else None
         if src != self.src:
@@ -174,7 +174,7 @@ class GridMap:
                 self.clear()
             self.src = src
         if self.pose is not None and math.hypot(x - self.pose[0], y - self.pose[1]) > 1.0:
-            self.trail = []                  # odometriya sıçradı
+            self.trail = []                  # the odometry jumped
         self._keep_inside(x, y)
         self.pose = (x, y, yaw)
         if pts is not None and len(pts):
@@ -196,23 +196,23 @@ class GridMap:
         bx, by = c * dx + s * dy, -s * dx + c * dy
         lx, ly = x + LIDAR_X * c, y + LIDAR_X * s
         pr = np.hypot(pts[:, 0] - lx, pts[:, 1] - ly).astype(np.float32)
-        inr = (r < self.MAX_RANGE) & ~fp_contains(bx, by, 0.05)       # öz gövdəsi (ayaqlar) maneə deyil
-        # LiDAR-ın düz altındakı döşəmə: şüa dik aşağıdır, məsafə xətası hündürlük xətasına çevrilir
-        # (real kadrlarda burnun 5-12 sm qabağında döşəmə 14 sm-ə qədər "qalxır") -> yaxında hədd yüksəkdir
+        inr = (r < self.MAX_RANGE) & ~fp_contains(bx, by, 0.05)       # its own body (legs) is not an obstacle
+        # Floor right below the LiDAR: the ray points steeply down, a range error becomes a height error
+        # (in real frames the floor 5-12 cm ahead of the nose "rises" up to 14 cm) -> the limit is higher close by
         obs = inr & (h > OBS_MIN_H + 0.006 / np.maximum(pr, 0.02)) & (h < OBS_MAX_H)
-        ret = inr & (h < OBS_MAX_H)                                     # döşəmə də daxil: şüa ora qədər boşdur
+        ret = inr & (h < OBS_MAX_H)                                     # the floor too: the ray is free up to there
 
-        # --- polar görünürlük: hər 0.5°-də ən yaxın maneə və ən uzaq qayıdış (LiDAR mövqeyindən)
+        # --- polar visibility: nearest obstacle and farthest return per 0.5° (from the LiDAR's position)
         pa = np.arctan2(pts[:, 1] - ly, pts[:, 0] - lx)
         pb = (((pa + math.pi) / (2 * math.pi)) * self.NB).astype(np.int32) % self.NB
         r_obs = _first_per_bin(pb[obs], pr[obs], self.NB)
         r_ret = _first_per_bin(pb[ret], pr[ret], self.NB, largest=True)
         r_obs_w = r_obs.copy()
-        for k in (-2, -1, 1, 2):                                        # qonşu şüalar da (nazik maneələr)
+        for k in (-2, -1, 1, 2):                                        # neighbouring rays too (thin obstacles)
             r_obs_w = np.minimum(r_obs_w, np.roll(r_obs, k))
         free_r = np.minimum(r_obs_w - 0.08, r_ret * 0.9)
 
-        # --- boş görünən xanalarda dəlil azalır
+        # --- evidence drops in cells seen free
         R = int(self.MAX_RANGE / RES)
         ix, iy = self.cell(lx, ly)
         i0, i1 = max(ix - R, 0), min(ix + R, self.n)
@@ -227,24 +227,24 @@ class GridMap:
         sub[fm] *= self.DECAY
         self.known[i0:i1, j0:j1] |= fm
 
-        # --- maneə nöqtələri: dəlil artır
+        # --- obstacle points: evidence grows
         if obs.any():
             ox_ = ((pts[obs, 0] - self.ox) / RES).astype(np.int32)
             oy_ = ((pts[obs, 1] - self.oy) / RES).astype(np.int32)
             ok = (ox_ >= 0) & (ox_ < self.n) & (oy_ >= 0) & (oy_ < self.n)
             u, cnt = np.unique(ox_[ok] * self.n + oy_[ok], return_counts=True)
             evf = self.ev.reshape(-1)
-            # tək nöqtə (küy ola bilər) az dəlildir; eyni kadrda bir xanaya 2+ nöqtə - real səth
+            # a single point (may be noise) is little evidence; 2+ points in one cell in the same frame - a real surface
             add = np.where(cnt >= 2, np.minimum(cnt, 4), 0.4).astype(np.float32)
             evf[u] = np.minimum(evf[u] + add, self.EV_MAX)
             self.known.reshape(-1)[u] = True
 
     def _fit_ground(self, z, dx, dy, r):
-        """Döşəmənin hündürlüyü: hər 25 sm-lik sahənin ən aşağı nöqtələri (10-cu persentil) -> medianı, zamanla hamarlanır.
-        - Yaxın məsafədə L1-in nöqtələri döşəmədən AŞAĞI da düşür (küy): sadə "ən aşağı 5%" döşəməni ~3 sm aşağı
-          göstərirdi və uzaq döşəmə küyü 10 sm həddi keçib maneə görünürdü (şüa kimi zolaqlar).
-        - Döşəmə real ölçüdə düzdür (<1°); bir kadr (0.07 s) ətrafın yalnız bir hissəsini görür və ondan meyl
-          hesablamaq ±3° "yırğalanırdı" - ona görə meyl hesablanmır, yalnız hündürlük."""
+        """Floor height: the lowest points (10th percentile) of each 25 cm area -> their median, smoothed over time.
+        - Close by, points of the L1 also fall BELOW the floor (noise): a simple "lowest 5%" put the floor ~3 cm too
+          low, and floor noise far away crossed the 10 cm limit and looked like obstacles (ray-like streaks).
+        - The floor is really flat (<1°); one frame (0.07 s) sees only part of the surroundings, and a tilt computed
+          from it "wobbled" by ±3° - so no tilt is computed, only the height."""
         sel = (r > 0.3) & (r < 3.0)
         if sel.sum() < 300:
             return
@@ -258,7 +258,7 @@ class GridMap:
         if good.sum() < 4:
             return
         lows = zz[o[starts[good] + (cnt[good] * 0.1).astype(int)]]
-        if self.ground_z is not None:                       # qutu üstü və s. - əvvəlki döşəmədən çox yuxarı sahələr
+        if self.ground_z is not None:                       # top of a box etc. - areas far above the previous floor
             near = lows[np.abs(lows - self.ground_z) < 0.10]
             lows = near if len(near) >= 4 else lows
         g = float(np.median(lows))
@@ -282,13 +282,13 @@ class GridMap:
             self.trail = (self.trail + [(x, y)])[-3000:]
 
     def add_virtual(self, pts_world, now, ttl=40.0):
-        """LiDAR-ın görmədiyi, amma robotu saxlayan maneə (şüşə, alçaq əşya): müvəqqəti əlavə olunur."""
+        """An obstacle the LiDAR does not see but that stops the robot (glass, low things): added for a while."""
         self.virtual = [v for v in self.virtual if v[2] > now] + [(float(a), float(b), now + ttl) for a, b in pts_world]
 
     def occupied(self):
         return self.ev >= self.OCC_T
 
-    # ---------------------------------------------------------------- lokal görünüş
+    # ---------------------------------------------------------------- local view
     def local(self, x, y, now, half=3.5):
         ix, iy = self.cell(x, y)
         h = int(half / RES)
@@ -304,7 +304,7 @@ class GridMap:
                     occ[a, b] = True
         return LocalView(self.ox + i0 * RES, self.oy + j0 * RES, occ, self.known[i0:i1, j0:j1].copy())
 
-    # ---------------------------------------------------------------- saxlama / şəkil
+    # ---------------------------------------------------------------- saving / picture
     fix = (0.0, 0.0, 0.0)      # MapLock: odometry -> map, kept with the map
 
     def save(self, path):
@@ -319,7 +319,7 @@ class GridMap:
     def load(self, path):
         z = np.load(path)
         if z["ev"].shape != self.ev.shape or abs(float(z["meta"][3]) - RES) > 1e-6:
-            raise ValueError("xəritə ölçüsü uyğun gəlmir")
+            raise ValueError("map size does not match")
         self.ev = z["ev"].astype(np.float32)
         self.known = z["known"].astype(bool)
         self.visit = z["visit"].astype(np.float32)
@@ -331,7 +331,7 @@ class GridMap:
         self.version += 1
 
     def match_score(self, pts, pose):
-        """Yüklənmiş xəritə bu yerə uyğundurmu? Hazırkı maneə nöqtələrinin xəritədəki maneələrə düşən payı."""
+        """Does the loaded map fit this place? Share of the present obstacle points that fall on obstacles of the map."""
         if self.ground_z is None or pts is None or len(pts) < 200:
             return None
         a, b = self.ground_tilt
@@ -349,10 +349,10 @@ class GridMap:
         return float(occ[ix[ok], iy[ok]].mean())
 
     def render(self, path=None, goal=None, max_px=900, charger=None):
-        """Bütün bilinən xəritənin PNG şəkli: boş - boz, maneə - ağ, getdiyi yer - mavi çalar, yol, hədəf, robot."""
+        """PNG picture of the whole known map: free - grey, obstacle - white, where it walked - bluish, path, goal, robot."""
         if self.ox is None or not self.known.any():
             img = np.full((120, 240, 3), 30, np.uint8)
-            cv2.putText(img, "xerite bos", (40, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (160, 160, 160), 1)
+            cv2.putText(img, "map is empty", (40, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (160, 160, 160), 1)
             return cv2.imencode(".png", img)[1].tobytes()
         ks = np.where(self.known.any(1))[0]
         js = np.where(self.known.any(0))[0]
@@ -363,12 +363,12 @@ class GridMap:
         oc = self.ev[i0:i1, j0:j1] >= self.OCC_T
         vis = np.kron(self.visit, np.ones((self.VISIT, self.VISIT), np.float32))[i0:i1, j0:j1]
         img = np.zeros(kn.shape + (3,), np.uint8)
-        img[:] = (38, 33, 30)                                      # BGR: bilinməyən
-        img[kn] = (78, 70, 64)                                     # boş
+        img[:] = (38, 33, 30)                                      # BGR: unknown
+        img[kn] = (78, 70, 64)                                     # free
         v = np.clip(vis / 3.0, 0, 1)[..., None] * kn[..., None]
         img = (img * (1 - 0.45 * v) + np.array([200, 120, 40]) * 0.45 * v).astype(np.uint8)
-        img[oc] = (235, 235, 235)                                  # maneə
-        # şəkil: X sağa, Y yuxarı -> (sətir = -Y, sütun = X)
+        img[oc] = (235, 235, 235)                                  # obstacle
+        # picture: X to the right, Y up -> (row = -Y, column = X)
         img = np.ascontiguousarray(np.transpose(img, (1, 0, 2))[::-1])
         H, W = img.shape[:2]
         k = max(1, min(4, max_px // max(H, W)))
@@ -529,7 +529,7 @@ class MapLock:
 
 # =============================================================================
 class LocalView:
-    """Robot ətrafında xəritə kəsiyi + maneəyə məsafə sahəsi (planlaşdırma üçün)."""
+    """Cut-out of the map around the robot + distance to obstacles (for planning)."""
 
     def __init__(self, ox, oy, occ, known):
         self.ox, self.oy, self.occ, self.known = ox, oy, occ, known
@@ -554,7 +554,7 @@ class LocalView:
         return np.where(inside, self.known[ix, iy], False)
 
     def ray(self, x, y, angles, max_r=4.0, step=0.025):
-        """Hər bucaq üçün mərkəzdən ilk maneə xanasına qədər məsafə."""
+        """Distance from the centre to the first obstacle cell for every angle."""
         rs = np.arange(step, max_r + 1e-6, step, dtype=np.float32)
         wx = x + np.cos(angles)[:, None] * rs[None]
         wy = y + np.sin(angles)[:, None] * rs[None]
@@ -565,8 +565,8 @@ class LocalView:
 
 
 def footprint_collides(view, xs, ys, ths, margin, pts=FP_PTS, unknown_blocks=False):
-    """xs/ys/ths (...,) pozalar -> (...) bool: gövdə maneəyə (margin daxilində) dəyirmi.
-    Hazırda artıq maneəyə çox yaxın olan gövdə nöqtələri yalnız DAHA da yaxınlaşanda sayılır (çıxa bilsin)."""
+    """xs/ys/ths (...,) poses -> (...) bool: does the body touch an obstacle (within margin)?
+    Body points that are already too close to an obstacle count only when they get even CLOSER (so it can get out)."""
     c, s = np.cos(ths)[..., None], np.sin(ths)[..., None]
     wx = xs[..., None] + c * pts[:, 0] - s * pts[:, 1]
     wy = ys[..., None] + s * pts[:, 0] + c * pts[:, 1]
@@ -582,7 +582,7 @@ def footprint_collides(view, xs, ys, ths, margin, pts=FP_PTS, unknown_blocks=Fal
 class GridWanderer:
     DT = 0.2
     ACCEL = 0.6
-    MARGIN = 0.03        # planlaşdırmada gövdədən maneəyə minimum ehtiyat
+    MARGIN = 0.03        # least margin from the body to an obstacle when planning
     TURN_FREE = 1.0      # s
     GOAL_MIN, GOAL_MAX = 1.2, 3.2
     REV_V = 0.12
@@ -603,7 +603,7 @@ class GridWanderer:
         self.goal = None
         self.fixed = None         # goal given from outside (homing.py) instead of a random one
         self.goal_t = 0.0
-        self.field = None         # hədəfə qalan yol (naviqasiya funksiyası), lokal görünüşdə
+        self.field = None         # way left to the goal (navigation function), in the local view
         self.field_view = None
         self.field_t = 0.0
         self.path = []
@@ -623,7 +623,7 @@ class GridWanderer:
         self.backing = False
         self._turn_chk_t = 0.0
 
-    # ---------------------------------------------------------------- naviqasiya funksiyası
+    # ---------------------------------------------------------------- navigation function
     @staticmethod
     def _costs(view):
         d = view.dist
@@ -651,7 +651,7 @@ class GridWanderer:
         return D.reshape(n0, n1).astype(np.float32)
 
     def _robot_trav(self, view, trav, x, y, yaw):
-        """Robotun olduğu xanalar həmişə keçiləndir (dar yerdə dayansa belə oradan yol tapılsın)."""
+        """The cells the robot stands on are always passable (so it finds a way out even from a narrow place)."""
         c, s = math.cos(yaw), math.sin(yaw)
         ix, iy, ins = view.idx(x + c * FP_PTS[:, 0] - s * FP_PTS[:, 1], y + s * FP_PTS[:, 0] + c * FP_PTS[:, 1])
         trav = trav.copy()
@@ -674,7 +674,7 @@ class GridWanderer:
         g = self.grid
         vi = g.visit[np.clip(((wx - g.ox) / RES).astype(int) // g.VISIT, 0, g.visit.shape[0] - 1),
                      np.clip(((wy - g.oy) / RES).astype(int) // g.VISIT, 0, g.visit.shape[1] - 1)]
-        # Dar ciblər (dalanlar) də hədəf ola bilər - robot ora girir, sonra səlis geri çıxır (bax: _backout)
+        # Narrow pockets (dead ends) can be goals too - the robot goes in, then backs out smoothly (see _backout)
         for need, lo in ((R_PASS + 0.05, self.GOAL_MIN), (R_PASS + 0.05, 0.7), (R_PASS + 0.03, 0.5)):
             cand = (dd >= need) & kn & np.isfinite(Dg) & (e >= lo) & (e <= self.GOAL_MAX) & (Dg < 3.0 * e + 1.0)
             for fx, fy in self.fail_goals:
@@ -707,7 +707,7 @@ class GridWanderer:
         return True
 
     def _path(self, view, x, y, n=160):
-        """Robotdan hədəfə: naviqasiya funksiyasının ən sürətli enişi."""
+        """From the robot to the goal: steepest descent of the navigation function."""
         F = self.field
         ix, iy, ins = view.idx(np.array([x]), np.array([y]))
         if not ins[0] or not np.isfinite(F[ix[0], iy[0]]):
@@ -727,7 +727,7 @@ class GridWanderer:
             out.append((view.ox + (i + 0.5) * RES, view.oy + (j + 0.5) * RES))
         return out
 
-    # ---------------------------------------------------------------- əsas addım
+    # ---------------------------------------------------------------- main step
     # ------------------------------------------------------------------ getting out of tight places
     SLIDE_V, BACK_V = 0.25, 0.22
     STILL_S, CIRCLES_S = 1.5, 14.0
@@ -864,7 +864,7 @@ class GridWanderer:
         dt = 0.1 if self.last_t is None else min(max(now - self.last_t, 0.0), 0.5)
         self.last_t = now
 
-        # ilişmə: irəli əmr var, robot getmir (LiDAR-ın görmədiyi maneə) -> qabağa müvəqqəti maneə qoy
+        # stuck: told to go forward, the robot does not move (an obstacle the LiDAR does not see) -> put a temporary obstacle ahead
         if vel is not None and self.last_v > 0.05 and abs(vel[0]) < 0.03:
             self.stuck_acc += dt
         else:
@@ -877,7 +877,7 @@ class GridWanderer:
             if self.goal is not None:
                 self.fail_goals = (self.fail_goals + [self.goal])[-5:]
             self.goal = None
-            self.msg = "qabaqda görünməyən maneə - başqa yol"
+            self.msg = "unseen obstacle ahead - taking another way"
 
         # the same for turning on the spot (the safety check may have cut it): try something else for a while
         if vel is not None and abs(self.last_v) < 0.02 and abs(self.last_w) > 0.05 and abs(vel[2]) < 0.08:
@@ -888,12 +888,12 @@ class GridWanderer:
             self.turn_acc, self.spin_until = 0.0, 0.0
             self.no_turn = (int(np.sign(self.last_w)), now + 4.0)
 
-        # hədəf
+        # goal
         if self.fixed is not None:
             if self.goal is None or math.hypot(self.goal[0] - self.fixed[0], self.goal[1] - self.fixed[1]) > 0.3:
                 self.goal, self.goal_t, self.field = self.fixed, now, None
         elif self.goal is not None:
-            # hədəfə yaxınlaşanda (yol < 0.9 m) növbəti hədəf seçilir - robot dayanmadan, səlis davam edir
+            # close to the goal (path < 0.9 m) the next one is chosen - the robot goes on smoothly without stopping
             if self._here(view, x, y) < 0.9 or now - self.goal_t > 30.0:
                 self.goal = None
         if self.goal is None and self.fixed is None:
@@ -905,7 +905,7 @@ class GridWanderer:
                 self.goal = None
         F = self.field if self.goal is not None else None
         if F is not None and self.field_view is not view:
-            # sahə köhnə görünüşdə hesablanıb - koordinat sürüşməsi yoxdur (eyni xəritə), indeksləri uyğunlaşdır
+            # the field was computed in an older view - coordinates have not shifted (same map), only match the indices
             fv = self.field_view
             di, dj = int(round((fv.ox - view.ox) / RES)), int(round((fv.oy - view.oy) / RES))
             F = _shift_into(F, di, dj, view.occ.shape)
@@ -919,7 +919,7 @@ class GridWanderer:
         else:
             self.path = []
 
-        # --- DWA namizədləri
+        # --- DWA candidates
         wz_max = 0.5 + 0.7 * speed
         vs = speed * np.array([0.0, 0.25, 0.5, 0.75, 1.0], np.float32)
         ws = np.linspace(-wz_max, wz_max, 13).astype(np.float32)
@@ -939,11 +939,11 @@ class GridWanderer:
         X, Y, TH = x + c * bx - s * by, y + s * bx + c * by, yaw + th
 
         bad, d = footprint_collides(view, X, Y, TH, self.MARGIN, pts=FP_PLAN)
-        # hazırda çox yaxın olan gövdə nöqtələri: yalnız daha da yaxınlaşma qadağandır
+        # body points that are too close right now: only getting even closer is forbidden
         _, d0 = footprint_collides(view, np.array(x), np.array(y), np.array(yaw), self.MARGIN, pts=FP_PLAN)
         bad &= (d0 >= self.MARGIN + RES / 2)[None, None, :] | (d < d0[None, None, :] - 0.01)
         rev = V < 0
-        if rev.any():                     # geri: LiDAR arxanı görmür - yalnız bilinən (görülmüş/keçilmiş) yerlər
+        if rev.any():                     # backwards: the LiDAR does not see behind - only known places (seen/walked)
             ub, _ = footprint_collides(view, X[rev], Y[rev], TH[rev], self.MARGIN, pts=FP_PLAN, unknown_blocks=True)
             bad[rev] |= ub & ~(d0 < self.MARGIN + RES / 2)[None, None, :]
         coll = bad.any(-1)                                                    # (C,T)
@@ -964,8 +964,8 @@ class GridWanderer:
             if same.any():
                 ok = same
 
-        # --- qiymət: əsasən 1 s sonrakı vəziyyətə görə (uzun qövsün sonu ilə qiymətləndirmək robotu
-        #     hədəfdən uzaqlaşan böyük dairələrə salırdı və yerində dönməni lazımsız yavaş edirdi)
+        # --- score: mostly by the state after 1 s (scoring by the end of a long arc sent the robot into
+        #     big circles away from the goal and made turning on the spot needlessly slow)
         ar = np.arange(len(V))
         last = np.minimum(first, T) - 1
         k1 = np.minimum(int(round(1.0 / self.DT)) - 1, last)
@@ -985,24 +985,24 @@ class GridWanderer:
             progH = np.clip((here - Fat(ex, ey)) / max(speed * horizon, 0.1), -1.0, 1.0)
             prog = 0.65 * prog1 + 0.35 * progH
             la = self._lookahead(0.8)
-            face = th1 + np.where(rev, math.pi, 0.0)            # geri gedəndə "baxış" arxa tərəfdir
+            face = th1 + np.where(rev, math.pi, 0.0)            # when reversing it "looks" backwards
             hd = np.abs(_wrap_arr(np.arctan2(la[1] - y1, la[0] - x1) - face))
             head = 1.0 - hd / math.pi
             back = self._backout(view, x, y, yaw, la, now)
-            self.msg = "hədəfə gedirəm ({:.1f} m)".format(here)
+            self.msg = "going to the goal ({:.1f} m)".format(here)
         else:
             prog = np.zeros(len(V), np.float32)
-            # hədəf yoxdur: ətrafa baxmaq üçün yerində bir tərəfə dön
+            # no goal: turn one way on the spot to look around
             head = np.where(np.abs(V) < 0.02, (np.sign(W) == (self.spin_dir or 1)) * 1.0, 0.0)
-            self.msg = "ətrafı öyrənirəm - hədəf axtarıram"
+            self.msg = "exploring - looking for a goal"
         if back:
-            # dalandan çıxış: tam dönməyə yer yoxdur, hədəf arxadadır -> səlis geri, dönməyə yer olan yerə qədər
-            # irəli qövslə dönmək mümkündürsə o üstündür; geri yalnız irəli yol olmayanda/pis olanda seçilir
+            # out of a dead end: no room for a full turn, the goal is behind -> reverse smoothly to where it can turn
+            # if it can turn in a forward arc that is better; reversing is chosen only when forward is impossible or bad
             ok &= rev | (V > 0.02)
             rev_pen = np.where(rev, 0.35, 0.0)
         else:
             rev_pen = np.where(rev, 1.5, 0.0)
-            prog = np.where(rev, np.minimum(prog, 0.0), prog)   # adi rejimdə geri getmək "irəliləmə" sayılmır
+            prog = np.where(rev, np.minimum(prog, 0.0), prog)   # normally reversing does not count as "progress"
             head = np.where(rev, 0.0, head)
         flip = (np.abs(W) > 0.3) & (abs(self.last_w) > 0.3) & (np.sign(W) != np.sign(self.last_w))
         score = (1.2 * prog + 0.5 * head + 0.3 * np.minimum(dmin, 0.4) / 0.4
@@ -1018,33 +1018,33 @@ class GridWanderer:
         elif ok.any():
             self.free_t = now
         if not ok.any():
-            self.msg = "sıxışmışam - yol yoxdur (pultla çıxarın)"
+            self.msg = "stuck - no way out (use the remote)"
             self.last_v, self.arc = 0.0, []
             return 0.0, 0.0, 0.0
         i = int(np.argmax(score))
         if abs(V[i]) < 0.02 and abs(W[i]) > 0.05 and F is not None and float(d0.min()) > 0.15:
-            # (divara yaxın olanda yox: robot əmrdən ~0.3 s sonra da dönməyə davam edir, arxa dizlər divara dəyir)
-            # yerində dönmə: proporsional yavaşlama dönməni uzadır - icazəli ən sürətli dönmə, amma hədəfi keçmədən
+            # (not close to a wall: the robot keeps turning for ~0.3 s after the command, the rear knees hit the wall)
+            # turning on the spot: slowing down in proportion drags it out - the fastest turn allowed, but without overshooting
             err = abs(wrap(math.atan2(la[1] - y, la[0] - x) - yaw))
-            cap = min(max(1.0 * err, 0.5), 0.8)   # ~0.3 s gecikmə: çox sürətli dönmə hədəfi keçir
+            cap = min(max(1.0 * err, 0.5), 0.8)   # ~0.3 s delay: turning too fast overshoots the goal
             alt = ok & (np.abs(V) < 0.02) & (np.sign(W) == np.sign(W[i])) & (np.abs(W) <= cap + 1e-3)
             if alt.any():
                 i = int(np.argmax(np.where(alt, np.abs(W), -1.0)))
         v, w = float(V[i]), float(W[i])
         if v < 0:
-            self.msg = "dalan - dönməyə yer olan yerə qədər geri çıxıram" if back else "dönməyə yer yoxdur - azca geri"
+            self.msg = "dead end - backing out to where I can turn" if back else "no room to turn - backing up a little"
         if abs(v) < 0.02 and abs(w) > 0.05:
             if np.sign(w) != self.spin_dir:
                 self.spin_dir = int(np.sign(w))
             self.spin_until = now + 3.0
             if F is not None:
-                self.msg = "hədəfə tərəf dönürəm"
+                self.msg = "turning to the goal"
         self.last_w, self.last_v = w, v
         self.arc = [(float(a), float(b)) for a, b in zip(X[i, :max(last[i], 0) + 1:2], Y[i, :max(last[i], 0) + 1:2])]
         return v, 0.0, w
 
     def _turn_free(self, view, x, y, yaw, direction, angle):
-        """Yerində 'direction' tərəfə 'angle' radian dönmək olarmı (gövdə forması ilə, ehtiyatla)?"""
+        """Can it turn 'angle' radians towards 'direction' on the spot (with the body shape and a margin)?"""
         n = max(2, int(math.ceil(abs(angle) / 0.15)))
         ths = yaw + direction * np.linspace(0.15, abs(angle), n).astype(np.float32)
         bad, d = footprint_collides(view, np.full(n, x, np.float32), np.full(n, y, np.float32), ths, self.MARGIN, pts=FP_PLAN)
@@ -1053,15 +1053,15 @@ class GridWanderer:
         return not bad.any()
 
     def _backout(self, view, x, y, yaw, la, now):
-        """Hədəf arxadadır və heç bir tərəfə lazımi qədər dönmək olmur -> geri çıxma rejimi.
-        Rejim dönməyə yer tapılana qədər davam edir (hər addımda yoxlanılır)."""
+        """The goal is behind and it cannot turn far enough either way -> backing-out mode.
+        The mode lasts until there is room to turn (checked every step)."""
         if la is None:
             return False
         err = wrap(math.atan2(la[1] - y, la[0] - x) - yaw)
         if abs(err) < 1.4:
             self.backing = False
             return False
-        if now - self._turn_chk_t < 0.3:              # baha yoxlama - 0.3 s-də bir
+        if now - self._turn_chk_t < 0.3:              # expensive check - once per 0.3 s
             return self.backing
         self._turn_chk_t = now
         sd = 1.0 if err > 0 else -1.0
@@ -1105,7 +1105,7 @@ def _wrap_arr(a):
 
 
 def _shift_into(F, di, dj, shape):
-    """Köhnə lokal sahəni (başqa başlanğıcla) yeni lokal görünüşün indekslərinə köçür."""
+    """Moves an old local field (with another origin) to the indices of the new local view."""
     out = np.full(shape, np.inf, np.float32)
     n0, n1 = F.shape
     i0, j0 = max(di, 0), max(dj, 0)
@@ -1115,7 +1115,7 @@ def _shift_into(F, di, dj, shape):
     return out
 
 
-try:                                         # scipy >= 1.3: min_only (çoxlu mənbədən ən yaxını)
+try:                                         # scipy >= 1.3: min_only (the nearest of many sources)
     dijkstra(coo_matrix((1, 1)).tocsr(), indices=[0], min_only=True)
     _DIJ_MIN_ONLY = True
 except TypeError:
@@ -1124,9 +1124,9 @@ except TypeError:
 
 # =============================================================================
 def check_cmd(view, pose, cmd, raw_xy=None, horizon=0.8, margin=0.0, unknown_back=True):
-    """Son yoxlama: (vx, vy, wz) əmri 'horizon' s ərzində gövdə formasına görə xəritədəki maneəyə dəyirmi?
-    Dəyirsə sürət azaldılır (yavaşladıqca yoxlanılan yol da qısalır), lazım olsa yalnız dönmə saxlanılır.
-    raw_xy: hazırkı kadrın xam maneə nöqtələri (gövdə çərçivəsində) - xəritəyə hələ düşməmiş yaxın maneə (insan)."""
+    """Last check: does the command (vx, vy, wz) hit an obstacle on the map within 'horizon' s, by the body shape?
+    If so it is slowed down (which also shortens the checked path); if needed only the turn is kept.
+    raw_xy: raw obstacle points of this frame (body frame) - close obstacles not on the map yet (a person)."""
     vx, vy, wz = cmd
     notes = []
     if abs(vx) + abs(vy) + abs(wz) < 1e-3:
@@ -1139,7 +1139,7 @@ def check_cmd(view, pose, cmd, raw_xy=None, horizon=0.8, margin=0.0, unknown_bac
 
     def free(ax, ay, aw):
         th = yaw + aw * t
-        # sabit əmrin inteqralı (kiçik addımlarla)
+        # integral of a constant command (in small steps)
         c, s = np.cos(yaw + aw * (t - 0.05)), np.sin(yaw + aw * (t - 0.05))
         px = x + np.cumsum((ax * c - ay * s) * 0.1)
         py = y + np.cumsum((ax * s + ay * c) * 0.1)
@@ -1153,16 +1153,16 @@ def check_cmd(view, pose, cmd, raw_xy=None, horizon=0.8, margin=0.0, unknown_bac
         if free(vx * k, vy * k, wz * k):
             out = (vx * k, vy * k, wz * k)
             if k < 1.0:
-                notes.append("maneə yaxındır - yavaşladım")
+                notes.append("obstacle close - slowed down")
             break
     if out is None:
         if abs(wz) > 0.05 and free(0.0, 0.0, wz):
             out = (0.0, 0.0, wz)
-            notes.append("irəli yol yoxdur - yalnız dönürəm")
+            notes.append("no way ahead - only turning")
         else:
             out = (0.0, 0.0, 0.0)
-            notes.append("maneə - dayandım")
-    # xam nöqtələr: gövdənin 3-12 sm ətrafında hərəkət istiqamətində >=4 nöqtə -> o istiqamətdə dayan
+            notes.append("obstacle - stopped")
+    # raw points: >=4 points 3-12 cm around the body in the direction of motion -> stop in that direction
     if raw_xy is not None and len(raw_xy) and (abs(out[0]) > 0.01 or abs(out[1]) > 0.01):
         bx, by = raw_xy[:, 0], raw_xy[:, 1]
         band = fp_contains(bx, by, 0.25) & ~fp_contains(bx, by, 0.02)
@@ -1176,5 +1176,5 @@ def check_cmd(view, pose, cmd, raw_xy=None, horizon=0.8, margin=0.0, unknown_bac
                 hit |= fp_contains(c * qx + s * qy, -s * qx + c * qy, 0.025)
             if int(hit.sum()) >= 3:
                 out = (0.0, 0.0, 0.0)
-                notes.append("çox yaxın maneə - təcili dayanma")
+                notes.append("obstacle very close - emergency stop")
     return out, notes

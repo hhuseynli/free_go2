@@ -1,5 +1,5 @@
 """
-Qavrayış: RealSense kamera, insan/poza aşkarlama (YOLOv8-pose), əl qaldıran insanı izləmə.
+Perception: RealSense camera, person/pose detection (YOLOv8-pose), following the person who raises a hand.
 """
 import ctypes
 import math
@@ -9,18 +9,18 @@ import time
 import cv2
 import numpy as np
 
-# COCO keypoint indeksləri
+# COCO keypoint indices
 NOSE, L_SH, R_SH, L_EL, R_EL, L_WR, R_WR, L_HIP, R_HIP = 0, 5, 6, 7, 8, 9, 10, 11, 12
 
 
 # =============================================================================
-# Kamera
+# Camera
 # =============================================================================
 class Camera:
     """
-    RealSense D435i: rəng + uyğunlaşdırılmış dərinlik + IMU.
-    IMU-dan qravitasiya istiqaməti ölçülür -> kameranın əyilməsi (pitch/roll) avtomatik tapılır,
-    döşəmədən kameranın hündürlüyü də dərinlikdən avtomatik qiymətləndirilir.
+    RealSense D435i: colour + aligned depth + IMU.
+    The IMU gives the direction of gravity -> the camera's tilt (pitch/roll) is found automatically,
+    and its height above the floor is estimated from the depth image.
     """
 
     def __init__(self, width=640, height=480, fps=15, cam_height=None, cam_x=0.30):
@@ -39,14 +39,14 @@ class Camera:
         self.fx, self.fy, self.cx, self.cy = intr.fx, intr.fy, intr.ppx, intr.ppy
         self.W, self.H = width, height
         self.align = rs.align(rs.stream.color)
-        # spatial_filter Orin Nano-da ~16 ms/kadr yeyir (GIL-i tutur) - maneə üçün lazım deyil
+        # spatial_filter takes ~16 ms/frame on the Orin Nano (holds the GIL) - not needed for obstacles
         self.hole = rs.hole_filling_filter()
 
         self.cam_x = cam_x
         self.fixed_height = cam_height
         self.height = cam_height if cam_height else 0.30
         self.height_ok = cam_height is not None
-        self.up = np.array([0.0, -1.0, 0.0])  # kamera koordinatlarında "yuxarı"
+        self.up = np.array([0.0, -1.0, 0.0])  # "up" in camera coordinates
         self.imu_ok = False
 
         self.lock = threading.Lock()
@@ -62,7 +62,7 @@ class Camera:
             icfg.enable_stream(rs.stream.accel)
             self.imu_pipe.start(icfg, self._on_imu)
         except Exception as e:  # noqa: BLE001
-            print(f"[CAM] IMU yoxdur ({e}); pitch=0 qəbul edilir")
+            print(f"[CAM] no IMU ({e}); assuming pitch=0")
             self.imu_pipe = None
 
         threading.Thread(target=self._loop, daemon=True).start()
@@ -74,7 +74,7 @@ class Camera:
         d = m.get_motion_data()
         a = np.array([d.x, d.y, d.z])
         n = np.linalg.norm(a)
-        if 6.0 < n < 15.0:  # yerişin silkələnməsini süzürük
+        if 6.0 < n < 15.0:  # filters out the shaking of the gait
             u = a / n
             with self.lock:
                 self.up = 0.98 * self.up + 0.02 * u
@@ -104,13 +104,13 @@ class Camera:
     def pitch_deg(self):
         with self.lock:
             u = self.up.copy()
-        # irəli (z) oxu ilə üfüq arasındakı bucaq; müsbət = aşağı baxır
+        # angle between the forward (z) axis and the horizon; positive = looking down
         return math.degrees(math.asin(np.clip(-u[2], -1, 1)))
 
     def points_ground(self, depth, step=6, max_range=4.0):
         """
-        Dərinlik -> robot koordinatları: X irəli (gövdə mərkəzindən), Y sola, Z yerdən hündürlük.
-        Qaytarır (N,3).
+        Depth -> robot coordinates: X forward (from the body centre), Y left, Z height above the floor.
+        Returns (N,3).
         """
         with self.lock:
             u = self.up.copy()
@@ -136,8 +136,8 @@ class Camera:
         return np.stack([fwd + self.cam_x, lat, Z], 1).astype(np.float32)
 
     def _estimate_height(self, drop, v, img_h):
-        # Döşəmə ən aşağı səthdir: şəklin aşağı yarısında "kameradan aşağı məsafə" histoqramının
-        # kifayət qədər dolu olan ən dərin hissəsi döşəmədir.
+        # The floor is the lowest surface: in the lower half of the picture it is the deepest well-filled part
+        # of the histogram of "distance below the camera".
         sel = drop[(v > img_h * 0.5) & (drop > 0.08) & (drop < 1.0)]
         if sel.size < 200:
             return
@@ -168,7 +168,7 @@ class Camera:
 
 
 # =============================================================================
-# YOLOv8-pose aşkarlayıcı (Jetson-da TensorRT, kompüterdə OpenCV DNN)
+# YOLOv8-pose detector (TensorRT on the Jetson, OpenCV DNN on a PC)
 # =============================================================================
 class _TrtBackend:
     def __init__(self, path):
@@ -192,7 +192,7 @@ class _TrtBackend:
             arr = np.zeros(shape, dtype)
             ptr = ctypes.c_void_p()
             if self.cuda.cudaMalloc(ctypes.byref(ptr), arr.nbytes) != 0:
-                raise RuntimeError("cudaMalloc alınmadı")
+                raise RuntimeError("cudaMalloc failed")
             self.host.append(arr)
             self.dev.append(ptr)
             self.bindings.append(ptr.value)
@@ -254,10 +254,10 @@ class PoseDetector:
 
 
 # =============================================================================
-# Əl qaldıran insanı izləmə
+# Following the person who raises a hand
 # =============================================================================
 def hands_up(kp, box, kconf=0.4):
-    """0 - əl qalxmayıb, 1 - bir əl, 2 - iki əl (bilək çiyindən xeyli yuxarıdadır)."""
+    """0 - no hand raised, 1 - one hand, 2 - both hands (the wrist is well above the shoulder)."""
     margin = 0.12 * (box[3] - box[1])
     n = 0
     for wr, sh in ((L_WR, L_SH), (R_WR, R_SH)):
@@ -294,10 +294,10 @@ def hist_sim(a, b):
 
 class HandRaiseTracker:
     """
-    WAIT   -> kimsə əlini ~0.7 s qaldırsa, onu hədəf seçir (LOCKED)
-    LOCKED -> hədəfi qutu üst-üstə düşməsi + paltar rəngi ilə izləyir
-              hədəf İKİ əlini ~1 s qaldırsa -> izləməni buraxır (WAIT)
-    SEARCH -> hədəf itibsə, axırıncı görüldüyü tərəfə fırlanaraq axtarır (10 s), sonra WAIT
+    WAIT   -> when somebody raises a hand for ~0.7 s, picks them as the target (LOCKED)
+    LOCKED -> follows the target by box overlap + colour of the clothes
+              if the target raises BOTH hands for ~1 s -> lets go (WAIT)
+    SEARCH -> when the target is lost, turns to the side where it was last seen (10 s), then WAIT
     """
 
     LOCK_TIME, RELEASE_TIME, LOST_TIME, SEARCH_TIME = 0.7, 1.0, 0.8, 10.0
@@ -312,9 +312,9 @@ class HandRaiseTracker:
         self.cand_box, self.cand_t0 = None, 0.0
         self.release_t0 = None
         self.last_seen = 0.0
-        self.last_side = 0.0  # + sağ, - sol (şəkildə)
+        self.last_side = 0.0  # + right, - left (in the picture)
         self.search_t0 = 0.0
-        self.msg = "Əlini qaldıran insanı gözləyirəm"
+        self.msg = "Waiting for a person to raise a hand"
 
     def update(self, people, bgr, now):
         W = bgr.shape[1]
@@ -333,10 +333,10 @@ class HandRaiseTracker:
             if now - self.cand_t0 >= self.LOCK_TIME:
                 self._lock(best, bgr, now)
                 return best
-            self.msg = f"Əl qaldırılıb... {now - self.cand_t0:.1f}s"
+            self.msg = f"Hand raised... {now - self.cand_t0:.1f}s"
             return None
 
-        # LOCKED və ya SEARCH: hədəfi tap
+        # LOCKED or SEARCH: find the target
         match, score = None, 0.0
         for p in people:
             h = torso_hist(bgr, p["box"])
@@ -347,7 +347,7 @@ class HandRaiseTracker:
                 if ov < 0.1 and cdist > 0.25:
                     continue
                 s = ov + 0.5 * max(s_hist, 0) + (0.3 - cdist)
-            else:  # SEARCH: yalnız rəngə görə, və ya yeni əl qaldıran
+            else:  # SEARCH: only by colour, or somebody new raising a hand
                 s = s_hist if s_hist > 0.6 else (0.5 if p["up"] >= 1 else -1)
             if s > score:
                 match, score, match_hist = p, s, h
@@ -363,12 +363,12 @@ class HandRaiseTracker:
                 self.release_t0 = self.release_t0 or now
                 if now - self.release_t0 > self.RELEASE_TIME:
                     self.reset()
-                    self.msg = "İki əl qaldırıldı - izləmə dayandırıldı"
+                    self.msg = "Both hands raised - following stopped"
                     return None
-                self.msg = "İki əl: dayandırılır..."
+                self.msg = "Both hands: stopping..."
             else:
                 self.release_t0 = None
-                self.msg = "İzləyirəm"
+                self.msg = "Following"
             match["target"] = True
             return match
 
@@ -377,9 +377,9 @@ class HandRaiseTracker:
         if self.state == "SEARCH":
             if now - self.search_t0 > self.SEARCH_TIME:
                 self.reset()
-                self.msg = "Hədəf itdi. Yenidən əl qaldırın"
+                self.msg = "Target lost. Raise a hand again"
                 return None
-            self.msg = f"Hədəf itib, axtarıram ({self.SEARCH_TIME - (now - self.search_t0):.0f}s)"
+            self.msg = f"Target lost, searching ({self.SEARCH_TIME - (now - self.search_t0):.0f}s)"
         return None
 
     def _lock(self, p, bgr, now):
@@ -388,4 +388,4 @@ class HandRaiseTracker:
         self.hist = torso_hist(bgr, p["box"])
         self.last_seen = now
         self.release_t0 = None
-        self.msg = "Hədəf seçildi - izləyirəm"
+        self.msg = "Target picked - following"

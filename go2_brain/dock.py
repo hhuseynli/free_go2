@@ -369,6 +369,6 @@ class DockSensors:
                     self._publish(img, tag)
             except Exception as e:
                 self._record(t0, None, str(e) or "Camera error")
-                self.log("[dok] sensor xətası: %r" % e)
+                self.log("[dock] sensor error: %r" % e)
                 time.sleep(1.0)
             time.sleep(max(0.0, self.period - (time.monotonic() - t0)))

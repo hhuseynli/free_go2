@@ -129,7 +129,7 @@ def P(e_d=0.0, e_l=0.0, e_yaw=0.0):
             "cmd": (0.0, 0.0, 0.0) if aimed else (0.08, 0.0, 0.0)}
 
 
-LOST = {"ok": False, "why": "tag yoxdur"}
+LOST = {"ok": False, "why": "no tag"}
 
 
 class DockFilterTest(unittest.TestCase):

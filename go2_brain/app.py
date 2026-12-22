@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
 """
-Go2 Brain - web paneldən idarə olunan rejimlər:
-  MANUAL - robot yalnız pultla idarə olunur (bu proqram heç bir hərəkət əmri göndərmir)
-  FREE   - sərbəst gəzinti: təsadüfi istiqamətlərdə gəzir, LiDAR + kamera ilə maneələrdən qaçır
-  TRACK  - əlini qaldıran insanı izləyir (dönür, yaxınlaşır, uzaqlaşır), iki əl qaldıranda dayanır
+Go2 Brain - modes controlled from the web panel:
+  MANUAL - the robot is driven only by the remote (this program sends no motion commands)
+  FREE   - free wandering: walks in random directions, avoids obstacles with LiDAR + camera
+  TRACK  - follows the person who raises a hand (turns, comes closer, backs off), stops when both hands are raised
 
-Təhlükəsizlik:
-  - pultun stikinə/düyməsinə toxunan kimi -> MANUAL (avtonom rejim dərhal dayanır)
-  - brauzer paneli bağlanarsa / şəbəkə qırılarsa (1.5 s) -> MANUAL
-  - kamera və ya LiDAR datası köhnəlibsə -> dayanır
-  - bütün əmrlər maneə süzgəcindən keçir; geri/yana hərəkət yalnız LiDAR işləyəndə
-  - --dry-run: sensorlar işləyir, amma robota heç bir hərəkət əmri GÖNDƏRİLMİR
+Safety:
+  - as soon as a stick/button of the remote is touched -> MANUAL (the autonomous mode stops at once)
+  - browser panel closed / network lost (1.5 s) -> MANUAL
+  - camera or LiDAR data too old -> stops
+  - all commands go through the obstacle filter; back/sideways only while the LiDAR works
+  - --dry-run: sensors work, but NO motion command is sent to the robot
 
-İşə salma:  python3 app.py --iface eth0 [--dry-run]     ->  http://<jetson-ip>:8080
+Start:  python3 app.py --iface eth0 [--dry-run]     ->  http://<jetson-ip>:8080
 """
 import os
 
-# librealsense-in OpenMP thread-ləri boşuna fırlanır (Orin Nano-da ~400% CPU). Bir thread kifayətdir.
-# Bu, numpy/cv2/pyrealsense2 import olunmazdan ƏVVƏL təyin edilməlidir.
+# The librealsense OpenMP threads spin for nothing (~400% CPU on the Orin Nano). One thread is enough.
+# Must be set BEFORE numpy/cv2/pyrealsense2 are imported.
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import argparse
@@ -64,11 +64,11 @@ class App:
         if os.path.exists(args.model):
             try:
                 self.detector = PoseDetector(args.model)
-                self.log(f"Poza modeli yükləndi: {os.path.basename(args.model)}")
+                self.log(f"Pose model loaded: {os.path.basename(args.model)}")
             except Exception as e:  # noqa: BLE001
-                self.log(f"Poza modeli yüklənmədi: {e}")
+                self.log(f"Pose model not loaded: {e}")
         else:
-            self.log(f"Model tapılmadı: {args.model} - izləmə rejimi işləməyəcək")
+            self.log(f"Model not found: {args.model} - the follow mode will not work")
 
         self.tracker = HandRaiseTracker()
         self.wanderer = Wanderer()
@@ -76,7 +76,7 @@ class App:
         self.was_moving = False
         self.loop_ms = 0.0
 
-    # ---------------------------------------------------------------- köməkçi
+    # ---------------------------------------------------------------- helpers
     def log(self, msg):
         line = time.strftime("%H:%M:%S ") + msg
         print(line, flush=True)
@@ -94,13 +94,13 @@ class App:
             if mode == old:
                 return True, ""
             if mode == "TRACK" and self.detector is None:
-                return False, "Poza modeli yoxdur"
+                return False, "No pose model"
             self.mode = mode
         if old != "MANUAL":
             self._stop_robot()
         self.tracker.reset()
         self.wanderer = Wanderer()
-        self.log(f"Rejim: {old} -> {mode}" + (f" ({reason})" if reason else ""))
+        self.log(f"Mode: {old} -> {mode}" + (f" ({reason})" if reason else ""))
         return True, ""
 
     def _stop_robot(self):
@@ -113,7 +113,7 @@ class App:
             return
         self.robot.move(vx, vy, wz)
 
-    # ---------------------------------------------------------------- əsas dövr
+    # ---------------------------------------------------------------- main loop
     def run(self):
         period = 1.0 / self.args.rate
         fps, t_prev = 0.0, time.time()
@@ -123,7 +123,7 @@ class App:
                 self.step(t0, fps)
                 self.loop_ms = 0.8 * self.loop_ms + 0.2 * (time.time() - t0) * 1000
             except Exception as e:  # noqa: BLE001
-                self.log(f"XƏTA: {e!r} - MANUAL rejiminə keçirəm")
+                self.log(f"ERROR: {e!r} - switching to MANUAL")
                 with self.lock:
                     self.mode = "MANUAL"
                 self._stop_robot()
@@ -143,27 +143,27 @@ class App:
         obs = Obstacles(lidar, cam_pts)
         mode = self.mode
 
-        # ---- təhlükəsizlik yoxlamaları ----
+        # ---- safety checks ----
         if mode != "MANUAL":
             reason = None
             if self.robot.remote_active():
-                reason = "pulta toxunuldu"
+                reason = "remote touched"
             elif now - self.heartbeat > 3.0:
-                reason = f"veb panel bağlantısı itdi (son siqnal {now - self.heartbeat:.1f} s əvvəl)"
+                reason = f"lost the web panel (last signal {now - self.heartbeat:.1f} s ago)"
             elif cam_age > 0.5:
-                reason = "kamera datası gəlmir"
+                reason = "no camera data"
             if reason:
                 self.set_mode("MANUAL", reason)
                 mode = "MANUAL"
 
-        # ---- insan aşkarlama ----
+        # ---- person detection ----
         people, target = [], None
         if self.detector is not None and cam_age < 0.5:
             people = self.detector(color)
             if mode == "TRACK":
                 target = self.tracker.update(people, color, now)
 
-        # ---- əmr ----
+        # ---- command ----
         cmd, notes, info = (0.0, 0.0, 0.0), [], ""
         if mode == "FREE":
             pose = self.robot.pose() if hasattr(self.robot, "pose") else None
@@ -184,14 +184,14 @@ class App:
             info = self.tracker.msg + (f" | {dist:.2f} m" if dist else "")
 
         if mode != "MANUAL":
-            # rejim bu arada dəyişibsə (STOP basılıb) köhnə əmri göndərmirik;
-            # set_mode eyni kilidi tutduğu üçün StopMove həmişə son Move-dan sonra gedir
+            # if the mode changed meanwhile (STOP pressed) the old command is not sent;
+            # set_mode holds the same lock, so StopMove always goes out after the last Move
             with self.lock:
                 if self.mode == mode:
                     self._send(*cmd)
                     self.was_moving = True
 
-        # ---- status + görüntü ----
+        # ---- status + picture ----
         with self.lock:
             self.status = {
                 "mode": mode, "speed": self.speed, "fps": round(fps, 1), "loop_ms": round(self.loop_ms),
@@ -208,7 +208,7 @@ class App:
             }
         self._publish(self._render(color, people, obs, cmd, mode, info))
 
-    # ---------------------------------------------------------------- çəkmə
+    # ---------------------------------------------------------------- drawing
     def _render(self, color, people, obs, cmd, mode, info):
         img = color.copy()
         for p in people:
@@ -220,12 +220,12 @@ class App:
                 if k[a, 2] > 0.4 and k[b, 2] > 0.4:
                     cv2.line(img, (int(k[a, 0]), int(k[a, 1])), (int(k[b, 0]), int(k[b, 1])), col, 2)
             if p.get("target"):
-                txt(img, "HEDEF", (x1, max(20, y1 - 8)), col)
+                txt(img, "TARGET", (x1, max(20, y1 - 8)), col)
             elif hands_up_flag(p):
-                txt(img, "el qalxib", (x1, max(20, y1 - 8)), col)
+                txt(img, "hand up", (x1, max(20, y1 - 8)), col)
         txt(img, f"{mode}  {info}"[:70], (10, 25))
 
-        # radar (yuxarıdan baxış), 60 piksel = 1 m
+        # radar (from above), 60 pixels = 1 m
         S, ppm = 480, 60.0
         rad = np.full((S, S, 3), 28, np.uint8)
         c0 = (S // 2, S // 2)
@@ -251,7 +251,7 @@ class App:
             cv2.arrowedLine(rad, c0, tip, (0, 255, 255), 3, tipLength=0.25)
         if abs(wz) > 0.05:
             cv2.ellipse(rad, c0, (40, 40), -90, 0, -math.degrees(wz) * 60, (255, 0, 255), 2)
-        txt(rad, f"LiDAR {obs.n_lidar}  kamera {obs.n_cam} nqt", (10, 25), scale=0.5)
+        txt(rad, f"LiDAR {obs.n_lidar}  camera {obs.n_cam} pts", (10, 25), scale=0.5)
         txt(rad, f"vx {vx:+.2f} vy {vy:+.2f} wz {wz:+.2f}", (10, S - 12), scale=0.5)
         return np.hstack([img, rad])
 
@@ -274,19 +274,19 @@ class App:
         elif path == "/api/speed":
             self.speed = float(min(max(float(body.get("speed", 0.3)), 0.1), self.args.max_speed))
         elif path == "/api/stop":
-            self.set_mode("MANUAL", "STOP düyməsi")
+            self.set_mode("MANUAL", "STOP button")
             self._stop_robot()
         elif path == "/api/action":
             if self.mode != "MANUAL":
-                return {"ok": False, "error": "Əvvəl MANUAL rejiminə keçin"}
+                return {"ok": False, "error": "Switch to MANUAL first"}
             name = body.get("name", "")
             if self.args.dry_run:
-                self.log(f"[dry-run] əmr göndərilmədi: {name}")
-                return {"ok": False, "error": "DRY-RUN rejimi: robota əmr göndərilmir"}
+                self.log(f"[dry-run] not sent: {name}")
+                return {"ok": False, "error": "DRY-RUN: nothing is sent to the robot"}
             code = self.robot.action(name)
-            self.log(f"Əmr: {name} -> kod {code}")
+            self.log(f"Action: {name} -> code {code}")
             if code != 0:
-                return {"ok": False, "error": f"Robot əmri qəbul etmədi (kod {code})"}
+                return {"ok": False, "error": f"The robot did not accept it (code {code})"}
         with self.lock:
             st = dict(self.status)
         st["max_speed"] = self.args.max_speed
@@ -362,19 +362,19 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--iface", default="eth0")
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--dry-run", action="store_true", help="robota hərəkət əmri göndərmə")
-    ap.add_argument("--no-robot", action="store_true", help="robotsuz test (saxta robot)")
+    ap.add_argument("--dry-run", action="store_true", help="send no motion commands to the robot")
+    ap.add_argument("--no-robot", action="store_true", help="test without a robot (fake robot)")
     ap.add_argument("--model", default=os.path.join(HERE, "models", "yolov8n-pose.engine"))
-    ap.add_argument("--max-speed", type=float, default=0.8, help="m/s, paneldə maksimum")
-    ap.add_argument("--follow-dist", type=float, default=1.5, help="izləmədə saxlanılan məsafə, m")
-    ap.add_argument("--cam-height", type=float, default=None, help="verilməsə avtomatik ölçülür")
+    ap.add_argument("--max-speed", type=float, default=0.8, help="m/s, highest in the panel")
+    ap.add_argument("--follow-dist", type=float, default=1.5, help="distance kept while following, m")
+    ap.add_argument("--cam-height", type=float, default=None, help="measured if not given")
     ap.add_argument("--cam-x", type=float, default=0.30)
     ap.add_argument("--rate", type=float, default=10.0)
     args = ap.parse_args()
 
     app = App(args)
     serve(app, args.port)
-    app.log("Hazır. Rejim: MANUAL" + (" [DRY-RUN: robot hərəkət etməyəcək]" if args.dry_run else ""))
+    app.log("Ready. Mode: MANUAL" + (" [DRY-RUN: the robot will not move]" if args.dry_run else ""))
     try:
         app.run()
     except KeyboardInterrupt:

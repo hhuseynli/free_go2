@@ -1,4 +1,4 @@
-"""Robotsuz test üçün saxta robot: əmrləri yalnız yadda saxlayır."""
+"""Fake robot for tests without a robot: only remembers the commands."""
 import time
 
 

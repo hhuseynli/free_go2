@@ -1,15 +1,15 @@
 """
-Robotsuz sınaq üçün sadə simulyasiya: otaq + əşyalar, Go2 L1 LiDAR-ına bənzər küylü nöqtə buludu
-(arxa ±30° kor zona, hər kadrda nöqtələrin bir hissəsi), sürət cavabında gecikmə, düzbucaqlı gövdə ilə toqquşma.
-RobotIO ilə eyni interfeys: move/stop/action/remote_active/yaw/velocity/lidar_points_base.
+Simple simulation for tests without a robot: a room + things in it, a noisy point cloud like the Go2 L1 LiDAR's
+(±30° blind behind, only part of the points in each frame), delayed speed response, collisions with a rectangular body.
+Same interface as RobotIO: move/stop/action/remote_active/yaw/velocity/lidar_points_base.
 
-Səhnələr (SimRobot(scene=...) və ya wander.py --sim-scene):
-  room  - 8x6 m otaq, qutular, stul ayaqları
-  tight - 7x5 m: 0.75 m qapılı arakəsmə, 0.9 m dəhliz, mebel arasında 0.6-0.8 m keçidlər
-  deadend - 7x5 m: iki 0.82 m enli, 2 m dərin dalan (cib) - içində yerində dönmək olmur, geri çıxmaq lazımdır
+Scenes (SimRobot(scene=...) or wander.py --sim-scene):
+  room  - 8x6 m room, boxes, chair legs
+  tight - 7x5 m: partition with a 0.75 m door, 0.9 m corridor, 0.6-0.8 m passages between furniture
+  deadend - 7x5 m: two dead ends (pockets) 0.82 m wide and 2 m deep - it cannot turn inside, it has to back out
 
-Go2-nin daxili maneədən qaçması (BUILTIN_AVOID) təqlid olunur: qabaqda 0.30 m-dən yaxın maneə varsa robot irəli
-əmrə məhəl qoymur (real robotda bu "irəli sürünürəm, amma yerimdən tərpənmirəm" vəziyyəti yaradırdı).
+The Go2's built-in obstacle avoidance (BUILTIN_AVOID) is imitated: with an obstacle closer than 0.30 m ahead the
+robot ignores forward commands (on the real robot this made it "creep forward without moving").
 """
 import math
 import threading
@@ -29,11 +29,11 @@ SCENES = {
     "tight": dict(
         room=(-3.5, 3.5, -2.5, 2.5),
         boxes=[
-            # arakəsmə x=0, qapı y 0.6..1.35 (0.75 m)
+            # partition x=0, door y 0.6..1.35 (0.75 m)
             (-0.05, 0.05, -2.5, 0.6), (-0.05, 0.05, 1.35, 2.5),
-            # sol otaqda 0.9 m dəhliz (uzun şkaf ilə divar arası)
+            # 0.9 m corridor in the left room (between a long cupboard and the wall)
             (-3.5, -1.2, -1.6, -1.3),
-            # sağ otaqda mebel: aralarında 0.8 m və 0.65 m keçidlər
+            # furniture in the right room: passages of 0.8 m and 0.65 m between it
             (0.9, 1.6, -0.8, 0.2), (2.4, 3.0, -0.8, 0.2), (1.6, 2.4, 1.0, 1.4),
             (2.25, 3.5, -2.5, -1.85),
         ],
@@ -42,24 +42,24 @@ SCENES = {
     "deadend": dict(
         room=(-3.5, 3.5, -2.5, 2.5),
         boxes=[
-            # sağda dalan: x 0.5..2.5, daxili en 0.82 m (y -0.41..0.41), sonu bağlı
+            # dead end on the right: x 0.5..2.5, 0.82 m wide inside (y -0.41..0.41), closed at the end
             (0.5, 2.5, 0.41, 0.46), (0.5, 2.5, -0.46, -0.41), (2.5, 2.55, -0.46, 0.46),
-            # solda dalan: otaq divarına qədər, daxili en 0.82 m (y 1.25..2.07)
+            # dead end on the left: up to the wall, 0.82 m wide inside (y 1.25..2.07)
             (-3.5, -1.5, 1.2, 1.25), (-3.5, -1.5, 2.07, 2.12),
             (-1.0, 0.0, -2.0, -1.4),
         ],
         legs=[(-2.5, -1.0), (2.8, 1.5)],
         start=(-1.0, 0.0, 0.0)),
 }
-BUILTIN_AVOID = None    # m, Go2-nin öz maneə qaçması (məs. 0.30): qabaqda bundan yaxın maneə varsa irəli getmir.
-                        # Real robotda wander.py onu söndürür -> default None
-LIDAR_KEEP = 0.3        # L1 təkrarlanmayan skan: hər kadrda nöqtələrin yalnız bir hissəsi gəlir
+BUILTIN_AVOID = None    # m, the Go2's own obstacle avoidance (e.g. 0.30): does not go forward with an obstacle closer than this ahead.
+                        # On the real robot wander.py switches it off -> default None
+LIDAR_KEEP = 0.3        # the L1 scan does not repeat: each frame brings only part of the points
 LIDAR_NOISE = 0.02      # m
-LIDAR_OUTLIERS = 0.004  # küy: nöqtələrin bu payı havada təsadüfi "xəyali" nöqtələrdir
-BODY_HALF_LEN, BODY_HALF_W = 0.35, 0.165  # yalnız köhnə statistika üçün; toqquşma gridnav.FOOTPRINT ilədir
+LIDAR_OUTLIERS = 0.004  # noise: this share of the points are random "ghost" points in the air
+BODY_HALF_LEN, BODY_HALF_W = 0.35, 0.165  # only for old statistics; collisions use gridnav.FOOTPRINT
 DEAD_V, DEAD_W = 0.12, 0.35  # weaker commands do nothing, as on the real Go2 (measured 2026-12-22)
-VEL_TAU = 0.3           # s: Go2 sürət əmrinə ~0.3 s gecikmə ilə çatır
-GROUND_Z = -0.32        # LiDAR/gövdə mərkəzinə görə döşəmə
+VEL_TAU = 0.3           # s: the Go2 reaches a commanded speed with ~0.3 s of delay
+GROUND_Z = -0.32        # floor relative to the LiDAR/body centre
 
 
 def _wrap(a):
@@ -99,7 +99,7 @@ class SimRobot:
         self.remote = False
         self.actions = []
         rects = [self.room] + self.boxes + [(x - 0.03, x + 0.03, y - 0.03, y + 0.03) for x, y in self.legs]
-        self.surface = np.concatenate([_rect_pts(*b) for b in rects]).astype(np.float32)   # toqquşma üçün
+        self.surface = np.concatenate([_rect_pts(*b) for b in rects]).astype(np.float32)   # for collisions
         self.rng = np.random.default_rng()
         zs = (-0.2, 0.0, 0.2)
         self.world = np.concatenate([np.column_stack([self.surface, np.full(len(self.surface), z)])
@@ -109,16 +109,16 @@ class SimRobot:
         self.floor = np.column_stack([r * np.cos(a), r * np.sin(a), GROUND_Z + rng.normal(0, 0.01, 4000)]
                                      ).astype(np.float32)
 
-    # ---------------------------------------------------------------- fizika
+    # ---------------------------------------------------------------- physics
     def _free(self, x, y, yaw):
-        """Düzbucaqlı gövdə heç bir səthə toxunmur?"""
+        """Does the rectangular body touch no surface?"""
         d = self.surface - np.array([x, y], np.float32)
         c, s = math.cos(yaw), math.sin(yaw)
         bx, by = c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]
         return not bool(fp_contains(bx, by).any())
 
     def _front_gap(self):
-        """Gövdənin qabaq kənarından düz qabaqdakı ən yaxın səthə qədər (lock altında çağırılır)."""
+        """From the front edge of the body to the nearest surface straight ahead (called under the lock)."""
         d = self.surface - np.array([self.x, self.y], np.float32)
         c, s = math.cos(self.yaw_), math.sin(self.yaw_)
         bx, by = c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]
@@ -126,7 +126,7 @@ class SimRobot:
         return float((bx[sel] - BODY_HALF_LEN).min()) if sel.any() else 9.0
 
     def clearance_now(self):
-        """Gövdə kənarından ən yaxın səthə məsafə (statistika üçün)."""
+        """Distance from the edge of the body to the nearest surface (for statistics)."""
         with self.lock:
             d = self.surface - np.array([self.x, self.y], np.float32)
             c, s = math.cos(self.yaw_), math.sin(self.yaw_)
@@ -149,7 +149,7 @@ class SimRobot:
             if max(abs(cmd[0]), abs(cmd[1])) < DEAD_V and abs(cmd[2]) < DEAD_W:
                 cmd = (0.0, 0.0, 0.0)
             if BUILTIN_AVOID is not None and cmd[0] > 0 and self._front_gap() < BUILTIN_AVOID:
-                cmd = (0.0, cmd[1], cmd[2])          # Go2 özü irəli getməkdən imtina edir
+                cmd = (0.0, cmd[1], cmd[2])          # the Go2 itself refuses to go forward
             a = min(1.0, dt / VEL_TAU)
             vx, vy, wz = (v + (c - v) * a for v, c in zip(self.vel, cmd))
             nyaw = (self.yaw_ + wz * dt + math.pi) % (2 * math.pi) - math.pi
@@ -168,9 +168,9 @@ class SimRobot:
                     self._in_contact = True
                 self.vel = (0.0, 0.0, 0.0)
 
-    # ---------------------------------------------------------------- RobotIO interfeysi
+    # ---------------------------------------------------------------- RobotIO interface
     def _scan(self):
-        """Bir LiDAR kadrı dünya çərçivəsində: divarlar arxasını gizlədir, arxa ±30° kor, küy və xəyali nöqtələr."""
+        """One LiDAR frame in the world frame: walls hide what is behind them, ±30° blind behind, noise and ghost points."""
         self._update()
         with self.lock:
             x, y, yaw = self.x, self.y, self.yaw_
@@ -189,7 +189,7 @@ class SimRobot:
         wb = ((wa + math.pi) / (2 * math.pi) * nb).astype(int) % nb
         vis = (wr <= rmin[wb] + 0.05) & (wr < 5.0) & (np.abs(_wrap(wa - yaw)) < math.radians(150))
         w = w[vis] + self.rng.normal(0, LIDAR_NOISE, (int(vis.sum()), 3)).astype(np.float32)
-        # döşəmə: görünən sektorda, ilk maneəyə qədər
+        # floor: in the visible sector, up to the first obstacle
         nf = 1500
         fa = yaw + self.rng.uniform(-math.radians(150), math.radians(150), nf)
         fr = self.rng.uniform(0.35, 4.5, nf)
@@ -197,7 +197,7 @@ class SimRobot:
         keep = fr < rmin[fb]
         fl = np.column_stack([lx + fr * np.cos(fa), ly + fr * np.sin(fa),
                               GROUND_Z + self.rng.normal(0, 0.01, nf)])[keep]
-        # xəyali nöqtələr (küy)
+        # ghost points (noise)
         no = int(len(w) * LIDAR_OUTLIERS) + 1
         oa = yaw + self.rng.uniform(-2.5, 2.5, no)
         orr = self.rng.uniform(0.4, 4.0, no)
@@ -207,7 +207,7 @@ class SimRobot:
         return self._last_scan
 
     def take_clouds(self):
-        """Son çağırışdan bəri gələn kadrlar: [(dünya nöqtələri, (x, y, yaw, mənbə))]."""
+        """Frames since the last call: [(world points, (x, y, yaw, source))]."""
         return [self._scan()]
 
     def lidar_points_base(self, max_age=0.6):

@@ -1,8 +1,8 @@
 """
-Go2 ilə DDS əlaqəsi (unitree_sdk2py):
-  - hərəkət əmrləri (SportClient)
-  - LiDAR nöqtə buludu (rt/utlidar/cloud_deskewed) + LiDAR pozası (rt/utlidar/robot_pose)
-  - pult (rt/wirelesscontroller), robot vəziyyəti, batareya
+DDS link to the Go2 (unitree_sdk2py):
+  - motion commands (SportClient)
+  - LiDAR point cloud (rt/utlidar/cloud_deskewed) + LiDAR pose (rt/utlidar/robot_pose)
+  - remote (rt/wirelesscontroller), robot state, battery
 """
 import math
 import threading
@@ -26,9 +26,9 @@ LOW_STALE = 1.0        # s without lowstate -> charging unknown
 
 def _fast_pointcloud_decoder():
     """
-    cyclonedds sequence<uint8>-i Python list-ə açır (LiDAR: ~367 000 int, 15 Hz) - bu GIL-i tutur
-    və bütün proqramı yavaşladır. Tel formatı bytes ilə eynidir (align 4, uint32 uzunluq, xam baytlar),
-    ona görə yalnız 'data' sahəsinin dekoderini BytesMachine ilə əvəz edirik. Tip məlumatı dəyişmir.
+    cyclonedds unpacks sequence<uint8> into a Python list (LiDAR: ~367 000 ints, 15 Hz) - that holds the GIL
+    and slows the whole program down. The wire format is the same as for bytes (align 4, uint32 length, raw bytes),
+    so only the decoder of the 'data' field is replaced by a BytesMachine. The type information does not change.
     """
     try:
         from cyclonedds.idl._machinery import BytesMachine, PlainCdrV2SequenceOfPrimitiveMachine
@@ -42,7 +42,7 @@ def _fast_pointcloud_decoder():
                 patched += 1
         return patched
     except Exception as e:  # noqa: BLE001
-        print(f"[LiDAR] sürətli dekoder qoşulmadı ({e}); yavaş rejimdə davam edirəm")
+        print(f"[LiDAR] fast decoder not available ({e}); going on in slow mode")
         return 0
 
 
@@ -82,11 +82,11 @@ class RobotIO:
         self._chg_since = None
         self.lidar_pose = None     # (R 3x3, t 3, yaw)
         self.lidar_pose_t = 0.0
-        self._clouds = []          # [(vaxt, (N,3) nöqtələr)]
+        self._clouds = []          # [(time, (N,3) points)]
         self._cloud_world = False
         self._cloud_t = 0.0
         self.cloud_frame = ""
-        self._new_clouds = []      # xəritə üçün: [(dünya nöqtələri, poza)] - take_clouds() boşaldır
+        self._new_clouds = []      # for the map: [(world points, pose)] - take_clouds() empties it
 
         self._subs = []
         self._sub("rt/lf/sportmodestate", SportModeState_, self._on_state)
@@ -136,7 +136,7 @@ class RobotIO:
             self.lidar_pose = (quat_to_rot(q), np.array([p.x, p.y, p.z], np.float32), quat_to_yaw(q))
             self.lidar_pose_t = time.monotonic()
 
-    CLOUD_WINDOW = 0.8  # s: L1 LiDAR təkrarlanmayan naxışla skan edir - bir kadr məkanın yalnız bir hissəsidir
+    CLOUD_WINDOW = 0.8  # s: the L1 LiDAR scans in a pattern that does not repeat - one frame is only part of the surroundings
 
     def _on_cloud(self, m):
         pts = self._parse_xyz(m)
@@ -152,12 +152,12 @@ class RobotIO:
                 _, tv, yaw = pose
                 wp = pts
                 if not any(k in frame for k in ("odom", "map", "world")):
-                    c, s = math.cos(yaw), math.sin(yaw)      # gövdə çərçivəsi -> dünya (yalnız yaw)
+                    c, s = math.cos(yaw), math.sin(yaw)      # body frame -> world (yaw only)
                     wp = np.stack([tv[0] + c * pts[:, 0] - s * pts[:, 1], tv[1] + s * pts[:, 0] + c * pts[:, 1],
                                    tv[2] + pts[:, 2]], 1)
                 self._new_clouds = (self._new_clouds + [(wp, (float(tv[0]), float(tv[1]), float(yaw), "lidar"))])[-30:]
             if any(k in frame for k in ("odom", "map", "world")):
-                # dünya çərçivəsində olduğu üçün kadrları birləşdirmək olar
+                # in the world frame, so frames can be put together
                 self._clouds = [(t, p) for t, p in self._clouds if now - t < self.CLOUD_WINDOW] + [(now, pts)]
                 self._cloud_world = True
             else:
@@ -179,9 +179,9 @@ class RobotIO:
         pts = np.stack([raw[:, offs[k]:offs[k] + 4].copy().view(np.float32)[:, 0] for k in ("x", "y", "z")], 1)
         return pts[np.isfinite(pts).all(1)]
 
-    # ---------------- oxuma ----------------
+    # ---------------- reading ----------------
     def take_clouds(self):
-        """Son çağırışdan bəri gələn LiDAR kadrları dünya (odometriya) çərçivəsində: [(N,3) nöqtələr, (x, y, yaw, mənbə)]."""
+        """LiDAR frames since the last call, in the world (odometry) frame: [(N,3) points, (x, y, yaw, source)]."""
         with self.lock:
             out, self._new_clouds = self._new_clouds, []
         return out
@@ -204,8 +204,8 @@ class RobotIO:
         return 0.0
 
     def pose(self):
-        """(x, y, yaw, mənbə) dünya (odometriya) çərçivəsində və ya None.
-        Mənbə dəyişəndə (LiDAR pozası <-> sport odometriyası) koordinatlar uyğun gəlmir - çağıran yaddaşı sıfırlamalıdır."""
+        """(x, y, yaw, source) in the world (odometry) frame or None.
+        When the source changes (LiDAR pose <-> sport odometry) the coordinates do not match - the caller must reset its memory."""
         with self.lock:
             if self.lidar_pose is not None and self.age(self.lidar_pose_t) < 1.0:
                 _, t, yaw = self.lidar_pose
@@ -223,8 +223,8 @@ class RobotIO:
 
     def lidar_points_base(self, max_age=0.6, latest_only=False):
         """
-        LiDAR nöqtələrini robot gövdə koordinatlarına (X irəli, Y sol, Z yuxarı, mərkəz=gövdə) çevirir.
-        Qaytarır: (N,3) massiv və ya None.
+        Turns LiDAR points into robot body coordinates (X forward, Y left, Z up, centre = body).
+        Returns an (N,3) array or None.
         """
         with self.lock:
             clouds, t, world = list(self._clouds), self._cloud_t, self._cloud_world
@@ -235,21 +235,21 @@ class RobotIO:
         if world:
             if pose is None or self.age(pose_t) > 1.0:
                 return None
-            # Yalnız yaw ilə fırladırıq: hündürlüklər qravitasiyaya görə qalır.
-            # (Tam 3D fırlanma gövdə əyiləndə döşəməni də əyir və döşəmə "maneə" görünür.)
+            # Rotated by yaw only: heights stay relative to gravity.
+            # (A full 3D rotation tilts the floor too when the body leans, and the floor looks like an "obstacle".)
             _, tvec, yaw = pose
             d = pts - tvec
             c, s = math.cos(yaw), math.sin(yaw)
             pts = np.stack([c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1], d[:, 2]], 1)
         return pts
 
-    # ---------------- əmrlər ----------------
+    # ---------------- commands ----------------
     def move(self, vx, vy, vyaw):
         return self.sport.Move(float(vx), float(vy), float(vyaw))
 
     def set_builtin_avoid(self, on):
-        """Go2-nin daxili maneə qaçmasını aç/söndür. Əvvəlki vəziyyəti qaytarır (bilinmirsə None).
-        Açıq olanda Go2 maneəyə ~0.3 m qalmış irəli və GERİ hərəkəti özü bloklayır (dalandan çıxmağa mane olur)."""
+        """Switches the Go2's built-in obstacle avoidance on/off. Returns the state before (None if unknown).
+        When on, the Go2 itself blocks forward and BACKWARD motion ~0.3 m from an obstacle (so it cannot get out of a dead end)."""
         try:
             from unitree_sdk2py.go2.obstacles_avoid.obstacles_avoid_client import ObstaclesAvoidClient
             if getattr(self, "_avoid", None) is None:
@@ -261,7 +261,7 @@ class RobotIO:
             if prev is not bool(on):
                 self._avoid.SwitchSet(bool(on))
             return prev
-        except Exception as e:                      # köhnə SDK / xidmət yoxdur
+        except Exception as e:                      # old SDK / no such service
             print("builtin avoid:", e)
             return None
 
@@ -287,6 +287,6 @@ class RobotIO:
             code, data = self.msc.CheckMode()
             if code == 0 and data:
                 return data.get("name", "")
-            return f"xeta:{code}"
+            return f"error:{code}"
         except Exception as e:  # noqa: BLE001
-            return f"xeta:{e}"
+            return f"error:{e}"
