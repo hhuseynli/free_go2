@@ -164,3 +164,11 @@ cd ~/free_go2/go2_brain
 - Alerts in the app: fell over, battery under 15%, cannot reach or leave the charger, no LiDAR, dispenser empty, jammed or offline, program error.
 - On phones with the app closed: `pip3 install --user pywebpush` on the Jetson and the app over HTTPS.
 - Neo cannot report that it is offline itself; an open app shows "Disconnected".
+
+## Living like a dog (`--life`)
+
+- Instead of exploring all the time: a stroll to a place it knows (it likes places where it met people), standing and looking around, sitting,
+  a nap of 1-3 minutes. Sleepy: more naps; excited: more strolls. In a new room it explores about 10 m first.
+- It naps only beside a wall or furniture (0.5-0.95 m), not in the middle, and not while people are near.
+- It gets up for somebody close, a raised hand, "Neo", a voice command (then does it), or when it has to charge. STOP: it stays down.
+- Sounds: `yawn*`, `sit*`, `idle*`, `curious*`. The rhythm is in the table at the top of `life.py`.
