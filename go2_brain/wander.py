@@ -503,7 +503,8 @@ class Controller:
             self.log("Dok (kölgə): " + ("YERİNDƏDİR - burada uzanardı" if p["at_dock"] else "yerindən çıxdı"))
             self.dock_at = p["at_dock"]
         return {"on": True, "run": run, "teach": self.dock_teach.get("time", ""), "plan": p, "err": err,
-                "tag": None if tag is None else {k: tag[k] for k in ("side", "off_x", "dist_m")}}
+                "tag": None if tag is None else dict({k: tag[k] for k in ("side", "off_x", "dist_m")},
+                                                    pose=[round(v, 3) for v in (dock.tag_view(tag) or ())[:3]])}
 
     def front_frames(self):
         """Front camera with the dock tag drawn on it, for the panel (MJPEG). None in simulation."""

@@ -28,7 +28,7 @@ V_WALK, V_PULSE = 0.25, 0.18        # m/s: walking in, short steps near the tag
 W_TURN = 0.50                       # rad/s, turning on the spot
 W_WALK_MAX = 0.30                   # rad/s, steering while walking
 PULSE_MIN, PULSE_MAX = 0.35, 0.60   # s of motion per pulse
-PULSE_DIST = 0.25                   # m still to go: closer than this, walk in pulses
+NEAR_DIST = 0.25                    # m still to go: closer than this, walk at V_PULSE
 
 
 TAG_SIZE_M = 0.100     # black square of the printed tag
@@ -78,8 +78,10 @@ def load_teach(path=TEACH_FILE):
 
 
 STOP_DIST = 0.33       # m: walk at the tag until it is this far from the camera (user, 2026-12-22)
-DIST_TOL = (-0.05, 0.03)       # m around STOP_DIST: stop driving
-DIST_TOL_OUT = (-0.065, 0.045) # m: once there, still counts as in place (no flicker at the edge)
+# Stopping rocks the body back 3-5 cm (2026-12-22 20:19 run), so walk on until the tag reads a bit too close;
+# standing still it then reads about STOP_DIST. The dock that charged stood at +2 cm, one at +4 cm did not.
+DIST_TOL = (-0.05, -0.01)      # m around STOP_DIST: stop driving
+DIST_TOL_OUT = (-0.065, 0.03)  # m: standing still, counts as in place
 CENTER_DEG = 6.0       # deg: tag counts as centred (the pad charged with the robot 8-11 deg off)
 CENTER_OUT_DEG = 8.0   # deg: once centred, re-align only beyond this
 WALK_MAX_DEG = 15.0    # deg: turn on the spot first if the tag is further off-centre than this
@@ -115,10 +117,8 @@ def plan(tags, teach=None):
     if aimed:
         pass
     elif far and abs(b) <= WALK_MAX_DEG:                    # walk in, steering at the tag
-        near = e_d < PULSE_DIST
-        vx = V_PULSE if near else V_WALK
+        vx = V_PULSE if e_d < NEAR_DIST else V_WALK         # no pulses: each stop rocked it straight back
         wz = 0.0 if abs(b) < 2.0 else max(-W_WALK_MAX, min(W_WALK_MAX, br))
-        hold = pulse(e_d, vx) if near else 0.0
     elif e_d < DIST_TOL[0]:                                 # too close: back up
         vx, hold = -V_PULSE, pulse(e_d, V_PULSE)
     else:                                                   # turn on the spot
@@ -144,7 +144,7 @@ class DockRun:
     BACKOFF_S = 2.0       # s backwards at BACKOFF_V before trying again
     BACKOFF_V = -0.20       # slower than ~0.18 the Go2 does not move at all
     PULSE_WAIT_S = 1.3    # s standing after a pulse: the sway is over and the tag median is all new frames
-    NOT_MOVING_S = 3.0    # s of steady driving without the tag changing -> stop and say so
+    NOT_MOVING_S = 5.0    # s of steady driving without the tag changing -> stop and say so
     NOT_MOVING_PULSE_S = 8.0   # same while pulsing (~4 pulses)
     MOVED_M, MOVED_DEG = 0.015, 1.5
     LIDAR_OFF_S = 10.0    # s of charging before the LiDAR goes off

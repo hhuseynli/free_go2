@@ -72,19 +72,23 @@ class DockPlanTest(unittest.TestCase):
         self.assertGreater(r["cmd"][0], 0)
         self.assertLess(r["cmd"][2], 0)
 
-    def test_pulses_near_never_slow(self):
+    def test_near_walks_steadily(self):
         r = D.plan([observe(at(0.43))])
         self.assertEqual(r["cmd"][0], D.V_PULSE)                    # a speed the robot really walks at
-        self.assertAlmostEqual(r["pulse"], 0.10 / D.V_PULSE, delta=0.06)   # just long enough for the 10 cm left
+        self.assertEqual(r["pulse"], 0.0)                           # stop-and-go rocked it back every time
+
+    def test_rocking_back_after_the_stop_is_still_in_place(self):
+        self.assertTrue(D.plan([observe(at(0.35))])["at_dock"])      # stopped at 0.31, stands at 0.35
+        self.assertFalse(D.plan([observe(at(0.375))])["at_dock"])    # as far as the one that did not charge
 
     def test_stops_at_33_cm_and_is_docked_when_centred(self):
-        r = D.plan([observe(at(0.33))])
+        r = D.plan([observe(at(0.31))])
         self.assertFalse(r["far"])
         self.assertTrue(r["at_dock"] and r["aimed"])
         self.assertEqual(r["cmd"], (0.0, 0.0, 0.0))
 
     def test_centres_at_33_cm(self):
-        r = D.plan([observe(at(0.33, deg=10))])                     # there, but turned: tag on the right
+        r = D.plan([observe(at(0.31, deg=10))])                     # there, but turned: tag on the right
         self.assertEqual(abs(r["cmd"][2]), D.W_TURN)
         self.assertGreater(r["pulse"], 0)
         self.assertFalse(r["at_dock"])
@@ -92,7 +96,7 @@ class DockPlanTest(unittest.TestCase):
         self.assertLess(r["cmd"][2], 0)                             # turn right to centre it
 
     def test_in_place_band_has_hysteresis(self):
-        rs = [D.plan([observe(at(0.33, deg=g))]) for g in np.arange(0, 14, 0.1)]
+        rs = [D.plan([observe(at(0.31, deg=g))]) for g in np.arange(0, 14, 0.1)]
         self.assertTrue(all(r["aimed"] for r in rs if abs(r["e_b"]) < 5.9))     # 20:06 run flickered at 3.5
         self.assertGreater(len([r for r in rs if r["at_dock"] and not r["aimed"]]), 5)
         self.assertFalse(any(r["aimed"] and not r["at_dock"] for r in rs))
@@ -103,7 +107,7 @@ class DockPlanTest(unittest.TestCase):
         self.assertFalse(r["at_dock"])
 
     def test_median_of_noisy_frames(self):
-        tags = [observe(at(0.33, deg=1), self.rng, noise_px=1.0) for _ in range(5)]
+        tags = [observe(at(0.31, deg=1), self.rng, noise_px=1.0) for _ in range(5)]
         self.assertTrue(D.plan(tags)["at_dock"])
 
     def test_no_tag(self):
@@ -118,8 +122,8 @@ class DockPlanTest(unittest.TestCase):
 
 def P(e_d=0.0, e_l=0.0, e_yaw=0.0):
     """A plan as dock.plan() would return it."""
-    at = abs(e_d) < D.DIST_TOL_OUT[1] and abs(e_yaw) < D.CENTER_OUT_DEG
-    aimed = abs(e_d) < D.DIST_TOL[1] and abs(e_yaw) < D.CENTER_DEG
+    at = abs(e_d) < 0.045 and abs(e_yaw) < D.CENTER_OUT_DEG
+    aimed = abs(e_d) < 0.03 and abs(e_yaw) < D.CENTER_DEG
     return {"ok": True, "e_d": e_d, "e_l": e_l, "e_yaw": e_yaw, "at_dock": at, "aimed": aimed,
             "cmd": (0.0, 0.0, 0.0) if aimed else (0.08, 0.0, 0.0)}
 
@@ -230,11 +234,11 @@ class DockRunTest(unittest.TestCase):
         r, t, out = self.drive(P(e_d=0.5), 60)
         self.assertEqual(r.phase, "failed")
         self.assertIn("NOT MOVING", r.result)
-        self.assertLess(t, 4.0)
+        self.assertLess(t, 6.0)
 
     def test_moving_or_blocked_is_not_a_failure(self):
-        self.assertTrue(self.drive(P(e_d=2.0), 6, move=0.2)[0].active())
-        self.assertTrue(self.drive(P(e_d=0.5), 6, blocked=True)[0].active())
+        self.assertTrue(self.drive(P(e_d=2.0), 8, move=0.2)[0].active())
+        self.assertTrue(self.drive(P(e_d=0.5), 8, blocked=True)[0].active())
 
     def test_pulse_then_wait(self):
         r, t, out = self.drive(dict(P(e_d=0.2), pulse=0.4), 1.5)
