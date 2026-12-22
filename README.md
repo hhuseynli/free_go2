@@ -176,7 +176,9 @@ cd ~/free_go2/go2_brain
 ## The phone app
 
 - Open `http://<jetson-ip>:8080` on the phone, then "Add to home screen". The old panel is at `/classic`.
-- Home, Map, More, and full-screen driving behind GO: two joysticks, four pictures (tap the small one to swap), STOP always in reach.
+- Home (what he does, his battery in the O), Talk, Give card, Map, More, and full-screen driving behind GO: two joysticks, four pictures (tap the small one to swap), STOP always in reach.
+- The map is his own LiDAR map in 3D (`/api/map.json`, `phone/map3d.js`): drag turns it, two fingers zoom. It shows the place he is in; rays that went out through gaps or glass are left out of the picture, not of the navigation.
+- Pictures of Neo: `phone/neo-*.webp`, chosen in `PICS` at the top of `app.js`. `neo-asleep.webp` is a stand-in, not a real Go2.
 - STOP repeats until the robot confirms it. Without an answer it says so: then use the remote.
 - **HTTPS** (hold to talk, push messages, full install on Android): `--tls-cert fullchain.pem --tls-key privkey.pem`, then `https://<name>:8443`.
   With Tailscale: `tailscale cert <machine>.<tailnet>.ts.net` makes both files. Keep them outside this folder.

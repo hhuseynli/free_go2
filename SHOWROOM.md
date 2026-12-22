@@ -40,7 +40,7 @@ STT=http://192.168.1.20:9000
 1. Put the charger against a wall, 2 m free in front of it. Tag at its place, no lamp shining on it.
 2. `./run_showroom.sh --fresh-map`, dock once by hand ("Dock from here"), so it knows the charger.
 3. Drive once round the room with the joystick, or let it explore.
-4. **Glass, low cars, steps:** the LiDAR sees them badly. Drive up to each, about half a metre away, facing it, and press "Never go past here" on the
+4. **Glass, low cars, steps:** the LiDAR sees them badly. Drive up to each, about half a metre away, facing it, and press "Add a line" on the
    Map page. Then drive at it slowly and check that it stops. A strip of tape on glass at 20-40 cm height helps as well.
    Stairs and edges need a real barrier too: do not rely on a line alone.
 5. Children and pets: somebody stays near.
@@ -48,7 +48,7 @@ STT=http://192.168.1.20:9000
 
 ## Every day
 
-- Start: `./run_showroom.sh`, look at the app: Connected, LiDAR, cards. Switch "Let it live" on.
+- Start: `./run_showroom.sh`, look at the app: it finds Neo, no "No LiDAR data", cards are there. Press "Let him live".
 - Fill the cards. In the evening: "Go charge", then `./run_showroom.sh stop`.
 - The remote is always within reach. STOP in the app needs Wi-Fi, the remote does not.
 
