@@ -37,7 +37,10 @@ MAX_WALL_YAW = 40.0    # deg: the dock wall is roughly ahead; anything else is a
 # shadow command: proportional, capped; "at dock" inside the tolerances
 K_LIN, K_YAW = 0.8, 1.0
 V_MAX, W_MAX = 0.10, 0.25          # m/s, rad/s
-TOL_D, TOL_L, TOL_YAW = 0.02, 0.02, 1.5    # m, m, deg
+# "in place": room for foot placement; the pad charged with the robot 8-10 deg off the taught heading.
+TOL_D, TOL_L, TOL_YAW = 0.04, 0.04, 8.0    # m, m, deg  (outer: good enough to lie down)
+AIM_D, AIM_L, AIM_YAW = 0.025, 0.025, 4.0  # m, m, deg  (inner: stop driving at once)
+V_MIN, W_MIN = 0.05, 0.15                   # the Go2 barely moves below these
 
 
 def tag_point(cx, img_w, n, d):
@@ -94,14 +97,136 @@ def plan(tag, wall, teach):
     d, l, yaw, n, t = v
     e_d, e_l, e_yaw = d - teach["D"], l - teach["l"], yaw - teach["yaw"]
     move = e_d * n + e_l * t                    # body-frame translation still needed
+    aim_xy = abs(e_d) < AIM_D and abs(e_l) < AIM_L
+    aim_yaw = abs(e_yaw) < AIM_YAW
     vx, vy = K_LIN * move
-    sc = max(1.0, math.hypot(vx, vy) / V_MAX)
-    vx, vy = vx / sc, vy / sc
-    wz = max(-W_MAX, min(W_MAX, K_YAW * math.radians(e_yaw)))
+    sp = math.hypot(vx, vy)
+    if aim_xy:
+        vx = vy = 0.0
+    elif sp > 0:
+        sp2 = min(V_MAX, max(V_MIN, sp))
+        vx, vy = vx * sp2 / sp, vy * sp2 / sp
+    wz = 0.0 if aim_yaw else math.copysign(min(W_MAX, max(W_MIN, abs(K_YAW * math.radians(e_yaw)))), e_yaw)
     at = abs(e_d) < TOL_D and abs(e_l) < TOL_L and abs(e_yaw) < TOL_YAW
     return {"ok": True, "why": "", "e_d": round(e_d, 3), "e_l": round(e_l, 3), "e_yaw": round(e_yaw, 1),
-            "at_dock": at, "cmd": (0.0, 0.0, 0.0) if at else (round(float(vx), 3), round(float(vy), 3), round(wz, 3)),
+            "at_dock": at, "aimed": aim_xy and aim_yaw,
+            "cmd": (round(float(vx), 3), round(float(vy), 3), round(wz, 3)),
             "D": round(d, 3), "l": round(l, 3)}
+
+
+class DockRun:
+    """One docking job. Decides only; wander.py executes. step() -> (cmd, action, info):
+    cmd    None (send nothing) | "stop" | (vx, vy, wz)
+    action None | "standdown" | "standup" | "lidar_off" | "lidar_on"
+    phase  approach -> settle -> lie -> docked | (failed attempt) standup -> backoff -> approach ... | failed
+    Never decides on its own to ignore the remote: wander.py aborts the run when anyone else takes over."""
+
+    LOST_S = 6.0          # s without a usable plan -> attempt failed
+    ATTEMPT_S = 90.0      # s per attempt, approach to lying
+    STALL_S = 3.0         # s inside the outer band without getting closer -> good enough
+    SETTLE_S = 1.0        # s standing still in place before lying down
+    VERIFY_S = 15.0       # s after lying down to see charging
+    STANDUP_S = 5.0
+    BACKOFF_S = 3.0       # s backwards at BACKOFF_V before trying again
+    BACKOFF_V = -0.08
+    LIDAR_OFF_S = 10.0    # s of charging before the LiDAR goes off
+    LIDAR_ON_SOC = 85     # %: LiDAR on again, ready for undocking at 90 %
+    MAX_ATTEMPTS = 3
+
+    def __init__(self, now, log=print):
+        self.log = log
+        self.phase, self.attempt = "approach", 1
+        self.t_phase = self.t_attempt = self.t_ok = now
+        self.best, self.t_best = None, now
+        self.lidar_off = False
+        self.result = ""
+
+    def active(self):
+        return self.phase not in ("docked", "failed")
+
+    def _go(self, phase, now, msg=""):
+        self.phase, self.t_phase = phase, now
+        if msg:
+            self.log("[dock] " + msg)
+
+    def _fail_attempt(self, now, why, lying):
+        self.log("[dock] attempt %d failed: %s" % (self.attempt, why))
+        if self.attempt >= self.MAX_ATTEMPTS:
+            self.result = "failed after %d attempts: %s" % (self.attempt, why)
+            self._go("failed", now, "GIVING UP - " + self.result)
+            return "stop", None
+        self.attempt += 1
+        self.t_attempt = now
+        if lying:
+            self._go("standup", now, "standing up for attempt %d" % self.attempt)
+            return None, "standup"
+        self._go("backoff", now, "backing off for attempt %d" % self.attempt)
+        return "stop", None
+
+    def step(self, now, plan, charging, lying, soc=None):
+        ph, dt = self.phase, now - self.t_phase
+        ok = bool(plan and plan.get("ok"))
+        if ok:
+            self.t_ok = now
+        if ph == "approach":
+            if now - self.t_attempt > self.ATTEMPT_S:
+                return self._fail_attempt(now, "took too long", lying) + ("",)
+            if not ok:
+                if now - self.t_ok > self.LOST_S:
+                    return self._fail_attempt(now, "lost the tag/wall: " + (plan or {}).get("why", ""), lying) + ("",)
+                return "stop", None, "waiting: " + (plan or {}).get("why", "")
+            err = abs(plan["e_d"]) + abs(plan["e_l"]) + math.radians(abs(plan["e_yaw"])) * 0.3
+            if self.best is None or err < self.best - 0.005:
+                self.best, self.t_best = err, now
+            stalled = plan["at_dock"] and now - self.t_best > self.STALL_S
+            if plan["aimed"] or stalled:
+                self._go("settle", now, "in place (%+.0f / %+.0f cm, %+.1f deg)%s" % (
+                    plan["e_d"] * 100, plan["e_l"] * 100, plan["e_yaw"], " - stopped improving" if stalled else ""))
+                return "stop", None, "in place, settling"
+            return tuple(plan["cmd"]), None, "driving to the dock"
+        if ph == "settle":
+            if ok and not plan["at_dock"]:
+                self.best = None
+                self._go("approach", now, "moved out of place while settling")
+                return "stop", None, "re-aligning"
+            if not ok and now - self.t_ok > 2.0:
+                self._go("approach", now)
+                return "stop", None, "lost the view while settling"
+            if dt >= self.SETTLE_S and ok:
+                self._go("lie", now, "lying down")
+                return "stop", "standdown", "lying down"
+            return "stop", None, "settling"
+        if ph == "lie":
+            if charging:
+                self._go("docked", now, "CHARGING - docked on attempt %d" % self.attempt)
+                self.result = "docked"
+                return None, None, "docked, charging"
+            if dt > self.VERIFY_S:
+                # it did lie down: always stand up first (sport mode was seen to read 0 while lying)
+                return self._fail_attempt(now, "no charging %.0f s after lying down" % self.VERIFY_S, True) + ("",)
+            return None, None, "lying, waiting for charging (%.0f s)" % dt
+        if ph == "standup":
+            if dt > self.STANDUP_S:
+                self._go("backoff", now)
+            return None, None, "standing up"
+        if ph == "backoff":
+            if dt > self.BACKOFF_S:
+                self.best = None
+                self._go("approach", now, "approaching again")
+                return "stop", None, "approaching again"
+            return (self.BACKOFF_V, 0.0, 0.0), None, "backing off"
+        if ph == "docked":
+            if not charging and charging is not None:
+                return None, ("lidar_on" if self.lidar_off else None), "docked but NOT charging"
+            if not self.lidar_off and dt > self.LIDAR_OFF_S and (soc is None or soc < self.LIDAR_ON_SOC):
+                self.lidar_off = True
+                return None, "lidar_off", "docked, charging"
+            if self.lidar_off and soc is not None and soc >= self.LIDAR_ON_SOC:
+                self.lidar_off = False
+                self.log("[dock] %d%%: LiDAR on, ready to undock" % soc)
+                return None, "lidar_on", "charged to %d%%" % soc
+            return None, None, "docked, charging" + (" (LiDAR off)" if self.lidar_off else "")
+        return "stop", None, "gave up: " + self.result
 
 
 class DockSensors:

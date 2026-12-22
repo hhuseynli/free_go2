@@ -78,9 +78,14 @@ class DockPlanTest(unittest.TestCase):
                     self.check_back((x, y, math.radians(deg)))
 
     def test_small_offset_not_at_dock(self):
-        r = self.check_back((0.0, 0.04, self.teach_pose[2]))
+        r = self.check_back((0.0, 0.06, self.teach_pose[2]))
         self.assertFalse(r["at_dock"])
-        self.assertLess(r["cmd"][1], 0)                             # 4 cm too far left -> slide right
+        self.assertLess(r["cmd"][1], 0)                             # 6 cm too far left -> slide right
+        self.assertGreaterEqual(abs(r["cmd"][1]), D.V_MIN - 1e-3)   # never a speed too small to move
+
+    def test_inside_tolerance_is_at_dock(self):
+        r = self.check_back((0.02, 0.03, self.teach_pose[2] + math.radians(6)))
+        self.assertTrue(r["at_dock"])
 
     def test_missing_inputs(self):
         tag, wall = observe(self.teach_pose, self.rng)
@@ -90,6 +95,87 @@ class DockPlanTest(unittest.TestCase):
         self.assertFalse(D.plan(tag, weak, self.teach)["ok"])
         side = dict(wall, yaw_deg=91.5)
         self.assertFalse(D.plan(tag, side, self.teach)["ok"])
+
+
+def P(e_d=0.0, e_l=0.0, e_yaw=0.0):
+    """A plan as dock.plan() would return it."""
+    at = abs(e_d) < D.TOL_D and abs(e_l) < D.TOL_L and abs(e_yaw) < D.TOL_YAW
+    aimed = abs(e_d) < D.AIM_D and abs(e_l) < D.AIM_L and abs(e_yaw) < D.AIM_YAW
+    return {"ok": True, "e_d": e_d, "e_l": e_l, "e_yaw": e_yaw, "at_dock": at, "aimed": aimed,
+            "cmd": (0.0, 0.0, 0.0) if aimed else (0.08, 0.0, 0.0)}
+
+
+LOST = {"ok": False, "why": "tag yoxdur"}
+
+
+class DockRunTest(unittest.TestCase):
+    def run_until(self, r, t, plan, charging=False, lying=False, until=None, step=0.1, limit=200.0, soc=None):
+        out = []
+        while t < limit:
+            o = r.step(t, plan, charging, lying, soc)
+            out.append((round(t, 1), r.phase) + o)
+            t += step
+            if until is not None and r.phase == until:
+                break
+        return t, out
+
+    def test_normal_dock(self):
+        r = D.DockRun(0.0, log=lambda m: None)
+        cmd, act, _ = r.step(0.0, P(e_d=0.5), False, False)
+        self.assertEqual((r.phase, cmd[0] > 0, act), ("approach", True, None))
+        t, out = self.run_until(r, 0.1, P(e_d=0.01, e_yaw=2), until="lie")
+        self.assertIn("standdown", [o[3] for o in out])             # lay down once, after settling
+        self.assertEqual([o[3] for o in out].count("standdown"), 1)
+        settle_t = [o[0] for o in out if o[1] == "settle"]
+        self.assertGreaterEqual(t - settle_t[0], D.DockRun.SETTLE_S)
+        t, out = self.run_until(r, t, None, charging=True, lying=True, until="docked")
+        self.assertEqual(r.result, "docked")
+        self.assertFalse(r.active())
+
+    def test_good_enough_when_stalled(self):
+        r = D.DockRun(0.0, log=lambda m: None)
+        t, out = self.run_until(r, 0.0, P(e_d=0.035, e_l=-0.03, e_yaw=7), until="settle")   # inside outer band only
+        self.assertGreaterEqual(t, D.DockRun.STALL_S)
+        self.assertLess(t, D.DockRun.STALL_S + 1)
+
+    def test_no_charge_retries_then_gives_up(self):
+        r = D.DockRun(0.0, log=lambda m: None)
+        t, acts = 0.0, []
+        for attempt in range(1, 4):
+            self.assertEqual(r.attempt, attempt)
+            t, out = self.run_until(r, t, P(), until="lie")
+            t, out2 = self.run_until(r, t, P(), lying=True, until="standup" if attempt < 3 else "failed")
+            acts += [o[3] for o in out + out2 if o[3]]
+            if attempt < 3:
+                t, out3 = self.run_until(r, t, P(), until="approach")
+                self.assertTrue(any(o[2] is not None and o[2] != "stop" and o[2][0] < 0 for o in out3))   # backed off
+        self.assertEqual(r.phase, "failed")
+        self.assertEqual(acts.count("standdown"), 3)
+        self.assertEqual(acts.count("standup"), 2)
+        self.assertEqual(r.step(t, P(), False, True)[0], "stop")
+
+    def test_lost_view(self):
+        r = D.DockRun(0.0, log=lambda m: None)
+        cmd, act, info = r.step(1.0, LOST, False, False)
+        self.assertEqual(cmd, "stop")                                # stop and wait, do not guess
+        t, out = self.run_until(r, 1.0, LOST, until="backoff")
+        self.assertGreater(t, D.DockRun.LOST_S)
+        self.assertEqual(r.attempt, 2)
+
+    def test_settle_interrupted(self):
+        r = D.DockRun(0.0, log=lambda m: None)
+        self.run_until(r, 0.0, P(), until="settle")
+        r.step(0.5, P(e_d=0.2), False, False)                        # pushed out of place
+        self.assertEqual(r.phase, "approach")
+
+    def test_lidar_off_and_on(self):
+        r = D.DockRun(0.0, log=lambda m: None)
+        t, _ = self.run_until(r, 0.0, P(), until="lie")
+        t, _ = self.run_until(r, t, None, charging=True, lying=True, until="docked")
+        t, out = self.run_until(r, t, None, charging=True, lying=True, limit=t + 12, soc=60)
+        self.assertEqual([o[3] for o in out].count("lidar_off"), 1)
+        o = r.step(t, None, True, True, 85)
+        self.assertEqual(o[1], "lidar_on")
 
 
 if __name__ == "__main__":

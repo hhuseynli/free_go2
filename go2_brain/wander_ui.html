@@ -71,6 +71,9 @@
   #dockBtn { width:100%; padding:12px; font-size:16px; font-weight:700; border-radius:12px; border:2px solid var(--line);
              background:#232a33; color:var(--fg); cursor:pointer; margin-bottom:8px; }
   #dockBtn.on { border-color:#f59e0b; background:#33260f; color:#fde68a; }
+  #dockGo { width:100%; padding:14px; font-size:17px; font-weight:700; border-radius:12px; border:2px solid var(--line);
+            background:#232a33; color:var(--fg); cursor:pointer; margin-bottom:8px; }
+  #dockGo.on { border-color:#f59e0b; background:#33260f; color:#fde68a; }
   #conn { position:fixed; inset:0; background:rgba(0,0,0,.75); display:none; align-items:center; justify-content:center; font-size:20px; z-index:9; text-align:center; padding:20px; }
 </style>
 </head>
@@ -139,11 +142,13 @@
       <div class="row"><span>Dispenser</span><span id="c-card">-</span></div>
     </div>
     <div class="card">
-      <h2>Docking · shadow (no motion)</h2>
-      <button id="dockBtn">Docking shadow: off</button>
-      <div class="row"><span>Status</span><span id="d-st">-</span></div>
+      <h2>Docking</h2>
+      <button id="dockGo">Dock now</button>
+      <div class="row"><span>Docking</span><span id="d-run">-</span></div>
+      <div class="row"><span>View</span><span id="d-st">-</span></div>
       <div class="row"><span>Still to go</span><span id="d-err">-</span></div>
       <details class="more"><summary>details</summary>
+        <button id="dockBtn">Docking shadow: off</button>
         <div class="row"><span>Tag · wall</span><span id="d-see">-</span></div>
         <div class="row"><span>Would send vx / vy / wz</span><span id="d-cmd">-</span></div>
         <div class="row"><span>Taught</span><span id="d-teach">-</span></div>
@@ -188,7 +193,7 @@
 <div id="conn">No connection to the Jetson...<br><small>The robot stops by itself when joystick signals stop.</small></div>
 <script>
 const $ = id => document.getElementById(id);
-const STATE_COLORS = { "FOLLOW":"#0d9488", "WANDER":"#16a34a", "MANUAL":"#9333ea", "REMOTE":"#2563eb", "WAITING":"#d97706", "STOPPED":"#4b5563", "ACTION":"#0891b2" };
+const STATE_COLORS = { "DOCK":"#f59e0b", "FOLLOW":"#0d9488", "WANDER":"#16a34a", "MANUAL":"#9333ea", "REMOTE":"#2563eb", "WAITING":"#d97706", "STOPPED":"#4b5563", "ACTION":"#0891b2" };
 // wander.py still sends Azerbaijani state names: shown in English here
 const STATE_EN = { "İZLƏMƏ":"FOLLOW", "GƏZİNTİ":"WANDER", "ƏL İLƏ":"MANUAL", "PULT":"REMOTE", "GÖZLƏYİR":"WAITING", "DAYANIB":"STOPPED", "ƏMR":"ACTION" };
 let st = null, failCount = 0;
@@ -233,7 +238,10 @@ function render(s) {
     names.forEach(n => { const b = document.createElement("button"); b.textContent = "🔊 " + n;
       b.onclick = () => post("/api/sound", { name: n }); sb.appendChild(b); });
   }
-  const dk = s.dock || {on:false}, db = $("dockBtn");
+  const dk = s.dock || {on:false}, db = $("dockBtn"), run = dk.run, dg = $("dockGo");
+  const running = !!(run && run.active);
+  dg.classList.toggle("on", running); dg.textContent = running ? "Abort docking" : "Dock now";
+  $("d-run").textContent = !run ? "-" : run.active ? run.info : run.phase === "docked" ? "✅ " + (run.info || "docked") : run.result;
   db.classList.toggle("on", !!dk.on); db.textContent = "Docking shadow: " + (dk.on ? "ON" : "off");
   if (!dk.on) { ["d-st","d-see","d-err","d-cmd","d-teach"].forEach(i => $(i).textContent = "-"); }
   else {
@@ -528,6 +536,12 @@ function refreshMap(s) {
 $("mapReset").onclick = () => { if (confirm("Clear the map?")) post("/api/map/reset"); };
 $("cardBtn").onclick = () => post("/api/card", {});
 $("dockBtn").onclick = () => post("/api/dock_shadow", {on: !$("dockBtn").classList.contains("on")});
+$("dockGo").onclick = () => {
+  const running = $("dockGo").classList.contains("on");
+  if (!running && !confirm("Dock: the robot will drive itself to the pad (slowly) and lie down.\n"
+      + "It must be standing within ~2 m, facing the tag. Remote, joystick or STOP abort it. Start?")) return;
+  post("/api/dock", {on: !running});
+};
 document.querySelectorAll("[data-act]").forEach(b => b.onclick = () => post("/api/action", { name: b.dataset.act }));
 syncStream();
 poll();
