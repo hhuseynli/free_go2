@@ -51,6 +51,8 @@ import homing
 import mapfind
 import measure
 import dock_space
+import neo
+import undock
 
 from nav import ROBOT_HALF_LEN, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
 from gridnav import FP_OUTLINE, GridMap, GridWanderer, MapLock, check_cmd
@@ -72,6 +74,16 @@ ACTIONS = {
     "sit": ("Sit", 3.0, True),
     "hello": ("Hello", 5.0, False),
     "stretch": ("Stretch", 6.0, False),
+    "heart": ("Heart", 8.0, False),
+    "dance": ("Dance", 25.0, False),
+}
+DANCE_ROOM = 0.8       # m, robot centre to the nearest obstacle
+UNDOCK_SOC = 90        # %, then it leaves the charger and goes on wandering
+LISTEN_S = 8.0         # s: after "Neo" alone the next words count as a command
+VOICE = {              # command -> (request path, body)
+    "stop": ("/api/stop", {}), "walk": ("/api/auto", {"on": True}), "charge": ("/api/home", {"on": True}),
+    "card": ("/api/card", {}), "follow": ("/api/track", {"on": True}),
+    **{k: ("/api/action", {"name": k}) for k in ("stretch", "hello", "sit", "stand", "heart", "dance")},
 }
 
 
@@ -134,6 +146,16 @@ class Controller:
         self.pad = homing.Pad(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "dock.json"), self.log)
         self.home = None                   # homing.Homing while going back to the charger
         self.low_since = None
+        self.low_tries = 0
+        self.roam = False                  # wandering was wanted: go on with it after charging
+        self.leave_since = self.lost_since = None      # charged / charge lost since
+        self.leaving = False               # getting off the charger, also between two tries
+        self.leave_next = 0.0
+        self.come = None                   # neo.Come while walking to the person who called
+        self.come_gen = 0
+        self.hold_until = 0.0              # stand still and listen before going on
+        self.called_until = 0.0
+        self.heard = ""
         self.block_log_t = 0.0
         self.dock_alone = False            # docking started by its own button, not on the way home
         self.home_blind = self.dock_blind = None
@@ -248,7 +270,9 @@ class Controller:
         joy_on = now - joy_t < JOY_TIMEOUT and max(abs(v) for v in joy) > 0.02
         if joy_on:
             self.last_manual = now
-        resume_at = max(self.last_manual, self.last_remote, self.busy_until) + a.resume_after
+        resume_at = max(max(self.last_manual, self.last_remote, self.busy_until) + a.resume_after, self.hold_until)
+        if auto:
+            self.roam = True
 
         charging = self.robot.charging()
         if pose is not None and view is not None and not self.map_pending and pose[3] == self.grid.src:
@@ -259,7 +283,13 @@ class Controller:
             self.home_wanted = False
         elif self.home_wanted and self.finder is None and self.pad.pose is not None and self._go_home() is None:
             self.home_wanted = False
-        self._check_low_battery(auto, charging, now)
+        if charging:
+            self.low_tries = 0
+        standing_by = (self.roam and not track and not lying and not remote and not joy_on and not busy
+                       and now - max(self.last_manual, self.last_remote) > 10.0
+                       and not any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)))
+        self._check_low_battery(auto or standing_by, charging, now)
+        self._check_leave(charging, lying, remote or joy_on or busy, now)
         if self.dock_alone and self.dockrun is not None and not self.dockrun.active():
             self.dock_alone = False            # could not dock from where it was started: go to the charger on the map
             if self.dockrun.phase == "failed" and self.dockrun.result.startswith(homing.Homing.RETRY):
@@ -267,6 +297,11 @@ class Controller:
         home = self.home
         if home is not None and home.active() and (remote or joy_on or busy):
             self._home_cancel("remote" if remote else "joystick" if joy_on else "panel action")
+
+        cm = self.come
+        if cm is not None and cm.active() and (remote or joy_on or busy or lying or gen != self.come_gen
+                                               or self.home is not None and self.home.active()):
+            self._come_end("Interrupted", ok=None)
 
         ms = self.measure
         if ms is not None and ms.active() and (remote or joy_on or busy or lying or gen != self.measure_gen):
@@ -309,6 +344,9 @@ class Controller:
         elif home is not None and home.active():
             state = "HOME"
             cmd, info, notes = self._home_step(home, dr, obs, view, pose, lying, auto_speed, now)
+        elif cm is not None and cm.active():
+            state = "COME"
+            cmd, info, notes = self._come_step(cm, cam_snap, obs, view, pose, auto_speed, now)
         elif track and now >= resume_at:
             if lying or (a.need_panel and not panel_ok) or cam_snap is None:
                 state, cmd = "WAITING", "stop"
@@ -365,6 +403,8 @@ class Controller:
             else:
                 state, info = "STOPPED", "Wandering is off - drive with the joystick or the remote"
 
+        if isinstance(dr, undock.Undock) and self.leaving and not dr.active():
+            self._left(dr, now)
         if dr is not None and dr.phase == "docked" and not remote:
             with self.cmd_lock:
                 if dr is self.dockrun:
@@ -701,6 +741,8 @@ class Controller:
                 "nav": self.gw.debug() if self.view is not None else self.wanderer.debug(),
                 "grid": self._viz(self.view, self.pose) if self.view is not None else None,
                 "map_v": self.grid.version,
+                "heard": self.heard, "listening": now < self.called_until,
+                "roam": self.roam, "undock_soc": getattr(self.args, "undock_soc", UNDOCK_SOC),
             }
 
     # ------------------------------------------------------------ dock (shadow)
@@ -814,10 +856,157 @@ class Controller:
             return
         if self.low_since is None:
             self.low_since = now
-        if now - self.low_since >= 10.0:
-            self.low_since = now + 50.0        # ask again in a minute if it could not start
+        if now - self.low_since >= min(10.0 * 2 ** self.low_tries, 300.0):     # longer after every trip that failed
             err = self._go_home()
+            self.low_since = now + 50.0        # ask again in a minute if it could not start
+            if err is None:
+                self.low_tries = min(self.low_tries + 1, 6)
             self.log("Battery %d%%: " % soc + (err or "going back to the charger by itself"))
+
+    # ------------------------------------------------------------ off the charger again
+    def _check_leave(self, charging, lying, busy, now):
+        """Charged: get off the pad and go on wandering. The charge current is gone although it is not full: off and dock again."""
+        if not self.roam or self.args.dry_run or any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)):
+            self.leave_since = self.lost_since = None
+            return
+        soc, limit = getattr(self.robot, "battery", None), getattr(self.args, "undock_soc", UNDOCK_SOC)
+        dr = self.dockrun
+        docked = dr is not None and dr.phase == "docked"
+        if self.leaving:
+            if now >= self.leave_next and not busy:
+                self._start_undock("Trying again", now)
+            return
+        full = lying and soc is not None and soc >= limit and (charging is True or docked)
+        lost = lying and docked and charging is False and not full
+        self.leave_since = (self.leave_since or now) if full else None
+        self.lost_since = (self.lost_since or now) if lost else None
+        if busy:
+            return
+        if full and now - self.leave_since >= 10.0:
+            self._start_undock("Charged to %d%%" % soc, now)
+        elif lost and now - self.lost_since >= 60.0:
+            self.log("The charge current is gone - getting up to dock again")
+            self._start_undock("No charge current", now)
+
+    def _start_undock(self, why, now):
+        self._dock_sensors()
+        self._dock_action("lidar_on")
+        with self.cmd_lock:
+            with self.lock:
+                if not self.roam:                   # STOP came in between
+                    return
+                self.auto = False                   # on again when it is off the pad
+                self.gen += 1
+            self.leaving, self.leave_since, self.lost_since = True, None, None
+            self.dockrun = undock.Undock(now, log=self.log, why=why)
+        self._bark("bye")
+
+    def _left(self, dr, now):
+        if dr.phase == "left":
+            self.leaving = False
+            if dr.why == "No charge current":
+                self.log(self._go_home() or "Docking again")
+            with self.lock:
+                if self.roam and not (self.home is not None and self.home.active()):
+                    self.auto = True
+        elif dr.result.startswith("Aborted"):
+            self.leaving = False
+        else:
+            self.leave_next = now + 60.0
+            dr.result += ". Next try in a minute"
+            self.log(dr.result)
+            self.dockrun = None
+
+    # ------------------------------------------------------------ Neo: voice commands
+    def _bark(self, kind):
+        """A sound from the bank whose name starts with `kind`, else any bark. No sound is no error."""
+        names = self.audio.status().get("names", []) if self.audio is not None else []
+        pick = [n for n in names if n.startswith(kind)] or [n for n in names if n.startswith("bark")]
+        if pick:
+            self.audio.play(random.choice(pick))
+
+    def voice(self, text, bearing=None):
+        """Words from the speech-to-text program. -> what it understood; error if it cannot do it now."""
+        now = time.monotonic()
+        cmd, to_me = neo.parse(text, now < self.called_until)
+        out = {"ok": True, "command": cmd, "to_me": to_me}
+        if not to_me:
+            return out
+        self.heard = text[:80]
+        self.log("Heard: " + self.heard + (" -> " + cmd if cmd else ""))
+        if cmd is None:
+            self.called_until = now + LISTEN_S
+            self.hold_until = max(self.hold_until, now + LISTEN_S)       # stands still and listens
+            self._bark("yes")
+            return out
+        self.called_until = 0.0
+        if cmd == "speak":
+            self._bark("bark")
+            return out
+        if cmd == "come":
+            err = self._start_come(bearing, now)
+        else:
+            path, body = VOICE[cmd]
+            if cmd != "stop":
+                self._bark("yes")
+            err = self.api(path, dict(body)).get("error")
+        if err:
+            out.update(ok=False, error=err)
+            self.log("Cannot do that: " + err)
+            self._bark("no")
+        return out
+
+    def _start_come(self, bearing, now):
+        if self.cam is None or not self.cam.can_track():
+            return "I cannot see people: no camera or no pose model"
+        if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)):
+            return "Busy with the charger"
+        if self.robot.remote_active() or now < self.busy_until:
+            return "Stop other movement first"
+        st = self.robot.state
+        if st is None or not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES:
+            return "Stand the robot up first"
+        self.cam.set_seek(True)
+        with self.cmd_lock:
+            with self.lock:
+                self.gen += 1
+                self.come_gen = self.gen
+            self._send_stop()
+            self.come = neo.Come(now, self.robot.yaw(), bearing)
+        self._bark("yes")
+        return None
+
+    def _come_step(self, cm, cam_snap, obs, view, pose, speed, now):
+        if not obs.has_lidar or cam_snap is None:
+            if now - cm.seen_t > 5.0 and now - cm.began > 5.0:
+                self._come_end("No LiDAR or camera data", ok=False)
+            return "stop", "Waiting for LiDAR and camera", []
+        mapped = view is not None and pose is not None and pose[3] == self.grid.src and not self.map_pending
+        if cm.phase == "around" and not mapped:
+            raw = cm.end("failed", "Lost my place on the map")
+        elif cm.phase == "around":
+            raw = cm.around(now, self.grid, self.gw, view, pose, speed, self.robot.velocity())
+        else:
+            raw = cm.step(now, self.robot.yaw(), cam_snap.get("near"), speed, pose if mapped else None)
+        if not cm.active():
+            self._come_end(cm.result, ok=cm.phase == "done")
+        if raw == "stop":
+            return raw, cm.info, []
+        cmd, notes = check_cmd(view, pose, raw, obs.xy) if view is not None else safety_filter(raw, obs)
+        if mapped:
+            cm.sent(now, raw, cmd)
+        return cmd, cm.info, notes
+
+    def _come_end(self, why, ok):
+        """ok: True arrived, False could not, None somebody took over."""
+        if self.come.active():
+            self.come.end("failed", why)
+        self.cam.set_seek(False)
+        self.gw.reset()                                          # its goal was the person
+        self.log("Come here: " + why)
+        if ok is not None:
+            self.hold_until = time.monotonic() + 10.0            # stays with the person before it wanders on
+            self._bark("happy" if ok else "no")
 
     def _home_step(self, home, dr, obs, view, pose, lying, speed, now):
         if home.phase == "dock":
@@ -1014,7 +1203,8 @@ class Controller:
             self.dock_info = "Charge stopped" if charging is False else "Charge unknown"
         else:
             self.dock_info = "Charging confirmed"
-        off = charging is True and now - dr.since > 10.0 and soc is not None and soc < 85
+        off = (charging is True and now - dr.since > 10.0 and soc is not None and getattr(self.args, "lidar_off_charging", False)
+               and soc < min(85, getattr(self.args, "undock_soc", UNDOCK_SOC) - 5))
         if off != dr.lidar_off:
             self._dock_action("lidar_off" if off else "lidar_on")
             dr.lidar_off = off
@@ -1062,7 +1252,7 @@ class Controller:
                 self._set_track(False, "wandering switched on")
             with self.lock:
                 changed = self.auto != on
-                self.auto = on
+                self.auto = self.roam = on
                 if not on:
                     self.gen += 1
             if not on:
@@ -1078,6 +1268,7 @@ class Controller:
             if on:
                 with self.lock:
                     was_auto, self.auto = self.auto, False
+                    self.roam = False
                 if was_auto:
                     self.log("Wandering OFF (following is switched on)")
             self._set_track(on, "veb panel")
@@ -1088,7 +1279,7 @@ class Controller:
         elif path == "/api/stop":
             self._set_track(False, None)
             with self.lock:
-                self.auto = False
+                self.auto = self.roam = self.leaving = False
                 self.joy, self.joy_t = (0.0, 0.0, 0.0), 0.0
                 self.gen += 1
             with self.cmd_lock:
@@ -1151,6 +1342,12 @@ class Controller:
             if not self.disp.give_card("panel"):
                 return {"ok": False, "error": "The card dispenser is busy"}
             self.log("Card requested (web panel)")
+        elif path == "/api/voice":
+            b = body.get("bearing")                      # rad, + = left of the nose; from the microphone array
+            res = self.voice(str(body.get("text", ""))[:300], None if b is None else clip(float(b), -math.pi, math.pi))
+            with self.lock:
+                res["status"] = dict(self.status)
+            return res
         elif path == "/api/action":
             err = self.action(str(body.get("name", "")))
             if err:
@@ -1179,6 +1376,14 @@ class Controller:
         if self.robot.remote_active():
             return "The remote is in use"
         label, dur, disable_auto = ACTIONS[name]
+        if name in ("heart", "dance", "hello", "stretch"):
+            st = self.robot.state
+            if st is not None and not st.body_height >= 0.2:
+                return "Stand the robot up first"
+        if name == "dance":
+            v, p = self.view, self.pose
+            if v is None or p is None or float(v.dist_at(np.array(p[0]), np.array(p[1]))) < DANCE_ROOM:
+                return "Not enough room to dance here"
         if self.args.dry_run:
             self.log("[dry-run] not sent: " + label)
             return "DRY-RUN: nothing is sent to the robot"
@@ -1188,7 +1393,7 @@ class Controller:
             self.busy_name = label
             self.joy, self.joy_t = (0.0, 0.0, 0.0), 0.0
             if disable_auto:
-                self.auto = False
+                self.auto = self.roam = False
         if disable_auto:
             self._set_track(False, None)
         with self.cmd_lock:
@@ -1200,7 +1405,7 @@ class Controller:
             elif name == "hello":
                 code = self.robot.action("hello")
             else:
-                code = self.robot.action("stretch")
+                code = self.robot.action(name)
         if name == "stand" and code == 0:
             # after RecoveryStand it needs BalanceStand before it can walk
             def _balance(g=self.gen):
@@ -1316,6 +1521,9 @@ def main():
     ap.add_argument("--cam-x", type=float, default=0.30, help="how far the camera is ahead of the body centre, m")
     ap.add_argument("--volume", type=int, default=None,
                     help="Go2 speaker volume 0-10, only at the start (the robot beeps when it changes); untouched if not given")
+    ap.add_argument("--undock-soc", type=int, default=UNDOCK_SOC, help="leave the charger at this battery level, %%")
+    ap.add_argument("--lidar-off-charging", action="store_true",
+                    help="LiDAR off while charging. It loses its place on the map then and may not dare to back off the pad")
     ap.add_argument("--no-audio", action="store_true", help="do not use the Go2 speaker")
     ap.add_argument("--dispenser-host", default="carddispenser.local", help="address of the card dispenser (ESP32)")
     ap.add_argument("--no-dispenser", action="store_true", help="do not use the card dispenser")

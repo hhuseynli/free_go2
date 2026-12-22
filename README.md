@@ -108,3 +108,15 @@ cd ~/free_go2/go2_brain
 - The Go2's built-in obstacle avoidance (ObstaclesAvoid) is switched OFF while wander.py runs (it blocks forward and
   backward motion at ~0.3 m, so the robot could not get out of a dead end); it is put back as it was when the program stops.
   To leave it on: `./run_wander.sh --keep-builtin-avoid`.
+
+## Neo: voice commands and the charging cycle
+
+- Any speech-to-text program sends what it heard: `POST /api/voice {"text": "Neo, stretch", "bearing": 0.5}` (`bearing` is optional: rad,
+  + = left of the nose, from a microphone array). The panel has a text box for trying it without a microphone.
+- Commands (English, Russian, Azerbaijani; list in `neo.py`): stop, come here, stretch, hello, sit, stand up, dance, heart, walk, go home,
+  give a card, speak, follow me. "Neo" alone: it stands still and listens for 8 s. "Stop" works without the name. "Neo Motors" is not a call.
+- Answers are sounds from `sounds/`, chosen by the start of the file name: `yes*`, `no*`, `happy*`, `bye*`, `bark*` (any `bark*` stands in for a missing one).
+- Come here: looks around for a person, walks up to about 1.4 m, goes round furniture on the map, stays 10 s.
+- Charged to 90% (`--undock-soc`): it stands up, backs off the pad and goes on wandering, if wandering was on before. STOP, Sit and "Wander OFF" cancel that.
+- The LiDAR now stays on while charging, because switching it off loses the place on the map. Old behaviour: `--lidar-off-charging`.
+- Below 25% it tries the way home again (with growing pauses) after a trip was interrupted, for example by the remote.

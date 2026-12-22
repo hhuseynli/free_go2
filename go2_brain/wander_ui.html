@@ -18,7 +18,7 @@
   .pill.warn { border-color:var(--warn); color:var(--warn); }
   .pill.bad { border-color:var(--bad); color:var(--bad); }
   main { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:14px; padding:14px; max-width:1600px; margin:0 auto; }
-  @media (max-width:860px) { main { grid-template-columns:1fr; } }
+  @media (max-width:860px) { main { grid-template-columns:minmax(0,1fr); } }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px; }
   .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:0 0 8px; font-weight:600; }
   #radar { width:100%; aspect-ratio:1; display:block; background:#14181e; border-radius:10px; }
@@ -79,6 +79,8 @@
   .dock .hint { line-height:1.45; margin:0 0 10px; }
   #dockGo.on { border-color:#f59e0b; background:#33260f; color:#fde68a; }
   #conn { position:fixed; inset:0; background:rgba(0,0,0,.75); display:none; align-items:center; justify-content:center; font-size:20px; z-index:9; text-align:center; padding:20px; }
+  main > *, .views > *, .duo > * { min-width:0; }
+  .hint, #info, #notes, .row span { overflow-wrap:anywhere; }
 </style>
 </head>
 <body>
@@ -140,7 +142,14 @@
         <button data-act="sit">Sit</button>
         <button data-act="hello">Hello</button>
         <button data-act="stretch">Stretch</button>
+        <button data-act="heart">Heart</button>
+        <button data-act="dance">Dance</button>
       </div>
+      <form id="say" style="display:flex;gap:8px;margin-top:8px">
+        <input id="sayText" placeholder="Neo, stretch" aria-label="Voice command as text" autocomplete="off" style="flex:1;min-width:0;padding:10px;border-radius:8px;border:1px solid var(--line);background:#14181e;color:var(--fg);font-size:16px">
+        <button style="padding:10px 16px;border-radius:8px;border:1px solid var(--line);background:#232a33;color:var(--fg)">Say</button>
+      </form>
+      <div class="hint" id="heard"></div>
       <div class="acts" id="sounds" style="margin-top:8px"></div>
       <div class="acts" style="margin-top:8px"><button id="cardBtn">🎴 Give card</button></div>
       <div class="row"><span>Dispenser</span><span id="c-card">-</span></div>
@@ -202,7 +211,7 @@
 <div id="conn">No connection to the Jetson...<br><small>The robot stops by itself when joystick signals stop.</small></div>
 <script>
 const $ = id => document.getElementById(id);
-const STATE_COLORS = { "DOCK":"#f59e0b", "FOLLOW":"#0d9488", "WANDER":"#16a34a", "MANUAL":"#9333ea", "REMOTE":"#2563eb", "WAITING":"#d97706", "STOPPED":"#4b5563", "ACTION":"#0891b2" };
+const STATE_COLORS = { "DOCK":"#f59e0b", "FOLLOW":"#0d9488", "WANDER":"#16a34a", "MANUAL":"#9333ea", "REMOTE":"#2563eb", "WAITING":"#d97706", "STOPPED":"#4b5563", "ACTION":"#0891b2", "HOME":"#f59e0b", "COME":"#db2777", "MEASURE":"#64748b" };
 let st = null, failCount = 0;
 
 async function post(path, body) {
@@ -238,6 +247,7 @@ function render(s) {
   const e = $("state"), sn = s.state; e.textContent = sn; e.style.background = STATE_COLORS[sn] || "#333";
   $("info").textContent = s.info || "";
   $("notes").textContent = (s.notes || []).join(" · ");
+  $("heard").textContent = (s.listening ? "Listening... " : "") + (s.heard ? "Heard: " + s.heard : "");
   refreshMap(s);
   const names = (s.audio && s.audio.names) || [], sb = $("sounds");
   if (sb.dataset.names !== names.join("|")) {
@@ -469,6 +479,7 @@ const joy = { mx:0, my:0, t:0 };     // mx: sideways (right +), my: forward (+),
 const keys = new Set();
 let lastSentZero = true;
 
+const pads = [];
 function makePad(el, horizontalOnly, onMove) {
   const knob = el.querySelector(".knob");
   let id = null;
@@ -481,6 +492,7 @@ function makePad(el, horizontalOnly, onMove) {
     onMove(dx, -dy);
   }
   function end() { id = null; el.classList.remove("on"); knob.style.transform = ""; onMove(0, 0); }
+  pads.push(end);
   el.addEventListener("pointerdown", ev => { id = ev.pointerId; el.setPointerCapture(id); el.classList.add("on"); upd(ev); ev.preventDefault(); });
   el.addEventListener("pointermove", ev => { if (ev.pointerId === id) upd(ev); });
   el.addEventListener("pointerup", ev => { if (ev.pointerId === id) end(); });
@@ -518,7 +530,9 @@ setInterval(() => {
 }, 100);
 
 // ------------------------------------------------------------------ buttons
-function doStop() { keys.clear(); post("/api/stop"); }
+// After STOP a joystick that is still held counts again only when the finger was lifted
+function doStop() { keys.clear(); pads.forEach(release => release()); lastSentZero = true; post("/api/stop"); }
+$("say").onsubmit = ev => { ev.preventDefault(); const t = $("sayText").value.trim(); if (t) post("/api/voice", { text: t }); $("sayText").value = ""; };
 function toggleAuto() { post("/api/auto", { on: !(st && st.auto) }); }
 function toggleTrack() {
   const on = !(st && st.track);

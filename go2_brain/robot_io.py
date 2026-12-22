@@ -279,6 +279,8 @@ class RobotIO:
             "recovery": self.sport.RecoveryStand,
             "hello": self.sport.Hello,
             "stretch": self.sport.Stretch,
+            "heart": getattr(self.sport, "Heart", None),        # depends on the SDK version
+            "dance": getattr(self.sport, "Dance1", None),
         }.get(name)
         return fn() if fn else -1
 
