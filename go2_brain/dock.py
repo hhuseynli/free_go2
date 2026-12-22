@@ -22,15 +22,13 @@ CAM_X = 0.30            # m, front camera ahead of the body centre (rough; see d
 FOCAL_PX = 1100.0       # same rough guess as dock_vision
 TAG_STALE = 0.6         # s
 
-# shadow command: proportional, capped; "at dock" inside the tolerances
-K_LIN, K_YAW = 0.8, 1.0
-V_MAX, W_MAX = 0.25, 0.50          # m/s, rad/s
-# "in place": room for foot placement; the pad charged with the robot 8-10 deg off the taught heading.
-TOL_D, TOL_L, TOL_YAW = 0.04, 0.04, 8.0    # m, m, deg  (outer: good enough to lie down)
-AIM_D, AIM_L, AIM_YAW = 0.025, 0.025, 4.0  # m, m, deg  (inner: stop driving at once)
-# 2026-12-22 run: Move(0.1, 0, 0) and Move(0, 0, 0.15) alone left the Go2 standing (tag size / bearing frozen
-# for 20-44 s); Move(0.1, 0, 0.23) did move it. So nothing below these:
-V_MIN, W_MIN = 0.18, 0.30
+# Speeds seen on the robot (2026-12-22): forward 0.10 stood still, 0.18 walked; turning 0.15 stood still and
+# 0.30 only crept (1 deg in 5 s). So near the tag the speed stays high and the PULSE LENGTH sets the distance.
+V_WALK, V_PULSE = 0.25, 0.18        # m/s: walking in, short steps near the tag
+W_TURN = 0.50                       # rad/s, turning on the spot
+W_WALK_MAX = 0.30                   # rad/s, steering while walking
+PULSE_MIN, PULSE_MAX = 0.35, 0.60   # s of motion per pulse
+PULSE_DIST = 0.25                   # m still to go: closer than this, walk in pulses
 
 
 TAG_SIZE_M = 0.100     # black square of the printed tag
@@ -80,9 +78,10 @@ def load_teach(path=TEACH_FILE):
 
 
 STOP_DIST = 0.33       # m: walk at the tag until it is this far from the camera (user, 2026-12-22)
-DIST_TOL = (-0.06, 0.03)   # m around STOP_DIST that counts as "there"; closer than that -> back up slowly
-CENTER_DEG = 3.5       # deg: stop turning inside this
-CENTER_OK_DEG = 7.0    # deg: still "in place" (the pad charged 8-11 deg off); no flicker at the 3.5 edge
+DIST_TOL = (-0.05, 0.03)       # m around STOP_DIST: stop driving
+DIST_TOL_OUT = (-0.065, 0.045) # m: once there, still counts as in place (no flicker at the edge)
+CENTER_DEG = 6.0       # deg: tag counts as centred (the pad charged with the robot 8-11 deg off)
+CENTER_OUT_DEG = 8.0   # deg: once centred, re-align only beyond this
 WALK_MAX_DEG = 15.0    # deg: turn on the spot first if the tag is further off-centre than this
 
 
@@ -96,26 +95,37 @@ def plan(tags, teach=None):
     then turn on the spot until it is centred. Pure function; tags = recent detections, newest last
     (their median is used). teach is not needed any more (kept for the callers).
     Returns dict: ok, why, far (still walking in), e_d (m still to go, + = forward), e_l (0), e_yaw
-    (deg to turn, + = left), at_dock, aimed, cmd (vx, vy, wz)."""
+    (deg to turn, + = left), aimed (inner band: stop), at_dock (outer band: may lie down),
+    cmd (vx, vy, wz), pulse (s to hold cmd before standing and looking again, 0 = keep going)."""
     if not tags:
         return {"ok": False, "why": "no tag"}
     side = float(np.median([t["side"] for t in tags]))
-    b = math.degrees(float(np.median([bearing(t) for t in tags])))      # + = tag is to the left
+    br = float(np.median([bearing(t) for t in tags]))                   # rad, + = tag is to the left
+    b = math.degrees(br)
     d = tag_dist(side)
     e_d = d - STOP_DIST
-    turn = 0.0 if abs(b) < CENTER_DEG else math.copysign(min(W_MAX, max(W_MIN, abs(K_YAW * math.radians(b)))), b)
-    centred = abs(b) < CENTER_DEG
-    centred_ok = abs(b) < CENTER_OK_DEG
-    there = DIST_TOL[0] <= e_d <= DIST_TOL[1]
-    if e_d > DIST_TOL[1]:                                   # walk in, keep the tag centred
-        vx = 0.0 if abs(b) > WALK_MAX_DEG else min(V_MAX, max(V_MIN, K_LIN * e_d))
-        return {"ok": True, "why": "", "far": True, "e_b": round(b, 1), "e_d": round(e_d, 3), "e_l": 0.0,
-                "e_yaw": round(b, 1), "at_dock": False, "aimed": False, "dist": round(d, 3),
-                "cmd": (round(vx, 3), 0.0, round(turn, 3))}
-    vx = -V_MIN if e_d < DIST_TOL[0] else 0.0             # too close: back up slowly
-    return {"ok": True, "why": "", "far": False, "e_b": round(b, 1), "e_d": round(e_d, 3), "e_l": 0.0,
-            "e_yaw": round(b, 1), "at_dock": there and centred_ok, "aimed": there and centred, "dist": round(d, 3),
-            "cmd": (round(vx, 3), 0.0, 0.0 if vx else round(turn, 3))}
+    far = e_d > DIST_TOL[1]
+    aimed = DIST_TOL[0] <= e_d <= DIST_TOL[1] and abs(b) < CENTER_DEG
+    at_dock = DIST_TOL_OUT[0] <= e_d <= DIST_TOL_OUT[1] and abs(b) < CENTER_OUT_DEG
+
+    def pulse(amount, speed):
+        return min(PULSE_MAX, max(PULSE_MIN, abs(amount) / speed))
+
+    vx = wz = hold = 0.0
+    if aimed:
+        pass
+    elif far and abs(b) <= WALK_MAX_DEG:                    # walk in, steering at the tag
+        near = e_d < PULSE_DIST
+        vx = V_PULSE if near else V_WALK
+        wz = 0.0 if abs(b) < 2.0 else max(-W_WALK_MAX, min(W_WALK_MAX, br))
+        hold = pulse(e_d, vx) if near else 0.0
+    elif e_d < DIST_TOL[0]:                                 # too close: back up
+        vx, hold = -V_PULSE, pulse(e_d, V_PULSE)
+    else:                                                   # turn on the spot
+        wz, hold = math.copysign(W_TURN, br), pulse(br, W_TURN)
+    return {"ok": True, "why": "", "far": far, "e_b": round(b, 1), "e_d": round(e_d, 3), "e_l": 0.0,
+            "e_yaw": round(b, 1), "at_dock": at_dock, "aimed": aimed, "dist": round(d, 3),
+            "cmd": (round(vx, 3), 0.0, round(wz, 3)), "pulse": round(hold, 2)}
 
 
 class DockRun:
@@ -128,11 +138,15 @@ class DockRun:
     LOST_S = 6.0          # s without a usable plan -> attempt failed
     ATTEMPT_S = 90.0      # s per attempt, approach to lying
     STALL_S = 3.0         # s inside the outer band without getting closer -> good enough
-    SETTLE_S = 1.0        # s standing still in place before lying down
+    SETTLE_S = 1.5        # s standing still before lying down; stopping sways the body (tag jumps 3-6 deg for ~1 s)
     VERIFY_S = 15.0       # s after lying down to see charging
     STANDUP_S = 5.0
-    BACKOFF_S = 3.0       # s backwards at BACKOFF_V before trying again
+    BACKOFF_S = 2.0       # s backwards at BACKOFF_V before trying again
     BACKOFF_V = -0.20       # slower than ~0.18 the Go2 does not move at all
+    PULSE_WAIT_S = 1.3    # s standing after a pulse: the sway is over and the tag median is all new frames
+    NOT_MOVING_S = 3.0    # s of steady driving without the tag changing -> stop and say so
+    NOT_MOVING_PULSE_S = 8.0   # same while pulsing (~4 pulses)
+    MOVED_M, MOVED_DEG = 0.015, 1.5
     LIDAR_OFF_S = 10.0    # s of charging before the LiDAR goes off
     LIDAR_ON_SOC = 85     # %: LiDAR on again, ready for undocking at 90 %
     MAX_ATTEMPTS = 3
@@ -144,6 +158,9 @@ class DockRun:
         self.best, self.t_best = None, now
         self.lidar_off = False
         self.result = ""
+        self.blocked = False                   # set by wander.py: the safety filter stopped the last command
+        self.ref, self.t_ref = None, now       # last (e_d, e_yaw) that differed: is the robot moving?
+        self.pulse = None                      # (cmd, end of motion, end of wait)
 
     def active(self):
         return self.phase not in ("docked", "failed")
@@ -152,6 +169,8 @@ class DockRun:
         self.phase, self.t_phase = phase, now
         if phase == "approach":
             self.t_ok = self.t_best = now          # every approach starts with a fresh clock
+            self.ref = self.pulse = None
+            self.blocked = False
         if msg:
             self.log("[dock] " + msg)
 
@@ -169,6 +188,24 @@ class DockRun:
         self._go("backoff", now, "backing off for attempt %d" % self.attempt)
         return "stop", None
 
+    def _drive(self, now, plan, info):
+        """The plan's command, in pulses where it asks for them; ends the run if the robot does not move."""
+        hold = plan.get("pulse", 0.0)
+        here = (plan["e_d"], plan["e_yaw"])
+        if (self.ref is None or self.blocked or abs(here[0] - self.ref[0]) > self.MOVED_M
+                or abs(here[1] - self.ref[1]) > self.MOVED_DEG):
+            self.ref, self.t_ref = here, now
+        elif now - self.t_ref > (self.NOT_MOVING_PULSE_S if hold else self.NOT_MOVING_S):
+            self.result = "NOT MOVING: %s sent, tag does not change" % (tuple(plan["cmd"]),)
+            self._go("failed", now, "GIVING UP - " + self.result)
+            return "stop", None, self.result
+        if not hold:
+            self.pulse = None
+            return tuple(plan["cmd"]), None, info
+        if self.pulse is None or now >= self.pulse[2]:
+            self.pulse = (tuple(plan["cmd"]), now + hold, now + hold + self.PULSE_WAIT_S)
+        return (self.pulse[0] if now < self.pulse[1] else "stop"), None, info
+
     def step(self, now, plan, charging, lying, soc=None):
         ph, dt = self.phase, now - self.t_phase
         ok = bool(plan and plan.get("ok"))
@@ -178,14 +215,13 @@ class DockRun:
             if now - self.t_attempt > self.ATTEMPT_S:
                 return self._fail_attempt(now, "took too long", lying) + ("",)
             if not ok:
+                self.ref = self.pulse = None
                 if now - self.t_ok > self.LOST_S:
                     # cannot see the dock: retrying blind makes no sense - stop and give up
                     self.result = "cannot see the dock: " + (plan or {}).get("why", "")
                     self._go("failed", now, "GIVING UP - " + self.result)
                     return "stop", None, self.result
                 return "stop", None, "waiting: " + (plan or {}).get("why", "")
-            if plan.get("far"):
-                return tuple(plan["cmd"]), None, "heading for the tag (%s)" % plan["why"]
             err = abs(plan["e_d"]) + abs(plan["e_l"]) + math.radians(abs(plan["e_yaw"])) * 0.3
             if self.best is None or err < self.best - 0.005:
                 self.best, self.t_best = err, now
@@ -194,9 +230,9 @@ class DockRun:
                 self._go("settle", now, "in place (%+.0f / %+.0f cm, %+.1f deg)%s" % (
                     plan["e_d"] * 100, plan["e_l"] * 100, plan["e_yaw"], " - stopped improving" if stalled else ""))
                 return "stop", None, "in place, settling"
-            return tuple(plan["cmd"]), None, "driving to the dock"
+            return self._drive(now, plan, "walking to the tag" if plan.get("far") else "centring")
         if ph == "settle":
-            if ok and not plan["at_dock"]:
+            if dt >= self.SETTLE_S and ok and not plan["at_dock"]:      # judged after the sway, not during it
                 self.best = None
                 self._go("approach", now, "moved out of place while settling")
                 return "stop", None, "re-aligning"

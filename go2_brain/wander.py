@@ -44,7 +44,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 
-from nav import Follower, Obstacles, Wanderer, safety_filter, speed_factor
+from nav import Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
 from gridnav import FP_OUTLINE, GridMap, GridWanderer, check_cmd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -255,6 +255,12 @@ class Controller:
             cmd, act, info = dr.step(now, p, self.robot.charging(), lying, getattr(self.robot, "battery", None))
             if act:
                 self._dock_action(act)
+            dr.blocked = False
+            if isinstance(cmd, tuple):
+                cmd, notes = dock_filter(cmd, obs, p.get("dist"))
+                dr.blocked = max(abs(c) for c in cmd) < 1e-3
+                if dr.blocked:
+                    info = "blocked - " + "; ".join(notes)
             info = "Dock %d/%d: %s" % (dr.attempt, dr.MAX_ATTEMPTS, info)
             self.dock_info = info
         elif track and now >= resume_at:

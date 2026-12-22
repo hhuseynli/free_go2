@@ -7,6 +7,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import nav  # noqa: E402
 import dock as D  # noqa: E402
 
 WALL_X = 0.77           # world: wall is the line x = WALL_X, robot faces +x
@@ -59,7 +60,7 @@ class DockPlanTest(unittest.TestCase):
     def test_walks_in_with_tag_centred(self):
         r = D.plan([observe(at(1.5))])
         self.assertTrue(r["ok"] and r["far"])
-        self.assertGreater(r["cmd"][0], 0.05)                       # walk
+        self.assertEqual((r["cmd"][0], r["pulse"]), (D.V_WALK, 0.0))   # walk, without pauses
         self.assertEqual(r["cmd"][2], 0.0)                          # tag already centred: no turn
         self.assertFalse(r["at_dock"])
 
@@ -71,10 +72,10 @@ class DockPlanTest(unittest.TestCase):
         self.assertGreater(r["cmd"][0], 0)
         self.assertLess(r["cmd"][2], 0)
 
-    def test_slows_down_near(self):
-        far, near = D.plan([observe(at(1.5))]), D.plan([observe(at(0.40))])
-        self.assertLess(near["cmd"][0], far["cmd"][0])
-        self.assertGreaterEqual(near["cmd"][0], D.V_MIN - 1e-6)
+    def test_pulses_near_never_slow(self):
+        r = D.plan([observe(at(0.43))])
+        self.assertEqual(r["cmd"][0], D.V_PULSE)                    # a speed the robot really walks at
+        self.assertAlmostEqual(r["pulse"], 0.10 / D.V_PULSE, delta=0.06)   # just long enough for the 10 cm left
 
     def test_stops_at_33_cm_and_is_docked_when_centred(self):
         r = D.plan([observe(at(0.33))])
@@ -84,18 +85,17 @@ class DockPlanTest(unittest.TestCase):
 
     def test_centres_at_33_cm(self):
         r = D.plan([observe(at(0.33, deg=10))])                     # there, but turned: tag on the right
-        self.assertGreaterEqual(abs(r["cmd"][2]), D.W_MIN - 1e-6)
+        self.assertEqual(abs(r["cmd"][2]), D.W_TURN)
+        self.assertGreater(r["pulse"], 0)
         self.assertFalse(r["at_dock"])
         self.assertEqual(r["cmd"][0], 0.0)
         self.assertLess(r["cmd"][2], 0)                             # turn right to centre it
 
     def test_in_place_band_has_hysteresis(self):
-        r = D.plan([observe(at(0.33, deg=3))])                      # tag ~5.7 deg off (camera swings too): in place
-        self.assertTrue(D.CENTER_DEG < abs(r["e_b"]) < D.CENTER_OK_DEG, r)
-        self.assertTrue(r["at_dock"])
-        self.assertFalse(r["aimed"])
-        self.assertLess(r["cmd"][2], 0)
-        self.assertGreaterEqual(abs(r["cmd"][2]), D.W_MIN - 1e-6)   # never a turn too small to move
+        rs = [D.plan([observe(at(0.33, deg=g))]) for g in np.arange(0, 14, 0.1)]
+        self.assertTrue(all(r["aimed"] for r in rs if abs(r["e_b"]) < 5.9))     # 20:06 run flickered at 3.5
+        self.assertGreater(len([r for r in rs if r["at_dock"] and not r["aimed"]]), 5)
+        self.assertFalse(any(r["aimed"] and not r["at_dock"] for r in rs))
 
     def test_backs_up_when_too_close(self):
         r = D.plan([observe(at(0.25))])
@@ -118,13 +118,30 @@ class DockPlanTest(unittest.TestCase):
 
 def P(e_d=0.0, e_l=0.0, e_yaw=0.0):
     """A plan as dock.plan() would return it."""
-    at = abs(e_d) < D.TOL_D and abs(e_l) < D.TOL_L and abs(e_yaw) < D.TOL_YAW
-    aimed = abs(e_d) < D.AIM_D and abs(e_l) < D.AIM_L and abs(e_yaw) < D.AIM_YAW
+    at = abs(e_d) < D.DIST_TOL_OUT[1] and abs(e_yaw) < D.CENTER_OUT_DEG
+    aimed = abs(e_d) < D.DIST_TOL[1] and abs(e_yaw) < D.CENTER_DEG
     return {"ok": True, "e_d": e_d, "e_l": e_l, "e_yaw": e_yaw, "at_dock": at, "aimed": aimed,
             "cmd": (0.0, 0.0, 0.0) if aimed else (0.08, 0.0, 0.0)}
 
 
 LOST = {"ok": False, "why": "tag yoxdur"}
+
+
+class DockFilterTest(unittest.TestCase):
+    def obs(self, x):
+        y = np.linspace(-0.6, 0.6, 200)
+        return nav.Obstacles(None, np.stack([np.full(200, x), y, np.full(200, 0.4)], 1).astype(np.float32))
+
+    def test_wall_behind_the_tag_is_allowed(self):
+        for d in (0.36, 0.5, 1.0, 1.5):                             # clear = tag distance - 5 cm, as at the pad
+            self.assertEqual(nav.dock_filter((0.25, 0.0, 0.0), self.obs(0.36 + d - 0.05), d)[0][0], 0.25, d)
+
+    def test_something_in_between_stops(self):
+        self.assertEqual(nav.dock_filter((0.25, 0.0, 0.0), self.obs(0.36 + 0.5), 1.2)[0], (0.0, 0.0, 0.0))
+        self.assertEqual(nav.dock_filter((0.25, 0.0, 0.0), self.obs(0.36 + 0.12), 0.2)[0], (0.0, 0.0, 0.0))
+
+    def test_no_sensors_stops(self):
+        self.assertEqual(nav.dock_filter((0.25, 0.0, 0.3), nav.Obstacles(), 1.0)[0], (0.0, 0.0, 0.0))
 
 
 class DockRunTest(unittest.TestCase):
@@ -192,8 +209,37 @@ class DockRunTest(unittest.TestCase):
     def test_settle_interrupted(self):
         r = D.DockRun(0.0, log=lambda m: None)
         self.run_until(r, 0.0, P(), until="settle")
-        r.step(0.5, P(e_d=0.2), False, False)                        # pushed out of place
+        r.step(0.5, P(e_yaw=9.7), False, False)                      # body sway right after stopping: ignored
+        self.assertEqual(r.phase, "settle")
+        r.step(5.0, P(e_d=0.2), False, False)                        # still out of place afterwards
         self.assertEqual(r.phase, "approach")
+
+    def drive(self, plan, secs, move=0.0, blocked=False):
+        """Steps a run at 20 Hz; e_d shrinks by move m/s while a drive command is out."""
+        r, t, out = D.DockRun(0.0, log=lambda m: None), 0.0, []
+        while t < secs and r.active():
+            cmd = r.step(t, plan, False, False)[0]
+            r.blocked = blocked
+            out.append(cmd)
+            if isinstance(cmd, tuple):
+                plan = dict(plan, e_d=plan["e_d"] - move * 0.05)
+            t += 0.05
+        return r, t, out
+
+    def test_not_moving_stops_soon(self):
+        r, t, out = self.drive(P(e_d=0.5), 60)
+        self.assertEqual(r.phase, "failed")
+        self.assertIn("NOT MOVING", r.result)
+        self.assertLess(t, 4.0)
+
+    def test_moving_or_blocked_is_not_a_failure(self):
+        self.assertTrue(self.drive(P(e_d=2.0), 6, move=0.2)[0].active())
+        self.assertTrue(self.drive(P(e_d=0.5), 6, blocked=True)[0].active())
+
+    def test_pulse_then_wait(self):
+        r, t, out = self.drive(dict(P(e_d=0.2), pulse=0.4), 1.5)
+        self.assertIn(sum(isinstance(c, tuple) for c in out), (7, 8, 9))    # 0.4 s of motion ...
+        self.assertTrue(all(c == "stop" for c in out[9:]))                   # ... then stands and looks
 
     def test_lidar_off_and_on(self):
         r = D.DockRun(0.0, log=lambda m: None)

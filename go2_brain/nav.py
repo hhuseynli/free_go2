@@ -203,6 +203,23 @@ def safety_filter(cmd, obs, keep_arc=False, rear_known=False):
     return (vx, vy, wz), notes
 
 
+def dock_filter(cmd, obs, tag_dist=None):
+    """safety_filter for docking. The only exception: the wall carrying the tag may be approached without the
+    usual slowing down (that would stall the robot before the pad). Forward is allowed while the space ahead
+    matches the tag's distance; anything clearly nearer than the tag (a leg, a chair) or closer than STOP_DIST
+    stops it. Reverse only retraces the way it came (rear_known), the body sweep is still checked."""
+    vx, vy, wz = cmd
+    if vx <= 0 or tag_dist is None:
+        return safety_filter(cmd, obs, rear_known=True)
+    (_, vy, wz), notes = safety_filter((0.0, vy, wz), obs)
+    if not obs.has_lidar and not obs.has_cam:
+        return (0.0, 0.0, 0.0), notes
+    c = min(obs.clear(0.0), obs.clear(wz * 0.6))
+    if c < max(STOP_DIST, 0.6 * tag_dist):          # measured at the pad: 0.29 m clear with the tag at 0.34 m
+        return (0.0, 0.0, 0.0), notes + ["something in front of the tag: %.2f m" % c]
+    return (vx, vy, wz), notes
+
+
 # =============================================================================
 # Sərbəst gəzinti (Free ride)
 # =============================================================================
