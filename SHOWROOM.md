@@ -3,7 +3,7 @@
 ## Before the first start (Jetson)
 
 ```bash
-cd ~/free_go2 && git fetch && git checkout agent/NEO-T-37-showroom      # contains all the modules
+cd ~/free_go2 && git fetch && git checkout agent/NEO-T-37-brand      # contains all the modules
 cd go2_brain
 pip3 install --user pywebpush          # alerts with the app closed (needs internet)
 python3 faces.py --get-models          # known people (needs internet)

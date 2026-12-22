@@ -1835,6 +1835,8 @@ PHONE = {              # the phone app: only these files are served
     "/app.css": ("phone/app.css", "text/css; charset=utf-8"), "/app.js": ("phone/app.js", "text/javascript; charset=utf-8"),
     "/radar.js": ("phone/radar.js", "text/javascript; charset=utf-8"), "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("phone/manifest.webmanifest", "application/manifest+json"),
+    "/logo.webp": ("phone/logo.webp", "image/webp"), "/go2.webp": ("phone/go2.webp", "image/webp"),
+    "/font-latin.woff2": ("phone/font-latin.woff2", "font/woff2"), "/font-latin-ext.woff2": ("phone/font-latin-ext.woff2", "font/woff2"),
     **{"/icon-%s.png" % n: ("phone/icon-%s.png" % n, "image/png") for n in ("180", "192", "512", "maskable")},
 }
 
