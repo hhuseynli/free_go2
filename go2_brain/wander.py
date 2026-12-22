@@ -50,6 +50,7 @@ import alerts
 import dock40
 import blackbox
 import homing
+import life
 import mapfind
 import measure
 import moods
@@ -166,6 +167,10 @@ class Controller:
         self.greet_card = None             # result of the card for this person: None while it is under way
         self.mood = moods.Mood()
         self.idle = moods.Idle(now)
+        self.life = life.Life(now)         # with --life: how a dog spends its day
+        self.rest = None                   # life.Rest while it sits or lies
+        self.habit_t = 0.0
+        self.pending = None                # a voice command that waits until it stands
         self.show = None                   # moods.Show: party mode or an idle habit
         self.show_gen = 0
         self.body_t, self.body_on, self.body_want = 0.0, False, None
@@ -322,9 +327,10 @@ class Controller:
         if gr is not None and gr.active() and (remote or joy_on or busy or lying or not auto or gen != self.greet_gen
                                                or now < self.hold_until):
             self._greet_end(now, remote=remote)
-        meeting = getattr(a, "greet", False) and auto and not lying and not remote and not self.home_wanted
+        self._rest_check(auto, lying, remote, joy_on, charging, dr_docked=self.dockrun is not None and self.dockrun.phase == "docked", st=st, now=now)
+        meeting = getattr(a, "greet", False) and auto and self.rest is None and not lying and not remote and not self.home_wanted
         if self.cam is not None:
-            self.cam.set_seek(meeting or self.come is not None and self.come.active())
+            self.cam.set_seek(meeting or self.rest is not None or self.come is not None and self.come.active())
         self.mood.update(now, getattr(self.robot, "battery", None), charging)
         sh = self.show
         if sh is not None and sh.active() and (remote or joy_on or gen != self.show_gen or now < self.hold_until
@@ -384,6 +390,9 @@ class Controller:
         elif sh is not None and sh.active():
             state, info = "SHOW", sh.name[0].upper() + sh.name[1:]
             self._show_step(sh, gen, now)                    # sends nothing else: a stop command would end the trick
+        elif self.rest is not None:
+            state, info = "REST", {"sit": "Sitting", "nap": "Taking a nap"}[self.rest.kind]
+            self._rest_step(cam_snap, gen, now)              # sends nothing else while it is down
         elif gr is not None and gr.active():
             state = "GREET"
             cmd, info, notes = self._greet_step(gr, cam_snap, obs, view, pose, now)
@@ -418,15 +427,21 @@ class Controller:
                 info = "The web panel is closed (--need-panel)"
         elif auto and now >= resume_at:
             state = "WANDER"
-            if self.state != "WANDER":
+            if self.state not in ("WANDER", "LIFE", "SHOW", "GREET", "REST"):
                 self.wanderer.reset()            # the trail and the obstacle memory stay
                 self.gw.reset()
                 self.next_pause = now + random.uniform(20, 45)
                 self.log("Wandering started")
             habit = None
-            if getattr(a, "idle_habits", False) and view is not None and not self.wanderer.busy() and self.gw.stuck_acc == 0.0:
+            alive = getattr(a, "life", False) and view is not None and len(self.grid.trail) >= life.KNOWN and pose[3] == self.grid.src
+            if alive:
+                state = "LIFE"
+                cmd, info, notes = self._life_step(cam_snap, obs, view, pose, auto_speed, now)
+            elif getattr(a, "idle_habits", False) and view is not None and not self.wanderer.busy() and self.gw.stuck_acc == 0.0:
                 habit = self.idle.pick(now, bool(cam_snap is not None and cam_snap["people"]), self.mood.name)
-            if habit is not None and self._room() >= DANCE_ROOM:
+            if alive:
+                pass
+            elif habit is not None and self._room() >= DANCE_ROOM:
                 self._start_show(habit, moods.HABITS[habit], now)
                 info, cmd = habit, "stop"
             elif not a.no_pauses and now >= self.next_pause and not self.wanderer.busy() and self.gw.stuck_acc == 0.0:
@@ -972,6 +987,92 @@ class Controller:
             self.log(dr.result)
             self.dockrun = None
 
+    # ------------------------------------------------------------ dog life
+    def _life_step(self, cam_snap, obs, view, pose, speed, now):
+        lf = self.life
+        people = bool(cam_snap is not None and cam_snap.get("persons"))
+        soc = getattr(self.robot, "battery", None)
+        awake = isinstance(soc, (int, float)) and soc <= life.WAKE_SOC
+        if lf.now is None or now >= lf.until and lf.now == life.LINGER:
+            lf.choose(now, self.mood.name, may_nap=not people and not awake)
+            self.log("Life: " + lf.now)
+        if lf.now in (life.STROLL, life.NAP):                    # to a nap it walks first: to a quiet place by a wall
+            v = self.mood.speed(speed, self.args.max_speed) if getattr(self.args, "moods", False) else speed
+            raw = lf.stroll(now, self.grid, self.gw, view, pose, v, self.robot.velocity(), nap=lf.now == life.NAP)
+            if raw is not None:
+                if raw == "stop":
+                    return "stop", "Thinking where to go", []
+                cmd, notes = check_cmd(view, pose, raw, obs.xy)
+                return cmd, "Going for a nap" if lf.now == life.NAP else "Taking a stroll", notes
+            if lf.now == life.NAP and life.NAP_ROOM[0] <= self._room() <= life.NAP_ROOM[1] + 0.15 and not people:
+                self._rest_down(life.NAP, now)
+                return "stop", "Lying down", []
+            if lf.now == life.NAP:
+                lf.begin(life.LINGER, now, self.mood.name)
+            else:
+                lf.choose(now, self.mood.name, may_nap=not people and not awake)
+            self.log("Life: " + lf.now)
+            return "stop", "Standing", []
+        if lf.now == life.SIT:
+            if awake or self._room() < life.NAP_ROOM[0]:
+                lf.begin(life.LINGER, now, self.mood.name)
+            else:
+                self._rest_down(life.SIT, now)
+            return "stop", "Sitting down", []
+        if now >= self.habit_t:                                  # standing about: small things every now and then
+            self.habit_t = now + random.uniform(6.0, 16.0)
+            if self._room() >= DANCE_ROOM:
+                h = random.choice(["look around", "tilt the head", "look around", "stretch"])
+                self._start_show(h, moods.HABITS[h], now)
+        return "stop", "Standing and looking", []
+
+    def _rest_down(self, kind, now):
+        if self.args.dry_run:
+            self.life.begin(life.LINGER, now)
+            return
+        with self.cmd_lock:
+            self._send_stop(force=True)
+            self._level()
+            code = self.robot.action(life.Rest.DOWN[kind])
+        if code != 0:
+            self.log("The robot did not accept '%s' (code %s)" % (life.Rest.DOWN[kind], code))
+            self.life.begin(life.LINGER, now)
+            return
+        self.life.until = now + random.uniform(*life.SECONDS[kind])
+        self.life.nap_t = self.life.until if kind == life.NAP else self.life.nap_t
+        self.rest = life.Rest(kind, now, self.life.until)
+        self._bark("yawn" if kind == life.NAP else "sit")
+
+    def _rest_check(self, auto, lying, remote, joy_on, charging, dr_docked, st, now):
+        if self.rest is not None and not auto:
+            self.rest = self.pending = None                      # STOP or wandering off: it stays as it is
+        elif self.rest is not None and (remote or joy_on):
+            self.rest.until = now + 3.0                          # somebody took it: after that it gets up again
+        elif (self.rest is None and auto and lying and getattr(self.args, "life", False) and charging is False and not dr_docked
+              and not remote and not joy_on and now - self.last_remote > 3.0 and now >= self.busy_until and not self.args.dry_run
+              and not (self.dockrun is not None and self.dockrun.active()) and not (self.show is not None and self.show.active())
+              and st is not None and max(abs(float(st.imu_state.rpy[0])), abs(float(st.imu_state.rpy[1]))) < 0.5):
+            self.rest = life.Rest(life.NAP, now, now)            # it lies on the floor and should live: get up
+
+    def _rest_step(self, cam_snap, gen, now):
+        r = self.rest
+        soc = getattr(self.robot, "battery", None)
+        someone = r.notice(now, (cam_snap.get("persons") or []) if cam_snap is not None else [])
+        wake = (now < self.hold_until or self.pending is not None or isinstance(soc, (int, float)) and soc < life.WAKE_SOC
+                or someone and now - self.spot.last > self.spot.AGAIN_S)
+        with self.cmd_lock:
+            if self.gen != gen:
+                return
+            act = r.step(now, wake)
+            if act not in (None, "over"):
+                self.robot.action(act)
+        if act == "over":
+            self.rest = None
+            self.life.begin(life.LINGER, now, self.mood.name)
+            todo, self.pending = self.pending, None
+            if todo is not None:
+                threading.Thread(target=self._command, args=todo, daemon=True).start()
+
     # ------------------------------------------------------------ alerts
     def _check_alerts(self, now, obs, charging, lying, st):
         """Once a second: what a person has to do something about, after it lasted for a while."""
@@ -1148,6 +1249,9 @@ class Controller:
         return self.disp.give_card("greet")
 
     def _greet_end(self, now, remote=False):
+        if self.pose is not None:
+            self.life.met(self.pose)
+        self.life.begin(life.LINGER, now, self.mood.name)        # stays with the person for a while
         self.greet.phase = "done"
         self.spot.met(now)
         self._level(remote)
@@ -1203,18 +1307,27 @@ class Controller:
         if cmd == "speak":
             self._bark("bark")
             return out
+        if self.rest is not None and cmd not in ("stop", "card"):
+            self._bark("yes")                                    # it gets up first, then does it
+            self.pending = (cmd, bearing)
+            return out
+        err = self._command(cmd, bearing)
+        if err:
+            out.update(ok=False, error=err)
+        return out
+
+    def _command(self, cmd, bearing):
         if cmd == "come":
-            err = self._start_come(bearing, now)
+            err = self._start_come(bearing, time.monotonic())
         else:
             path, body = VOICE[cmd]
             if cmd != "stop":
                 self._bark("yes")
             err = self.api(path, dict(body)).get("error")
         if err:
-            out.update(ok=False, error=err)
             self.log("Cannot do that: " + err)
             self._bark("no")
-        return out
+        return err
 
     def _start_come(self, bearing, now):
         if self.cam is None or not self.cam.can_track():
@@ -1812,6 +1925,8 @@ def main():
     ap.add_argument("--stt", default="", help="address of stt_server.py, for example http://192.168.1.20:9000")
     ap.add_argument("--card-for-new", action="store_true", help="with --greet: new people get a card without raising a hand")
     ap.add_argument("--faces", action="store_true", help="with --greet: recognise people stored with faces.py")
+    ap.add_argument("--life", action="store_true",
+                    help="lives like a dog in a room: strolls, stands about, sits, naps by a wall (instead of exploring all the time)")
     ap.add_argument("--moods", action="store_true", help="sleepy / excited / curious: changes speed and sounds")
     ap.add_argument("--idle-habits", action="store_true", help="now and then stretch, look around or sit when nobody is near")
     ap.add_argument("--demo-gestures", action="store_true", help="allow the dance (needs free floor around the robot)")
