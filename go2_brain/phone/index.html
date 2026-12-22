@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Neo</title>
+<meta name="theme-color" content="#0b0e13">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Neo">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="icon" href="/icon-192.png">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body data-page="home" class="lost">
+<div id="lost" role="alert" hidden></div>
+
+<main id="home" class="page">
+  <header><span id="conn" class="conn">Connecting</span><span id="bat" class="bat">--</span></header>
+  <section class="hero">
+    <svg class="dog" viewBox="0 0 320 190" aria-hidden="true">
+      <g fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="92" y="62" width="138" height="44" rx="20"/>
+        <path d="M230 74l26-18h26l10 12-6 16h-30"/><path d="M260 56l2-16 12 14"/><path d="M92 72C74 66 64 52 62 36"/>
+        <path d="M116 106l-14 30 12 32"/><path d="M138 106l-8 30 12 32"/><path d="M196 106l-10 30 12 32"/><path d="M216 106l-2 30 12 32"/>
+      </g><circle cx="272" cy="67" r="4.5" fill="var(--acc)"/>
+    </svg>
+    <h1 id="say">Connecting to Neo</h1>
+    <p id="sub"></p>
+    <button id="go" class="go">GO</button>
+  </section>
+  <section class="tiles">
+    <button id="tWander" class="tile"><b>Let it live</b><span>off</span></button>
+    <button id="tHome" class="tile"><b>Go charge</b><span></span></button>
+    <button id="tCard" class="tile"><b>Give card</b><span></span></button>
+    <button id="tParty" class="tile"><b>Party</b><span>needs 1 m free around it</span></button>
+  </section>
+  <section><h2>Talk to Neo</h2><div class="talkrow"><button class="talk">Hold to talk</button></div>
+    <form id="type"><input id="typed" placeholder="or type: stretch" autocomplete="off" enterkeyhint="send" aria-label="Type a command"><button>Send</button></form><p id="heard" class="mut"></p></section>
+  <section id="alertBox"><h2>Alerts</h2><div id="alerts"></div><button id="push" class="line" hidden>Send alerts to this phone</button></section>
+</main>
+
+<main id="map" class="page">
+  <header><h1>Map</h1></header>
+  <div class="mapwrap"><img id="bigmap" alt="Map of the room"></div>
+  <p class="mut">White: obstacle. Grey: free. Blue line: its way. Green: charger. Yellow: Neo.</p>
+  <button id="mHome" class="line">Go back and charge</button>
+  <button id="mClear" class="line danger">Clear map</button>
+</main>
+
+<main id="more" class="page">
+  <header><h1>More</h1></header>
+  <section><h2>Speed</h2>
+    <label>Walking by itself <b id="vAuto"></b><input id="sAuto" type="range" min="0.1" max="0.8" step="0.05"></label>
+    <label>Joystick <b id="vMan"></b><input id="sMan" type="range" min="0.1" max="0.8" step="0.05"></label>
+    <label class="sw">Obstacle guard for the joystick<input id="guard" type="checkbox"></label>
+    <label class="sw">Depth camera counts as obstacles<input id="camobs" type="checkbox"></label>
+    <button id="track" class="line">Follow a person: off</button></section>
+  <section><h2>Charger</h2><p id="dockInfo" class="mut"></p>
+    <button id="dock" class="line">Dock from here</button><button id="shadow" class="line">Show the dock tag: off</button>
+    <button id="measure" class="line">Measure how it moves (4 min)</button></section>
+  <section><h2>State</h2><dl id="diag"></dl></section>
+  <section><h2>Events</h2><pre id="events"></pre></section>
+  <a class="line" href="/classic">Open the old panel</a>
+</main>
+
+<main id="control">
+  <div id="stage">
+    <div class="view" id="v-front"><img alt="Front camera"><p>No front camera picture</p></div>
+    <div class="view" id="v-depth"><img alt="Depth camera, colour picture"><p>No depth camera picture</p></div>
+    <div class="view" id="v-lidar"><canvas width="620" height="620"></canvas></div>
+    <div class="view" id="v-map"><img alt="Map"></div>
+  </div>
+  <div class="bar"><button id="back" aria-label="Back">&#8249;</button><span id="cState" class="badge"></span><span id="cInfo"></span><span id="cBat" class="bat"></span></div>
+  <nav id="seg"><button data-v="front">Front</button><button data-v="depth">Depth cam</button><button data-v="lidar">LiDAR</button><button data-v="map">Map</button></nav>
+  <div id="chip" hidden><span></span><button>Stay stopped</button></div>
+  <div id="noguard" hidden>Obstacle guard is OFF</div>
+  <div class="stick" id="move" role="application" aria-label="Move joystick"><i></i></div>
+  <div class="stick" id="turn" role="application" aria-label="Turn joystick"><i></i></div>
+  <div class="side"><button id="bMode">Mode</button><button id="bAct">Actions</button><button class="talk small" aria-label="Hold to talk">Talk</button></div>
+</main>
+
+<div id="shade" hidden></div>
+<div id="sheet" role="dialog" aria-modal="false" hidden></div>
+<button id="stop">STOP</button>
+<nav id="tabs"><button data-p="home">Home</button><button data-p="map">Map</button><button data-p="more">More</button></nav>
+<div id="toast" role="status" hidden></div>
+<script src="/radar.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

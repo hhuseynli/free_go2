@@ -1809,9 +1809,31 @@ class Controller:
 
 
 # ============================================================================ HTTP
-def serve(ctl, port):
-    page_path = os.path.join(HERE, "wander_ui.html")
+PHONE = {              # the phone app: only these files are served
+    "/": ("phone/index.html", "text/html; charset=utf-8"), "/index.html": ("phone/index.html", "text/html; charset=utf-8"),
+    "/classic": ("wander_ui.html", "text/html; charset=utf-8"),
+    "/app.css": ("phone/app.css", "text/css; charset=utf-8"), "/app.js": ("phone/app.js", "text/javascript; charset=utf-8"),
+    "/radar.js": ("phone/radar.js", "text/javascript; charset=utf-8"), "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
+    "/manifest.webmanifest": ("phone/manifest.webmanifest", "application/manifest+json"),
+    **{"/icon-%s.png" % n: ("phone/icon-%s.png" % n, "image/png") for n in ("180", "192", "512", "maskable")},
+}
 
+
+class TLSServer(ThreadingHTTPServer):
+    """HTTPS. The handshake happens in the thread of that phone, so a slow one does not block the others."""
+    context = None
+
+    def get_request(self):
+        s, addr = super().get_request()
+        s.settimeout(15.0)
+        return self.context.wrap_socket(s, server_side=True, do_handshake_on_connect=False), addr
+
+    def handle_error(self, request, client_address):
+        pass                                      # broken handshakes are normal (http on the https port, phone gone)
+
+
+def serve(ctl, port, tls=None):
+    """tls: (certificate file, key file, port) for a second, encrypted address."""
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -1825,9 +1847,10 @@ def serve(ctl, port):
             self.wfile.write(data)
 
         def do_GET(self):
-            if self.path in ("/", "/index.html"):
-                with open(page_path, "rb") as f:
-                    self._send(200, "text/html; charset=utf-8", f.read())
+            file = PHONE.get(self.path.split("?")[0])
+            if file is not None:
+                with open(os.path.join(HERE, file[0]), "rb") as f:
+                    self._send(200, file[1], f.read())
             elif self.path in ("/api/status", "/api/status?panel=1"):      # ?panel=1: panels opened before 2026-12-22
                 self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
             elif self.path.startswith("/api/map.png"):
@@ -1860,6 +1883,11 @@ def serve(ctl, port):
         def do_POST(self):
             n = int(self.headers.get("Content-Length", 0) or 0)
             ctype = self.headers.get("Content-Type", "")
+            origin = self.headers.get("Origin")
+            if origin and origin != "null" and origin.split("//")[-1] != self.headers.get("Host") or origin == "null":
+                self.close_connection = True      # some other web page open on that phone tries to drive the robot
+                self.send_error(403)
+                return
             if not 0 <= n <= (4_000_000 if self.path == "/api/talk" else 100_000):
                 self.close_connection = True
                 self.send_error(413)
@@ -1887,12 +1915,27 @@ def serve(ctl, port):
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     print("[WEB] http://<jetson-ip>:{}".format(port), flush=True)
+    if tls is not None:
+        import ssl
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(tls[0], tls[1])
+            sec = TLSServer(("0.0.0.0", tls[2]), H)
+        except (OSError, ssl.SSLError) as e:      # a bad certificate must not keep the robot from starting
+            ctl.log("HTTPS is off: {}".format(e))
+            return
+        sec.context, sec.daemon_threads = ctx, True
+        threading.Thread(target=sec.serve_forever, daemon=True).start()
+        print("[WEB] https on port {}".format(tls[2]), flush=True)
 
 
 def main():
     ap = argparse.ArgumentParser(description="Go2: random wandering + control by web panel/remote")
     ap.add_argument("--iface", default="eth0", help="network interface towards the Go2")
     ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--tls-cert", help="certificate file: the app also on https (hold to talk, push messages, full install)")
+    ap.add_argument("--tls-key", help="its private key")
+    ap.add_argument("--tls-port", type=int, default=8443)
     ap.add_argument("--auto", action="store_true", help="start wandering at once")
     ap.add_argument("--speed", type=float, default=0.3, help="wandering speed, m/s")
     ap.add_argument("--manual-speed", type=float, default=0.5, help="joystick speed, m/s")
@@ -1966,7 +2009,7 @@ def main():
     def _on_term(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, _on_term)
-    serve(ctl, args.port)
+    serve(ctl, args.port, (args.tls_cert, args.tls_key, args.tls_port) if args.tls_cert and args.tls_key else None)
     # The Go2's built-in obstacle avoidance blocks forward/backward motion at ~0.3 m - the robot cannot back out of a dead end.
     # Off while the program runs (the planner + safety_filter avoid obstacles), put back as it was on exit.
     avoid_prev = None
