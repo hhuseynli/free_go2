@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>Neo</title>
-<meta name="theme-color" content="#0b0e13">
+<meta name="theme-color" content="#2C2D2F">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -18,15 +18,12 @@
 <div id="lost" role="alert" hidden></div>
 
 <main id="home" class="page">
-  <header><span id="conn" class="conn">Connecting</span><span id="bat" class="bat">--</span></header>
+  <header><img class="logo" src="/logo.webp" alt="NEO Robots"><span id="bat" class="bat">--</span></header>
+  <div class="wave"></div>
+  <span id="conn" class="conn">Connecting</span>
   <section class="hero">
-    <svg class="dog" viewBox="0 0 320 190" aria-hidden="true">
-      <g fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="92" y="62" width="138" height="44" rx="20"/>
-        <path d="M230 74l26-18h26l10 12-6 16h-30"/><path d="M260 56l2-16 12 14"/><path d="M92 72C74 66 64 52 62 36"/>
-        <path d="M116 106l-14 30 12 32"/><path d="M138 106l-8 30 12 32"/><path d="M196 106l-10 30 12 32"/><path d="M216 106l-2 30 12 32"/>
-      </g><circle cx="272" cy="67" r="4.5" fill="var(--acc)"/>
-    </svg>
+    <div class="frame"><svg viewBox="0 0 300 300" aria-hidden="true"><defs><linearGradient id="ew"><stop stop-color="#02FF02"/><stop offset="1" stop-color="#2AFFFF"/></linearGradient></defs>
+      <rect x="20" y="20" width="260" height="260" rx="74" fill="none" stroke="url(#ew)" stroke-width="5"/></svg><img src="/go2.webp" alt=""></div>
     <h1 id="say">Connecting to Neo</h1>
     <p id="sub"></p>
     <button id="go" class="go">GO</button>
@@ -44,6 +41,7 @@
 
 <main id="map" class="page">
   <header><h1>Map</h1></header>
+  <div class="wave"></div>
   <div class="mapwrap"><img id="bigmap" alt="Map of the room"></div>
   <p class="mut">White: obstacle. Grey: free. Blue line: its way. Green: charger. Yellow: Neo.</p>
   <button id="mHome" class="line">Go back and charge</button>
@@ -57,6 +55,7 @@
 
 <main id="more" class="page">
   <header><h1>More</h1></header>
+  <div class="wave"></div>
   <section><h2>Speed</h2>
     <label>Walking by itself <b id="vAuto"></b><input id="sAuto" type="range" min="0.1" max="0.8" step="0.05"></label>
     <label>Joystick <b id="vMan"></b><input id="sMan" type="range" min="0.1" max="0.8" step="0.05"></label>

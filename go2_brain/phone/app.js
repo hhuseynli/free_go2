@@ -1,7 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id), body = document.body;
-const COLORS = { WANDER: "#16a34a", LIFE: "#16a34a", REST: "#6366f1", SHOW: "#a21caf", GREET: "#db2777", COME: "#db2777", FOLLOW: "#0d9488", DOCK: "#d97706",
-  HOME: "#d97706", MANUAL: "#0284c7", REMOTE: "#2563eb", ACTION: "#0891b2", MEASURE: "#64748b", WAITING: "#b45309", STOPPED: "#475569" };
+// badge: Electronic = it does something by itself, Wave = a person drives, white = it waits
+const COLORS = Object.assign(Object.fromEntries("WANDER LIFE REST SHOW GREET COME FOLLOW DOCK HOME ACTION MEASURE".split(" ").map(s => [s, "#02FF02"])), { MANUAL: "#2AFFFF", REMOTE: "#2AFFFF" });
 const SAY = { WANDER: "Exploring the room", LIFE: "Out and about", REST: "Having a rest", SHOW: "Showing off", GREET: "Meeting somebody", COME: "Coming to you",
   FOLLOW: "Following somebody", DOCK: "Getting onto the charger", HOME: "Going back to the charger", MANUAL: "You are driving", REMOTE: "The remote is driving",
   ACTION: "Doing a trick", MEASURE: "Measuring", WAITING: "Waiting", STOPPED: "Standing still" };
@@ -69,7 +69,7 @@ function render(s) {
   }
   if (page() === "more") renderMore(s, busy);
   if (page() === "control") {
-    text($("cState"), s.state); $("cState").style.background = COLORS[s.state] || "#444";
+    text($("cState"), s.state); $("cState").style.color = COLORS[s.state] || "#F1F3F4";
     text($("cInfo"), (s.state === "MANUAL" ? Math.hypot(s.cmd[0], s.cmd[1]).toFixed(2) + " m/s " + (s.notes || []).join(" ") : s.info) || "");
     const back = (s.auto || s.track) && s.resume_in > 0 && (s.state === "WAITING" || s.state === "MANUAL");
     $("chip").hidden = !back; if (back) text($("chip").firstElementChild, "Goes on in " + Math.ceil(s.resume_in) + " s");
