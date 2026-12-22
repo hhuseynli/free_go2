@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="az">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Go2 · Gəzinti + Kamera</title>
+<title>Go2 office robot</title>
 <style>
   :root { --bg:#0f1216; --card:#1a1f26; --line:#2b323c; --fg:#e8ebef; --mut:#8b95a3;
           --acc:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; --man:#a855f7; }
@@ -61,6 +61,8 @@
            background:#232a33; color:var(--fg); cursor:pointer; margin-top:10px; }
   #track.on { border-color:#14b8a6; background:#0f2e2b; color:#99f6e4; }
   #track:disabled { opacity:.45; cursor:not-allowed; }
+  details.more > summary { cursor:pointer; color:var(--mut); font-size:13px; padding:6px 2px; margin-bottom:8px; }
+  details.more[open] > summary { color:var(--fg); }
   #dockBtn { width:100%; padding:12px; font-size:16px; font-weight:700; border-radius:12px; border:2px solid var(--line);
              background:#232a33; color:var(--fg); cursor:pointer; margin-bottom:8px; }
   #dockBtn.on { border-color:#f59e0b; background:#33260f; color:#fde68a; }
@@ -69,128 +71,122 @@
 </head>
 <body>
 <header>
-  <h1>Go2 · Gəzinti + Kamera</h1>
+  <h1>Go2 office robot</h1>
   <span id="state">...</span>
-  <span class="pill" id="p-bat">Batareya <b>-</b></span>
-  <span class="pill">LiDAR <b id="p-lidar">-</b></span>
-  <span class="pill">Qarşı <b id="p-front">-</b></span>
-  <span class="pill" id="p-cam">Kamera <b>-</b></span>
-  <span class="pill warn" id="p-dry" style="display:none">DRY-RUN: robot hərəkət etmir</span>
-  <span class="pill warn" id="p-sim" style="display:none">SİMULYASİYA</span>
+  <span class="pill" id="p-bat">Battery <b>-</b></span>
+  <span class="pill warn" id="p-dry" style="display:none">DRY-RUN: robot does not move</span>
+  <span class="pill warn" id="p-sim" style="display:none">SIMULATION</span>
 </header>
 <main>
   <section>
     <div class="card">
-      <h2>Kamera · rəng və dərinlik <span id="camlabel" class="hint"></span></h2>
-      <img id="video" alt="Kamera: rəng və dərinlik">
+      <h2>Camera <span id="camlabel" class="hint"></span></h2>
+      <img id="video" alt="camera">
       <div id="cinfo"></div>
-      <div class="hint" style="text-align:center">Solda rəng (yaşıl çərçivə: hədəf, narıncı: əli qalxıb) · sağda dərinlik (qırmızı = yaxın) ·
-        izləmə açıqdırsa: əlini ~1 s qaldır → robot səni izləyir, iki əlini 1 s qaldır → buraxır</div>
     </div>
-    <div class="duo">
+    <div class="card">
+      <h2>Map · <span id="maplabel" class="hint"></span></h2>
+      <img id="mapimg" alt="map" style="width:100%;display:block;background:#14181e;border-radius:10px;image-rendering:pixelated">
+      <div class="hint">White: obstacle · grey: seen free · dark: unknown · blue line: planned path · yellow: robot</div>
+      <div class="acts" style="margin-top:8px"><button id="mapReset">Clear map</button></div>
+    </div>
+    <details class="more">
+      <summary>More: LiDAR view, joystick</summary>
       <div class="card">
-        <h2>LiDAR · robotun ətrafı</h2>
+        <h2>LiDAR · around the robot</h2>
         <canvas id="radar" width="520" height="520"></canvas>
         <div id="info"></div>
         <div id="notes"></div>
-        <div class="hint" style="text-align:center">Qırmızı: LiDAR maneələri · narıncı: kamera maneələri · yaşıl: boş sahə · göy: yol</div>
+        <div class="hint" style="text-align:center">Red: LiDAR obstacles · orange: camera obstacles · green: free · blue: path</div>
+      </div>
+      <div class="card" id="simcard" style="display:none">
+        <h2>Simulation map · <span id="simlabel"></span></h2>
+        <canvas id="simmap" width="640" height="480" style="width:100%;display:block;background:#14181e;border-radius:10px"></canvas>
       </div>
       <div class="card">
-        <h2>Xəritə · <span id="maplabel" class="hint"></span></h2>
-        <img id="mapimg" alt="xəritə" style="width:100%;display:block;background:#14181e;border-radius:10px;image-rendering:pixelated">
-        <div class="hint">Ağ: maneə · boz: görülmüş boş yer · tünd: bilinməyən · mavi çalar: getdiyi yerlər ·
-          göy xətt: planlanan yol · yaşıl: hədəf · sarı: robot</div>
-        <div class="acts" style="margin-top:8px"><button id="mapReset">Xəritəni sil</button></div>
-      </div>
-    </div>
-    <div class="card" id="simcard" style="display:none">
-      <h2>Simulyasiya xəritəsi (yuxarıdan) · <span id="simlabel"></span></h2>
-      <canvas id="simmap" width="640" height="480" style="width:100%;display:block;background:#14181e;border-radius:10px"></canvas>
-      <div class="hint">Sarı: robot · göy xətt: keçdiyi yol · bənövşəyi nöqtələr: sol↔sağ titrəmə anları · qırmızı: toqquşma</div>
-    </div>
-    <div class="card">
-      <h2>Əl ilə idarə</h2>
-      <div class="pads">
-        <div>
-          <div class="pad" id="padMove"><div class="knob"></div></div>
-          <div class="pad-label">irəli / geri / yana</div>
+        <h2>Joystick</h2>
+        <div class="pads">
+          <div><div class="pad" id="padMove"><div class="knob"></div></div><div class="pad-label">forward / back / sideways</div></div>
+          <div><div class="pad h" id="padTurn"><div class="knob"></div></div><div class="pad-label">turn</div></div>
         </div>
-        <div>
-          <div class="pad h" id="padTurn"><div class="knob"></div></div>
-          <div class="pad-label">dönmə</div>
+        <div class="keys">
+          <kbd>W</kbd><kbd>S</kbd> fwd/back · <kbd>A</kbd><kbd>D</kbd> sideways · <kbd>Q</kbd><kbd>E</kbd> turn ·
+          <kbd>Space</kbd> STOP · <kbd>G</kbd> wander · <kbd>T</kbd> follow
         </div>
       </div>
-      <div class="keys">
-        <kbd>W</kbd><kbd>S</kbd> irəli/geri · <kbd>A</kbd><kbd>D</kbd> yana · <kbd>Q</kbd><kbd>E</kbd> / <kbd>←</kbd><kbd>→</kbd> dönmə ·
-        <kbd>Space</kbd> STOP · <kbd>G</kbd> gəzinti aç/bağla · <kbd>T</kbd> izləmə aç/bağla
-      </div>
-    </div>
+    </details>
   </section>
   <aside>
     <button id="stop">STOP</button>
     <div class="card">
-      <button id="auto">Gəzinti: -</button>
-      <button id="track" disabled>İzləmə: -</button>
-      <div class="hint">Gəzinti və izləmə eyni anda işləmir. Joystiki və ya pultu buraxanda robot <b id="resume">3</b> s sonra
-        əvvəlki rejimə qayıdır.</div>
+      <button id="auto">Wander: -</button>
+      <button id="track" disabled>Follow: -</button>
     </div>
     <div class="card">
-      <h2>Sürət</h2>
-      <label class="sl">Gəzinti / izləmə: <b id="v-auto">0.30</b> m/s<input type="range" id="s-auto" min="0.1" max="0.8" step="0.05" value="0.3"></label>
-      <label class="sl">Joystik: <b id="v-man">0.50</b> m/s<input type="range" id="s-man" min="0.1" max="0.8" step="0.05" value="0.5"></label>
-      <label class="chk"><input type="checkbox" id="guard" checked> Joystikdə maneə qoruması</label>
-      <label class="chk"><input type="checkbox" id="camobs" checked> Kamera nöqtələri də maneə sayılsın</label>
-    </div>
-    <div class="card">
-      <h2>Əmrlər</h2>
+      <h2>Actions</h2>
       <div class="acts">
-        <button data-act="qalx">Qalx</button>
-        <button data-act="otur">Otur</button>
-        <button data-act="salam">Salam</button>
-        <button data-act="stretch">Gərnəş</button>
+        <button data-act="qalx">Stand up</button>
+        <button data-act="otur">Sit</button>
+        <button data-act="salam">Hello</button>
+        <button data-act="stretch">Stretch</button>
       </div>
-      <div class="acts" id="sounds"></div>
-      <div class="acts"><button id="cardBtn">🎴 Kart ver</button></div>
-      <div class="row"><span>Kart verici</span><span id="c-card">-</span></div>
+      <div class="acts" id="sounds" style="margin-top:8px"></div>
+      <div class="acts" style="margin-top:8px"><button id="cardBtn">🎴 Give card</button></div>
+      <div class="row"><span>Dispenser</span><span id="c-card">-</span></div>
     </div>
     <div class="card">
-      <h2>Dok · kölgə rejimi (robot hərəkət etmir)</h2>
-      <button id="dockBtn">Dok kölgəsi: bağlı</button>
-      <div class="row"><span>Vəziyyət</span><span id="d-st">-</span></div>
-      <div class="row"><span>Tag · divar</span><span id="d-see">-</span></div>
-      <div class="row"><span>Qalıb: irəli · yana · dönmə</span><span id="d-err">-</span></div>
-      <div class="row"><span>Əmr olardı vx / vy / wz</span><span id="d-cmd">-</span></div>
-      <div class="row"><span>Öyrədilib</span><span id="d-teach">-</span></div>
+      <h2>Docking · shadow (no motion)</h2>
+      <button id="dockBtn">Docking shadow: off</button>
+      <div class="row"><span>Status</span><span id="d-st">-</span></div>
+      <div class="row"><span>Still to go</span><span id="d-err">-</span></div>
+      <details class="more"><summary>details</summary>
+        <div class="row"><span>Tag · wall</span><span id="d-see">-</span></div>
+        <div class="row"><span>Would send vx / vy / wz</span><span id="d-cmd">-</span></div>
+        <div class="row"><span>Taught</span><span id="d-teach">-</span></div>
+      </details>
     </div>
     <div class="card">
-      <h2>Kamera</h2>
-      <div class="row"><span>Vəziyyət</span><span id="c-ok">-</span></div>
-      <div class="row"><span>FPS · emal · aşkarlama</span><span id="c-fps">-</span></div>
-      <div class="row"><span>Görünən insan</span><span id="c-people">-</span></div>
-      <div class="row"><span>İzləmə</span><span id="c-track">-</span></div>
-      <div class="row"><span>Hədəfə məsafə</span><span id="c-dist">-</span></div>
-      <div class="row"><span>Əyilmə / hündürlük</span><span id="c-pose">-</span></div>
-      <div class="row"><span>Maneə nöqtələri (kamera)</span><span id="c-obs">-</span></div>
-    </div>
-    <div class="card">
-      <h2>Vəziyyət</h2>
-      <div class="row"><span>Hərəkət servisi</span><span id="r-mm">-</span></div>
-      <div class="row"><span>Sport rejimi</span><span id="r-sm">-</span></div>
-      <div class="row"><span>Əmr vx / vy / wz</span><span id="r-cmd">-</span></div>
-      <div class="row"><span>Dövr</span><span id="r-loop">-</span></div>
-      <div class="row" id="r-sim-row" style="display:none"><span>Sim</span><span id="r-sim">-</span></div>
-    </div>
-    <div class="card">
-      <h2>Hadisələr</h2>
+      <h2>Events</h2>
       <div id="events"></div>
     </div>
+    <details class="more">
+      <summary>More: speed, diagnostics</summary>
+      <div class="card">
+        <h2>Speed</h2>
+        <label class="sl">Wander / follow: <b id="v-auto">0.30</b> m/s<input type="range" id="s-auto" min="0.1" max="0.8" step="0.05" value="0.3"></label>
+        <label class="sl">Joystick: <b id="v-man">0.50</b> m/s<input type="range" id="s-man" min="0.1" max="0.8" step="0.05" value="0.5"></label>
+        <label class="chk"><input type="checkbox" id="guard" checked> Obstacle guard for the joystick</label>
+        <label class="chk"><input type="checkbox" id="camobs" checked> Camera points count as obstacles</label>
+        <div class="hint">After the joystick or remote is released, the robot goes back to its mode after <b id="resume">3</b> s.</div>
+      </div>
+      <div class="card">
+        <h2>Diagnostics</h2>
+        <div class="row"><span>LiDAR</span><span class="pill"><b id="p-lidar">-</b></span></div>
+        <div class="row"><span>Free ahead</span><span class="pill"><b id="p-front">-</b></span></div>
+        <div class="row"><span>Camera</span><span class="pill" id="p-cam"><b>-</b></span></div>
+        <div class="row"><span>Camera state</span><span id="c-ok">-</span></div>
+        <div class="row"><span>FPS · processing · detection</span><span id="c-fps">-</span></div>
+        <div class="row"><span>People seen</span><span id="c-people">-</span></div>
+        <div class="row"><span>Follow</span><span id="c-track">-</span></div>
+        <div class="row"><span>Target distance</span><span id="c-dist">-</span></div>
+        <div class="row"><span>Camera tilt / height</span><span id="c-pose">-</span></div>
+        <div class="row"><span>Camera obstacle points</span><span id="c-obs">-</span></div>
+        <div class="row"><span>Motion service</span><span id="r-mm">-</span></div>
+        <div class="row"><span>Sport mode</span><span id="r-sm">-</span></div>
+        <div class="row"><span>Command vx / vy / wz</span><span id="r-cmd">-</span></div>
+        <div class="row"><span>Loop</span><span id="r-loop">-</span></div>
+        <div class="row" id="r-sim-row" style="display:none"><span>Sim</span><span id="r-sim">-</span></div>
+      </div>
+    </details>
   </aside>
 </main>
 <div id="toast"></div>
-<div id="conn">Jetson ilə əlaqə yoxdur...<br><small>Robot joystik siqnalı gəlmədikdə özü dayanır.</small></div>
+<div id="conn">No connection to the Jetson...<br><small>The robot stops by itself when joystick signals stop.</small></div>
 <script>
 const $ = id => document.getElementById(id);
-const STATE_COLORS = { "İZLƏMƏ":"#0d9488", "GƏZİNTİ":"#16a34a", "ƏL İLƏ":"#9333ea", "PULT":"#2563eb", "GÖZLƏYİR":"#d97706", "DAYANIB":"#4b5563", "ƏMR":"#0891b2" };
+const STATE_COLORS = { "FOLLOW":"#0d9488", "WANDER":"#16a34a", "MANUAL":"#9333ea", "REMOTE":"#2563eb", "WAITING":"#d97706", "STOPPED":"#4b5563", "ACTION":"#0891b2" };
+// wander.py still sends Azerbaijani state names: shown in English here
+const STATE_EN = { "İZLƏMƏ":"FOLLOW", "GƏZİNTİ":"WANDER", "ƏL İLƏ":"MANUAL", "PULT":"REMOTE", "GÖZLƏYİR":"WAITING", "DAYANIB":"STOPPED", "ƏMR":"ACTION" };
 let st = null, failCount = 0;
 
 async function post(path, body) {
@@ -223,7 +219,7 @@ async function poll() {
 function render(s) {
   if (!s || !s.state) return;
   st = s;
-  const e = $("state"); e.textContent = s.state; e.style.background = STATE_COLORS[s.state] || "#333";
+  const e = $("state"), sn = STATE_EN[s.state] || s.state; e.textContent = sn; e.style.background = STATE_COLORS[sn] || "#333";
   $("info").textContent = s.info || "";
   $("notes").textContent = (s.notes || []).join(" · ");
   refreshMap(s);
@@ -234,43 +230,43 @@ function render(s) {
       b.onclick = () => post("/api/sound", { name: n }); sb.appendChild(b); });
   }
   const dk = s.dock || {on:false}, db = $("dockBtn");
-  db.classList.toggle("on", !!dk.on); db.textContent = "Dok kölgəsi: " + (dk.on ? "AÇIQ" : "bağlı");
+  db.classList.toggle("on", !!dk.on); db.textContent = "Docking shadow: " + (dk.on ? "ON" : "off");
   if (!dk.on) { ["d-st","d-see","d-err","d-cmd","d-teach"].forEach(i => $(i).textContent = "-"); }
   else {
-    const p = dk.plan || {}, cm = v => (v * 100).toFixed(0) + " sm";
-    $("d-st").textContent = dk.err ? ("XƏTA: " + dk.err) : !p.ok ? p.why : p.at_dock ? "✅ YERİNDƏDİR (burada uzanardı)" : "yola düşərdi";
-    $("d-see").textContent = (dk.tag ? dk.tag.side.toFixed(0) + " px" : "tag yox") + " · "
-      + (dk.wall ? dk.wall.dist.toFixed(3) + " m, " + dk.wall.yaw_deg.toFixed(1) + "°, " + dk.wall.inliers + " nqt" : "divar yox");
-    $("d-err").textContent = p.ok ? (cm(p.e_d) + " · " + (p.e_l >= 0 ? "sola " : "sağa ") + cm(Math.abs(p.e_l))
-      + " · " + (p.e_yaw >= 0 ? "sola " : "sağa ") + Math.abs(p.e_yaw).toFixed(1) + "°") : "-";
+    const p = dk.plan || {}, cm = v => (v * 100).toFixed(0) + " cm";
+    $("d-st").textContent = dk.err ? ("ERROR: " + dk.err) : !p.ok ? p.why : p.at_dock ? "✅ IN PLACE (would lie down here)" : "would drive to the dock";
+    $("d-see").textContent = (dk.tag ? dk.tag.side.toFixed(0) + " px" : "no tag") + " · "
+      + (dk.wall ? dk.wall.dist.toFixed(3) + " m, " + dk.wall.yaw_deg.toFixed(1) + "°, " + dk.wall.inliers + " pts" : "no wall");
+    $("d-err").textContent = p.ok ? ("fwd " + cm(p.e_d) + " · " + (p.e_l >= 0 ? "left " : "right ") + cm(Math.abs(p.e_l))
+      + " · turn " + (p.e_yaw >= 0 ? "left " : "right ") + Math.abs(p.e_yaw).toFixed(1) + "°") : "-";
     $("d-cmd").textContent = p.ok ? p.cmd.map(v => v.toFixed(2)).join(" / ") : "-";
     $("d-teach").textContent = dk.teach || "-";
   }
   const cd = s.card, cb = $("cardBtn");
-  if (!cd) { $("c-card").textContent = "yoxdur"; cb.disabled = true; }
+  if (!cd) { $("c-card").textContent = "not connected"; cb.disabled = true; }
   else {
-    const dv = cd.device || {}, ph = {idle: "hazır", queued: "növbədə", dispensing: "verilir", waiting_take: "götürülməsini gözləyir"}[cd.phase] || cd.phase;
-    const last = cd.last ? " · son: " + cd.last.result + (cd.last.taken === true ? " (götürüldü)" : cd.last.taken === false ? " (götürülmədi)" : "") : "";
-    $("c-card").textContent = (cd.online === false ? "ƏLAQƏ YOXDUR" : cd.online ? "onlayn" : "?")
-      + (cd.online ? " · " + ph + (dv.cards_available === false ? " · KARTLAR BİTİB" : "") : "") + last;
+    const dv = cd.device || {}, ph = {idle: "ready", queued: "queued", dispensing: "dispensing", waiting_take: "waiting to be taken"}[cd.phase] || cd.phase;
+    const last = cd.last ? " · last: " + cd.last.result + (cd.last.taken === true ? " (taken)" : cd.last.taken === false ? " (not taken)" : "") : "";
+    $("c-card").textContent = (cd.online === false ? "OFFLINE" : cd.online ? "online" : "?")
+      + (cd.online ? " · " + ph + (dv.cards_available === false ? " · OUT OF CARDS" : "") : "") + last;
     cb.disabled = !cd.online || cd.phase !== "idle";
   }
   const bat = $("p-bat"); bat.querySelector("b").textContent = s.battery == null ? "-" : s.battery + "%" + (s.charging ? " ⚡" : "");
   bat.title = s.battery_ma == null ? "" : (s.battery_ma / 1000).toFixed(1) + " A";
   bat.className = "pill" + (s.battery != null && s.battery < 20 ? " bad" : "");
-  $("p-lidar").textContent = s.lidar ? s.lidar + " nöqtə" : "YOXDUR";
+  $("p-lidar").textContent = s.lidar ? s.lidar + " pts" : "NONE";
   $("p-lidar").parentElement.className = "pill" + (s.lidar ? "" : " bad");
   $("p-front").textContent = s.front == null ? "-" : s.front.toFixed(2) + " m";
   $("p-dry").style.display = s.dry_run ? "" : "none";
   $("p-sim").style.display = s.sim ? "" : "none";
-  const a = $("auto"); a.textContent = "Gəzinti: " + (s.auto ? "AÇIQ" : "BAĞLI"); a.className = s.auto ? "on" : "";
+  const a = $("auto"); a.textContent = "Wander: " + (s.auto ? "ON" : "OFF"); a.className = s.auto ? "on" : "";
   $("resume").textContent = s.resume_after;
   $("r-mm").textContent = s.motion_mode || "-";
   $("r-sm").textContent = s.sport_mode == null ? "-" : s.sport_mode;
   $("r-cmd").textContent = s.cmd.map(v => v.toFixed(2)).join(" / ");
   $("r-loop").textContent = s.loop_ms + " ms";
   if (s.sim) { $("r-sim-row").style.display = ""; $("r-sim").textContent =
-      `x ${s.sim.x} y ${s.sim.y} · ${s.sim.odo} m · toqquşma ${s.sim.collisions}`; }
+      `x ${s.sim.x} y ${s.sim.y} · ${s.sim.odo} m · collisions ${s.sim.collisions}`; }
   if (!sliding) {
     $("s-auto").max = $("s-man").max = s.max_speed;
     $("s-auto").value = s.auto_speed; $("v-auto").textContent = s.auto_speed.toFixed(2);
@@ -303,19 +299,19 @@ function renderCam(s) {
   pc.querySelector("b").textContent = !c ? "YOXDUR" : (c.age == null || c.age > 1 ? "gecikir" : c.fps.toFixed(0) + " fps");
   pc.className = "pill" + (!c || c.age == null || c.age > 1 ? " bad" : "");
   tb.disabled = !(c && c.detector);
-  tb.textContent = "İzləmə: " + (s.track ? "AÇIQ" : "BAĞLI") + (c && !c.detector ? " (model yoxdur)" : (!c ? " (kamera yoxdur)" : ""));
+  tb.textContent = "Follow: " + (s.track ? "ON" : "OFF") + (c && !c.detector ? " (no model)" : (!c ? " (no camera)" : ""));
   tb.className = s.track ? "on" : "";
   {
-    $("cinfo").textContent = !c ? "Kamera qoşulmayıb" : (s.track ? (c.msg || "") + (c.dist != null ? " · " + c.dist.toFixed(2) + " m" : "")
-                                                         : "İzləmə bağlıdır — yalnız baxış");
+    $("cinfo").textContent = !c ? "Camera not connected" : (s.track ? (c.msg || "") + (c.dist != null ? " · " + c.dist.toFixed(2) + " m" : "")
+                                                         : "");
     $("camlabel").textContent = c && c.people ? "· " + c.people + " insan" : "";
-    $("c-ok").textContent = !c ? "yoxdur" : (c.age == null ? "kadr gözlənilir" : (c.age > 1 ? "gecikir (" + c.age + " s)" : "işləyir"));
+    $("c-ok").textContent = !c ? "none" : (c.age == null ? "waiting for a frame" : (c.age > 1 ? "late (" + c.age + " s)" : "working"));
     $("c-fps").textContent = c ? `${c.fps} · ${c.proc_ms} ms · ${c.detector ? c.det_ms + " ms" : "model yoxdur"}` : "-";
     $("c-people").textContent = c && c.people != null ? c.people : "-";
-    $("c-track").textContent = s.track ? (c.state || "-") + (c.msg ? " · " + c.msg : "") : "bağlı";
+    $("c-track").textContent = s.track ? (c.state || "-") + (c.msg ? " · " + c.msg : "") : "off";
     $("c-dist").textContent = c && c.dist != null ? c.dist.toFixed(2) + " m" : "-";
     $("c-pose").textContent = c && c.pitch != null ? c.pitch + "° / " + c.height + " m" : "-";
-    $("c-obs").textContent = c && c.n_obs != null ? c.n_obs + (s.cam_obs ? "" : " (istifadə olunmur)") : "-";
+    $("c-obs").textContent = c && c.n_obs != null ? c.n_obs + (s.cam_obs ? "" : " (not used)") : "-";
   }
   syncStream();
 }
@@ -325,7 +321,7 @@ const trail = [], jitterMarks = [], hitMarks = [];
 let lastSign = 0, signTimes = [], lastHits = 0;
 function drawSim(s) {
   const m = s.sim; $("simcard").style.display = "";
-  $("simlabel").textContent = `${m.odo} m · toqquşma ${m.collisions} · titrəmə ${jitterMarks.length}`;
+  $("simlabel").textContent = `${m.odo} m · collisions ${m.collisions} · jitter ${jitterMarks.length}`;
   const last = trail[trail.length - 1];
   if (!last || Math.hypot(last[0] - m.x, last[1] - m.y) > 0.03) trail.push([m.x, m.y]);
   if (trail.length > 3000) trail.shift();
@@ -488,8 +484,8 @@ function doStop() { keys.clear(); post("/api/stop"); }
 function toggleAuto() { post("/api/auto", { on: !(st && st.auto) }); }
 function toggleTrack() {
   const on = !(st && st.track);
-  if (on && !confirm("İzləmə: robot əlini qaldıran insanın arxasınca özü hərəkət edəcək.\n" +
-                     "Pulta/joystikə toxunmaq və ya STOP onu dərhal dayandırır. Açılsın?")) return;
+  if (on && !confirm("Follow: the robot will walk after the person who raises a hand.\n" +
+                     "Touching the remote/joystick or STOP stops it at once. Turn on?")) return;
   post("/api/track", { on });
 }
 $("track").onclick = toggleTrack;
@@ -515,9 +511,9 @@ function refreshMap(s) {
   img.onload = img.onerror = () => { mapLoading = false; };
   img.src = "/api/map.png?v=" + s.map_v;
   const n = s.nav || {};
-  $("maplabel").textContent = n.goal ? "hədəf (" + n.goal.join(", ") + ")" : "";
+  $("maplabel").textContent = n.goal ? "goal (" + n.goal.join(", ") + ")" : "";
 }
-$("mapReset").onclick = () => { if (confirm("Xəritə silinsin?")) post("/api/map/reset"); };
+$("mapReset").onclick = () => { if (confirm("Clear the map?")) post("/api/map/reset"); };
 $("cardBtn").onclick = () => post("/api/card", {});
 $("dockBtn").onclick = () => post("/api/dock_shadow", {on: !$("dockBtn").classList.contains("on")});
 document.querySelectorAll("[data-act]").forEach(b => b.onclick = () => post("/api/action", { name: b.dataset.act }));
