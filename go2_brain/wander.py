@@ -51,6 +51,7 @@ import homing
 import mapfind
 import measure
 import dock_space
+import undock
 
 from nav import ROBOT_HALF_LEN, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
 from gridnav import FP_OUTLINE, GridMap, GridWanderer, MapLock, check_cmd
@@ -73,6 +74,7 @@ ACTIONS = {
     "hello": ("Hello", 5.0, False),
     "stretch": ("Stretch", 6.0, False),
 }
+UNDOCK_SOC = 90        # %, then it leaves the charger and goes on wandering
 
 
 def clip(v, lo, hi):
@@ -134,6 +136,11 @@ class Controller:
         self.pad = homing.Pad(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "dock.json"), self.log)
         self.home = None                   # homing.Homing while going back to the charger
         self.low_since = None
+        self.low_tries = 0
+        self.roam = False                  # wandering was wanted: go on with it after charging
+        self.leave_since = self.lost_since = None      # charged / charge lost since
+        self.leaving = False               # getting off the charger, also between two tries
+        self.leave_next = 0.0
         self.block_log_t = 0.0
         self.dock_alone = False            # docking started by its own button, not on the way home
         self.home_blind = self.dock_blind = None
@@ -249,6 +256,8 @@ class Controller:
         if joy_on:
             self.last_manual = now
         resume_at = max(self.last_manual, self.last_remote, self.busy_until) + a.resume_after
+        if auto:
+            self.roam = True
 
         charging = self.robot.charging()
         if pose is not None and view is not None and not self.map_pending and pose[3] == self.grid.src:
@@ -259,7 +268,13 @@ class Controller:
             self.home_wanted = False
         elif self.home_wanted and self.finder is None and self.pad.pose is not None and self._go_home() is None:
             self.home_wanted = False
-        self._check_low_battery(auto, charging, now)
+        if charging:
+            self.low_tries = 0
+        standing_by = (self.roam and not track and not lying and not remote and not joy_on and not busy
+                       and now - max(self.last_manual, self.last_remote) > 10.0
+                       and not any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)))
+        self._check_low_battery(auto or standing_by, charging, now)
+        self._check_leave(charging, lying, remote or joy_on or busy, now)
         if self.dock_alone and self.dockrun is not None and not self.dockrun.active():
             self.dock_alone = False            # could not dock from where it was started: go to the charger on the map
             if self.dockrun.phase == "failed" and self.dockrun.result.startswith(homing.Homing.RETRY):
@@ -365,6 +380,8 @@ class Controller:
             else:
                 state, info = "STOPPED", "Wandering is off - drive with the joystick or the remote"
 
+        if isinstance(dr, undock.Undock) and self.leaving and not dr.active():
+            self._left(dr, now)
         if dr is not None and dr.phase == "docked" and not remote:
             with self.cmd_lock:
                 if dr is self.dockrun:
@@ -701,6 +718,7 @@ class Controller:
                 "nav": self.gw.debug() if self.view is not None else self.wanderer.debug(),
                 "grid": self._viz(self.view, self.pose) if self.view is not None else None,
                 "map_v": self.grid.version,
+                "roam": self.roam, "undock_soc": getattr(self.args, "undock_soc", UNDOCK_SOC),
             }
 
     # ------------------------------------------------------------ dock (shadow)
@@ -814,10 +832,65 @@ class Controller:
             return
         if self.low_since is None:
             self.low_since = now
-        if now - self.low_since >= 10.0:
-            self.low_since = now + 50.0        # ask again in a minute if it could not start
+        if now - self.low_since >= min(10.0 * 2 ** self.low_tries, 300.0):     # longer after every trip that failed
             err = self._go_home()
+            self.low_since = now + 50.0        # ask again in a minute if it could not start
+            if err is None:
+                self.low_tries = min(self.low_tries + 1, 6)
             self.log("Battery %d%%: " % soc + (err or "going back to the charger by itself"))
+
+    # ------------------------------------------------------------ off the charger again
+    def _check_leave(self, charging, lying, busy, now):
+        """Charged: get off the pad and go on wandering. The charge current is gone although it is not full: off and dock again."""
+        if not self.roam or self.args.dry_run or any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)):
+            self.leave_since = self.lost_since = None
+            return
+        soc, limit = getattr(self.robot, "battery", None), getattr(self.args, "undock_soc", UNDOCK_SOC)
+        dr = self.dockrun
+        docked = dr is not None and dr.phase == "docked"
+        if self.leaving:
+            if now >= self.leave_next and not busy:
+                self._start_undock("Trying again", now)
+            return
+        full = lying and soc is not None and soc >= limit and (charging is True or docked)
+        lost = lying and docked and charging is False and not full
+        self.leave_since = (self.leave_since or now) if full else None
+        self.lost_since = (self.lost_since or now) if lost else None
+        if busy:
+            return
+        if full and now - self.leave_since >= 10.0:
+            self._start_undock("Charged to %d%%" % soc, now)
+        elif lost and now - self.lost_since >= 60.0:
+            self.log("The charge current is gone - getting up to dock again")
+            self._start_undock("No charge current", now)
+
+    def _start_undock(self, why, now):
+        self._dock_sensors()
+        self._dock_action("lidar_on")
+        with self.cmd_lock:
+            with self.lock:
+                if not self.roam:                   # STOP came in between
+                    return
+                self.auto = False                   # on again when it is off the pad
+                self.gen += 1
+            self.leaving, self.leave_since, self.lost_since = True, None, None
+            self.dockrun = undock.Undock(now, log=self.log, why=why)
+
+    def _left(self, dr, now):
+        if dr.phase == "left":
+            self.leaving = False
+            if dr.why == "No charge current":
+                self.log(self._go_home() or "Docking again")
+            with self.lock:
+                if self.roam and not (self.home is not None and self.home.active()):
+                    self.auto = True
+        elif dr.result.startswith("Aborted"):
+            self.leaving = False
+        else:
+            self.leave_next = now + 60.0
+            dr.result += ". Next try in a minute"
+            self.log(dr.result)
+            self.dockrun = None
 
     def _home_step(self, home, dr, obs, view, pose, lying, speed, now):
         if home.phase == "dock":
@@ -1014,7 +1087,8 @@ class Controller:
             self.dock_info = "Charge stopped" if charging is False else "Charge unknown"
         else:
             self.dock_info = "Charging confirmed"
-        off = charging is True and now - dr.since > 10.0 and soc is not None and soc < 85
+        off = (charging is True and now - dr.since > 10.0 and soc is not None and getattr(self.args, "lidar_off_charging", False)
+               and soc < min(85, getattr(self.args, "undock_soc", UNDOCK_SOC) - 5))
         if off != dr.lidar_off:
             self._dock_action("lidar_off" if off else "lidar_on")
             dr.lidar_off = off
@@ -1062,7 +1136,7 @@ class Controller:
                 self._set_track(False, "wandering switched on")
             with self.lock:
                 changed = self.auto != on
-                self.auto = on
+                self.auto = self.roam = on
                 if not on:
                     self.gen += 1
             if not on:
@@ -1078,6 +1152,7 @@ class Controller:
             if on:
                 with self.lock:
                     was_auto, self.auto = self.auto, False
+                    self.roam = False
                 if was_auto:
                     self.log("Wandering OFF (following is switched on)")
             self._set_track(on, "veb panel")
@@ -1088,7 +1163,7 @@ class Controller:
         elif path == "/api/stop":
             self._set_track(False, None)
             with self.lock:
-                self.auto = False
+                self.auto = self.roam = self.leaving = False
                 self.joy, self.joy_t = (0.0, 0.0, 0.0), 0.0
                 self.gen += 1
             with self.cmd_lock:
@@ -1188,7 +1263,7 @@ class Controller:
             self.busy_name = label
             self.joy, self.joy_t = (0.0, 0.0, 0.0), 0.0
             if disable_auto:
-                self.auto = False
+                self.auto = self.roam = False
         if disable_auto:
             self._set_track(False, None)
         with self.cmd_lock:
@@ -1316,6 +1391,9 @@ def main():
     ap.add_argument("--cam-x", type=float, default=0.30, help="how far the camera is ahead of the body centre, m")
     ap.add_argument("--volume", type=int, default=None,
                     help="Go2 speaker volume 0-10, only at the start (the robot beeps when it changes); untouched if not given")
+    ap.add_argument("--undock-soc", type=int, default=UNDOCK_SOC, help="leave the charger at this battery level, %%")
+    ap.add_argument("--lidar-off-charging", action="store_true",
+                    help="LiDAR off while charging. It loses its place on the map then and may not dare to back off the pad")
     ap.add_argument("--no-audio", action="store_true", help="do not use the Go2 speaker")
     ap.add_argument("--dispenser-host", default="carddispenser.local", help="address of the card dispenser (ESP32)")
     ap.add_argument("--no-dispenser", action="store_true", help="do not use the card dispenser")

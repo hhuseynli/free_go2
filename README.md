@@ -108,3 +108,9 @@ cd ~/free_go2/go2_brain
 - The Go2's built-in obstacle avoidance (ObstaclesAvoid) is switched OFF while wander.py runs (it blocks forward and
   backward motion at ~0.3 m, so the robot could not get out of a dead end); it is put back as it was when the program stops.
   To leave it on: `./run_wander.sh --keep-builtin-avoid`.
+
+## Charging cycle
+
+- Charged to 90% (`--undock-soc`): it stands up, backs off the pad and goes on wandering, if wandering was on before. STOP, Sit and "Wander OFF" cancel that.
+- The LiDAR now stays on while charging, because switching it off loses the place on the map. Old behaviour: `--lidar-off-charging`.
+- Below 25% it tries the way home again (with growing pauses) after a trip was interrupted, for example by the remote.

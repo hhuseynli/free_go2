@@ -1,0 +1,123 @@
+"""Getting off the charger and wandering on. No network, no robot."""
+import math
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+import wander
+from test_homing import Clock, make
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        p = patch("time.monotonic", self.clock)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def world(self, start=(0., 0., 0.), battery=60):
+        ctl, r = make("room", [(0., 0.), (-2., -1.), (2., -2.), (0., 1.5), (-2., .2)], start, (-3.3, .2, math.pi), battery)
+        r.state = SimpleNamespace(body_height=.32, mode=0, imu_state=SimpleNamespace(rpy=[0, 0, 0]))
+        r.age = lambda t: 0.
+        r._cloud_t = r.lidar_pose_t = r.state_t = 0.
+        ctl._dock_action = Mock()
+        ctl.dock_sens = Mock()
+        ctl.dock_sens.latest.return_value = ([], "")
+        ctl.audio = Mock()
+        ctl.audio.status.return_value = {"names": ["bark_1", "yes_1", "no_1", "happy_1"]}
+        return ctl, r
+
+    def go(self, ctl, secs, until=lambda: False):
+        t0 = self.clock.t
+        while self.clock.t - t0 < secs and not until():
+            self.clock.t += .1
+            ctl.step(self.clock.t)
+
+
+class ChargeCycleTest(Base):
+    def on_the_pad(self, soc):
+        ctl, r = self.world((-2.6, .2, math.pi), soc)
+        scan, pose = r.take_clouds, r.pose                       # undocking wants the real LiDAR as the source
+        r.take_clouds = lambda: [(p, q[:3] + ("lidar",)) for p, q in scan()]
+        r.pose = lambda: pose()[:3] + ("lidar",)
+        ctl.grid.src = ctl.pad.src = "lidar"
+        ctl.lock_map.src = "lidar"
+        r.lying = True
+        r.charging = lambda: r.lying
+        act = r.action
+
+        def action(name):
+            if name in ("recovery", "standdown"):
+                r.lying = name == "standdown"
+                r.state.body_height = .1 if r.lying else .32
+            return act(name)
+        r.action = action
+        r.state.body_height = .1
+        ctl.dockrun = SimpleNamespace(phase="docked", active=lambda: False, since=self.clock.t, lidar_off=False, started=0., result="")
+        return ctl, r
+
+    def test_leaves_when_charged_and_wanders_on(self):
+        ctl, r = self.on_the_pad(89)
+        ctl.roam = True
+        self.go(ctl, 30)
+        self.assertEqual(r.actions, [])                          # not yet
+        r.battery = 90
+        self.go(ctl, 60, lambda: ctl.auto)
+        self.assertEqual(r.actions, ["recovery", "balancestand"])
+        self.assertTrue(ctl.auto)
+        self.assertGreater(r.x, -2.2)
+        self.assertEqual(r.collisions, 0)
+        self.go(ctl, 5)
+        self.assertEqual(ctl.state, "WANDER")
+
+    def test_stays_when_nobody_wanted_it_to_wander(self):
+        ctl, r = self.on_the_pad(100)
+        self.go(ctl, 60)
+        self.assertEqual(r.actions, [])
+
+    def test_stop_and_remote_while_leaving(self):
+        for how in ("stop", "remote"):
+            ctl, r = self.on_the_pad(95)
+            ctl.roam = True
+            self.go(ctl, 30, lambda: ctl.leaving)
+            self.go(ctl, 1)
+            if how == "stop":
+                ctl.api("/api/stop", {})
+            else:
+                r.remote = True
+            self.go(ctl, 1)
+            r.remote = False
+            x = r.x
+            self.go(ctl, 90)
+            self.assertFalse(ctl.leaving or ctl.auto)
+            self.assertAlmostEqual(r.x, x, delta=.02)
+
+    def test_waits_for_whoever_stands_behind(self):
+        ctl, r = self.on_the_pad(95)
+        ctl.roam = True
+        i, j = ctl.grid.cell(-2.1, .2)
+        ctl._start_undock("test", self.clock.t)
+        with patch.object(wander.undock.Undock, "_free", return_value=(.1, .1)):
+            self.go(ctl, 30)
+            self.assertAlmostEqual(r.x, -2.6, delta=.02)
+        self.go(ctl, 20, lambda: ctl.auto)
+        self.assertTrue(ctl.auto)
+
+    def test_goes_home_again_after_somebody_touched_the_remote(self):
+        ctl, r = self.world(battery=20)
+        ctl._start_dock = lambda: "waiting"
+        ctl.auto = True
+        self.go(ctl, 30, lambda: ctl.home is not None)
+        r.remote = True
+        self.go(ctl, 1)
+        r.remote = False
+        first = ctl.home
+        self.assertFalse(first.active())
+        self.go(ctl, 60, lambda: ctl.home is not first)
+        self.assertTrue(ctl.home is not first and ctl.home.active())
+
+
+if __name__ == "__main__":
+    unittest.main()
