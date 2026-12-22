@@ -1,17 +1,16 @@
 """
-Docking: compare the live view (front-camera tag + LiDAR wall) with the taught one (dock/dock_teach.json)
-and work out how the robot would have to move to get back to the taught spot.
+Docking from the AprilTag alone (front camera). The LiDAR wall is not used: at 2+ m its fit jumped by
++-40 cm / +-10 deg between frames (2026-12-22 run), and the user wants the tag to decide.
 
-SHADOW ONLY for now: nothing here sends motion. wander.py shows the result on the panel.
-
-Geometry (body frame: x forward, y left, metres):
-  wall   line n.p = D from the LiDAR; n points from the robot to the wall (dock_teach.fit_wall)
-  tag    ray from the front camera (CAM_X ahead of the body centre) at bearing b = atan((W/2 - cx) / FOCAL_PX);
-         where it meets the wall is the tag point p; its coordinate along the wall direction t = (-n_y, n_x)
-         is l = t.p
-  move   to get back: translate (D - D0) * n + (l - l0) * t, turn (yaw - yaw0)   [0 = taught]
-The taught and the live view go through the same camera model, so an uncalibrated focal length or CAM_X
-changes the path a little but not where it ends.
+Geometry (body frame: x forward, y left, metres), from the tag's four corners (solvePnP, iterative):
+  n      the tag's normal, pointing from the robot into the tag (= into the wall)
+  p      the tag centre;  D = n.p (distance to the tag's plane),  l = t.p with t = (-n_y, n_x) (sideways)
+  yaw    angle of n against the robot's forward axis
+  move   to get back to the taught spot: translate (D - D0) * n + (l - l0) * t, turn (yaw - yaw0)
+Far away the corners are too close together for a stable angle, so beyond ~0.7 m (tag under half its
+taught size) the robot only turns to put the tag where it was when taught and walks straight at it.
+Near, the median of the last few frames is used. The taught and the live view go through the same
+uncalibrated camera model (FOCAL_PX, CAM_X), so those errors cancel at the end point.
 """
 import json
 import math
@@ -21,18 +20,12 @@ import time
 
 import numpy as np
 
-from dock_teach import fit_wall
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEACH_FILE = os.path.join(HERE, "dock", "dock_teach.json")
 
 CAM_X = 0.30            # m, front camera ahead of the body centre (rough; see docstring)
 FOCAL_PX = 1100.0       # same rough guess as dock_vision
 TAG_STALE = 0.6         # s
-WALL_STALE = 0.6        # s
-MIN_INLIERS = 150
-MAX_RMS = 0.025
-MAX_WALL_YAW = 40.0    # deg: the dock wall is roughly ahead; anything else is a side wall
 
 # shadow command: proportional, capped; "at dock" inside the tolerances
 K_LIN, K_YAW = 0.8, 1.0
@@ -43,41 +36,33 @@ AIM_D, AIM_L, AIM_YAW = 0.025, 0.025, 4.0  # m, m, deg  (inner: stop driving at 
 V_MIN, W_MIN = 0.05, 0.15                   # the Go2 barely moves below these
 
 
-def tag_point(cx, img_w, n, d):
-    """Tag position on the wall in the body frame, or None if the ray does not meet the wall ahead."""
-    b = math.atan2(img_w / 2.0 - cx, FOCAL_PX)
-    u = np.array([math.cos(b), math.sin(b)])
-    c = np.array([CAM_X, 0.0])
-    den = float(n @ u)
-    if den < 0.2:                       # nearly parallel to the wall
-        return None
-    s = (d - float(n @ c)) / den
-    if s <= 0:
-        return None
-    return c + s * u
+TAG_SIZE_M = 0.100     # black square of the printed tag
+SMOOTH_S = 0.5         # s of frames whose median is used near the dock
 
 
-def view_coords(tag, wall):
-    """(D, l, yaw_deg, n, t) from one tag measurement and one wall fit, or None."""
-    n = np.asarray(wall["normal"], np.float64)
+def tag_view(tag):
+    """(D, l, yaw_deg, n, t) of the robot against the tag, from its corners. None if the pose fails."""
+    import cv2
+    h = TAG_SIZE_M / 2
+    obj = np.array([[-h, h, 0], [h, h, 0], [h, -h, 0], [-h, -h, 0]], np.float64)   # lt, rt, rb, lb
+    lb, rb, rt, lt = tag["corners"]
+    img = np.array([lt, rt, rb, lb], np.float64)
+    w, hh = tag["img"]
+    k = np.array([[FOCAL_PX, 0, w / 2.0], [0, FOCAL_PX, hh / 2.0], [0, 0, 1]], np.float64)
+    # ITERATIVE, not IPPE: OpenCV 4.1.1's IPPE returned a wrong pose (2.7 px off, 12 deg) for exact corners
+    ok, rvec, tvec = cv2.solvePnP(obj, img, k, None, flags=cv2.SOLVEPNP_ITERATIVE)
+    if not ok:
+        return None
+    r = cv2.Rodrigues(rvec)[0]
+    tv = tvec.ravel()
+    nc = -r[:, 2]                                   # camera frame (x right, y down, z ahead): into the tag
+    n = np.array([nc[2], -nc[0]])
+    if np.linalg.norm(n) < 0.5:
+        return None
     n = n / np.linalg.norm(n)
-    p = tag_point(tag["cx"], tag["img"][0], n, wall["dist"])
-    if p is None:
-        return None
+    p = np.array([CAM_X + tv[2], -tv[0]])            # tag centre in the body frame
     t = np.array([-n[1], n[0]])
-    return wall["dist"], float(t @ p), wall["yaw_deg"], n, t
-
-
-def load_teach(path=TEACH_FILE):
-    with open(path) as f:
-        rec = json.load(f)
-    if not rec.get("tag") or not rec.get("wall"):
-        raise ValueError("teach file has no tag or no wall")
-    v = view_coords(rec["tag"], rec["wall"])
-    if v is None:
-        raise ValueError("taught tag ray does not meet the taught wall")
-    return {"D": v[0], "l": v[1], "yaw": v[2], "time": rec.get("time", ""),
-            "bearing": bearing(rec["tag"]), "side": rec["tag"]["side"]}
+    return float(n @ p), float(t @ p), math.degrees(math.atan2(n[1], n[0])), n, t
 
 
 def bearing(tag):
@@ -85,37 +70,47 @@ def bearing(tag):
     return math.atan2(tag["img"][0] / 2.0 - tag["cx"], FOCAL_PX)
 
 
-FAR_SIDE = 0.5        # far mode drives only while the tag is smaller than this x taught size (~0.7 m away)
+def load_teach(path=TEACH_FILE):
+    with open(path) as f:
+        rec = json.load(f)
+    if not rec.get("tag"):
+        raise ValueError("teach file has no tag")
+    v = tag_view(rec["tag"])
+    if v is None:
+        raise ValueError("taught tag pose failed")
+    return {"D": v[0], "l": v[1], "yaw": v[2], "time": rec.get("time", ""),
+            "bearing": bearing(rec["tag"]), "side": rec["tag"]["side"]}
 
 
-def far_plan(tag, teach, why):
-    """Tag seen but no usable wall yet (too far / wall not in view): turn to put the tag where it was when
-    taught and walk slowly at it. Never for the last part: that needs the wall."""
-    if tag["side"] >= FAR_SIDE * teach["side"]:
-        return {"ok": False, "why": "close to the tag but " + why}
+FAR_SIDE = 0.5        # far mode while the tag is smaller than this x taught size (~0.7 m away)
+
+
+def far_plan(tag, teach):
+    """Turn to put the tag where it was when taught, and walk straight at it."""
     e_b = math.degrees(bearing(tag) - teach["bearing"])
     wz = 0.0 if abs(e_b) < 3.0 else math.copysign(min(W_MAX, max(W_MIN, abs(K_YAW * math.radians(e_b)))), e_b)
     vx = V_MAX if abs(e_b) < 15.0 else 0.0
-    return {"ok": True, "far": True, "why": why, "e_b": round(e_b, 1), "at_dock": False, "aimed": False,
+    return {"ok": True, "far": True, "why": "", "e_b": round(e_b, 1), "at_dock": False, "aimed": False,
             "cmd": (round(vx, 3), 0.0, round(wz, 3))}
 
 
-def plan(tag, wall, teach):
+def plan(tags, teach):
     """Errors against the taught view and the command the robot would get. Pure function.
-    Returns dict: ok, why, e_d (m, + = still too far from the wall), e_l (m, + = must go left along the wall),
-    e_yaw (deg, + = must turn left), at_dock, cmd (vx, vy, wz) in the body frame."""
-    if tag is None:
+    tags: recent detections, newest last (empty: not seen).
+    Returns dict: ok, why, far, e_d (m, + = still too far), e_l (m, + = must go left), e_yaw (deg, + = must turn
+    left), at_dock, aimed, cmd (vx, vy, wz) in the body frame."""
+    if not tags:
         return {"ok": False, "why": "no tag"}
-    if wall is None:
-        return far_plan(tag, teach, "no wall found")
-    if abs(wall["yaw_deg"]) > MAX_WALL_YAW:
-        return far_plan(tag, teach, "no wall ahead (side wall %.0f deg)" % wall["yaw_deg"])
-    if wall["inliers"] < MIN_INLIERS or wall["rms"] > MAX_RMS:
-        return far_plan(tag, teach, "weak wall (%d pts, rms %.0f mm)" % (wall["inliers"], wall["rms"] * 1e3))
-    v = view_coords(tag, wall)
-    if v is None:
-        return far_plan(tag, teach, "tag not on the wall")
-    d, l, yaw, n, t = v
+    if tags[-1]["side"] < FAR_SIDE * teach["side"]:
+        return far_plan(tags[-1], teach)
+    views = [v for v in (tag_view(t) for t in tags) if v is not None]
+    if not views:
+        return {"ok": False, "why": "tag pose failed"}
+    d = float(np.median([v[0] for v in views]))
+    l = float(np.median([v[1] for v in views]))
+    yaw = float(np.median([v[2] for v in views]))
+    n = np.array([math.cos(math.radians(yaw)), math.sin(math.radians(yaw))])
+    t = np.array([-n[1], n[0]])
     e_d, e_l, e_yaw = d - teach["D"], l - teach["l"], yaw - teach["yaw"]
     move = e_d * n + e_l * t                    # body-frame translation still needed
     aim_xy = abs(e_d) < AIM_D and abs(e_l) < AIM_L
@@ -129,10 +124,10 @@ def plan(tag, wall, teach):
         vx, vy = vx * sp2 / sp, vy * sp2 / sp
     wz = 0.0 if aim_yaw else math.copysign(min(W_MAX, max(W_MIN, abs(K_YAW * math.radians(e_yaw)))), e_yaw)
     at = abs(e_d) < TOL_D and abs(e_l) < TOL_L and abs(e_yaw) < TOL_YAW
-    return {"ok": True, "why": "", "e_d": round(e_d, 3), "e_l": round(e_l, 3), "e_yaw": round(e_yaw, 1),
-            "at_dock": at, "aimed": aim_xy and aim_yaw,
+    return {"ok": True, "why": "", "far": False, "e_d": round(e_d, 3), "e_l": round(e_l, 3),
+            "e_yaw": round(e_yaw, 1), "at_dock": at, "aimed": aim_xy and aim_yaw,
             "cmd": (round(float(vx), 3), round(float(vy), 3), round(wz, 3)),
-            "D": round(d, 3), "l": round(l, 3)}
+            "D": round(d, 3), "l": round(l, 3), "n_frames": len(views)}
 
 
 class DockRun:
@@ -258,15 +253,14 @@ class DockRun:
 
 
 class DockSensors:
-    """Own thread: front-camera tag + LiDAR wall fit, at most `rate` Hz. Runs while docking is enabled
-    or someone watches the front view (frames()); the wall fit only while enabled."""
+    """Own thread: front-camera tag detection, at most `rate` Hz. Runs while docking is enabled or someone
+    watches the front view (frames()). Keeps the detections of the last SMOOTH_S seconds."""
 
     def __init__(self, robot, log=print, rate=8.0):
         self.robot, self.log, self.period = robot, log, 1.0 / rate
         self.lock = threading.Lock()
         self.enabled = threading.Event()
-        self.tag = self.wall = None
-        self.tag_t = self.wall_t = 0.0
+        self.recent = []                  # [(t, tag)]
         self.err = ""
         self._cam = self._finder = None
         self.viewers = 0
@@ -278,11 +272,12 @@ class DockSensors:
         (self.enabled.set if on else self.enabled.clear)()
 
     def latest(self, now=None):
+        """(recent tags newest last - empty if none in TAG_STALE, error text)."""
         now = time.monotonic() if now is None else now
         with self.lock:
-            tag = self.tag if now - self.tag_t < TAG_STALE else None
-            wall = self.wall if now - self.wall_t < WALL_STALE else None
-            return tag, wall, self.err
+            if not self.recent or now - self.recent[-1][0] > TAG_STALE:
+                return [], self.err
+            return [t for ts, t in self.recent if now - ts < SMOOTH_S], self.err
 
     def frames(self):
         """MJPEG generator for the panel: annotated front-camera JPEGs as they come."""
@@ -330,18 +325,10 @@ class DockSensors:
                 tag = self._finder.find(img) if img is not None else None
                 if viewing and img is not None:
                     self._publish(img, tag)
-                wall = None
-                if enabled:
-                    # the L1 covers only part of the view per frame: use the last ~0.8 s, like the map does
-                    wall = fit_wall(self.robot.lidar_points_base(), iters=150, max_yaw=MAX_WALL_YAW)
-                if wall is not None:
-                    wall = {k: v for k, v in wall.items() if not k.startswith("_")}
                 now = time.monotonic()
                 with self.lock:
                     if tag is not None:
-                        self.tag, self.tag_t = tag, now
-                    if wall is not None:
-                        self.wall, self.wall_t = wall, now
+                        self.recent = [(ts, t) for ts, t in self.recent if now - ts < SMOOTH_S] + [(now, tag)]
                     self.err = "" if img is not None else "kamera kadrı gəlmir"
             except Exception as e:  # noqa: BLE001  never let the thread die
                 with self.lock:

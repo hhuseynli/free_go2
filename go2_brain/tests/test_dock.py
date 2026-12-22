@@ -8,7 +8,6 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import dock as D  # noqa: E402
-from dock_teach import fit_wall  # noqa: E402
 
 WALL_X = 0.77           # world: wall is the line x = WALL_X, robot faces +x
 TAG_Y = 0.05            # tag on the wall at y = TAG_Y
@@ -18,65 +17,74 @@ IMG_W = 1920
 def body(p, pose):
     x, y, th = pose
     c, s = math.cos(th), math.sin(th)
-    d = np.asarray(p, np.float64) - [x, y]
+    d = np.asarray(p, np.float64)[..., :2] - [x, y]
     return np.stack([c * d[..., 0] + s * d[..., 1], -s * d[..., 0] + c * d[..., 1]], -1)
 
 
-def observe(pose, rng):
-    """What the robot would see from pose: (tag dict, wall dict) through dock's own camera model."""
-    ys = np.linspace(-1.5, 1.5, 3000) + pose[1]
-    wp = np.stack([np.full_like(ys, WALL_X) + rng.normal(0, 0.005, ys.shape), ys], 1)
-    b = body(wp, pose)
-    pts = np.column_stack([b, rng.uniform(0.0, 0.5, len(b))])
-    wall = fit_wall(pts)
-    wall = {k: v for k, v in wall.items() if not k.startswith("_")}
-    tp = body([WALL_X, TAG_Y], pose)
-    bearing = math.atan2(tp[1], tp[0] - D.CAM_X)
-    cx = IMG_W / 2.0 - D.FOCAL_PX * math.tan(bearing)
-    side = D.FOCAL_PX * 0.1 / math.hypot(tp[0] - D.CAM_X, tp[1])
-    return {"cx": cx, "img": [IMG_W, 1080], "side": side}, wall
+TAG_Z = -0.05           # tag centre height against the camera (it sits a bit below the image centre)
+IMG_H = 1080
+
+
+def observe(pose, rng=None, noise_px=0.0):
+    """The dock tag as the front camera would see it from pose (same pinhole model as dock.py)."""
+    h = D.TAG_SIZE_M / 2
+    world = {"lt": (WALL_X, TAG_Y + h, TAG_Z + h), "rt": (WALL_X, TAG_Y - h, TAG_Z + h),
+             "rb": (WALL_X, TAG_Y - h, TAG_Z - h), "lb": (WALL_X, TAG_Y + h, TAG_Z - h)}
+    px = {}
+    for k, (wx, wy, wz) in world.items():
+        bx, by = body([wx, wy], pose)
+        X, Y, Z = -by, -wz, bx - D.CAM_X
+        u, v = IMG_W / 2 + D.FOCAL_PX * X / Z, IMG_H / 2 + D.FOCAL_PX * Y / Z
+        if noise_px and rng is not None:
+            u, v = u + rng.normal(0, noise_px), v + rng.normal(0, noise_px)
+        px[k] = [u, v]
+    c = [px["lb"], px["rb"], px["rt"], px["lt"]]
+    side = np.mean([np.hypot(*np.subtract(c[i], c[(i + 1) % 4])) for i in range(4)])
+    return {"corners": c, "img": [IMG_W, IMG_H], "cx": float(np.mean([q[0] for q in c])), "side": float(side)}
 
 
 class DockPlanTest(unittest.TestCase):
     def setUp(self):
         self.rng = np.random.default_rng(1)
         self.teach_pose = (0.0, 0.0, math.radians(-2.7))       # taught: a bit turned right, like the real one
-        tag, wall = observe(self.teach_pose, self.rng)
-        v = D.view_coords(tag, wall)
+        tag = observe(self.teach_pose)
+        v = D.tag_view(tag)
         self.teach = {"D": v[0], "l": v[1], "yaw": v[2], "bearing": D.bearing(tag), "side": tag["side"]}
 
-    def check_back(self, pose, tol_m=0.01, tol_deg=0.5):
-        tag, wall = observe(pose, self.rng)
-        r = D.plan(tag, wall, self.teach)
+    def check_back(self, pose, tol_m=0.01, tol_deg=0.5, tags=None):
+        r = D.plan(tags or [observe(pose)], self.teach)
         self.assertTrue(r["ok"], r)
+        self.assertFalse(r["far"], r)
         x0, y0, th0 = self.teach_pose
         want = body([x0, y0], pose)                                  # where the taught spot is, in the body frame
-        n = np.asarray(wall["normal"])
+        n = np.array([math.cos(math.radians(r["e_yaw"] + self.teach["yaw"])),
+                      math.sin(math.radians(r["e_yaw"] + self.teach["yaw"]))])
         got = r["e_d"] * n + r["e_l"] * np.array([-n[1], n[0]])
         self.assertLess(np.linalg.norm(got - want), tol_m, (pose, got, want))
         self.assertAlmostEqual(r["e_yaw"], math.degrees(th0 - pose[2]), delta=tol_deg)
         return r
 
+    def test_pose_from_corners(self):
+        v = D.tag_view(observe((0.0, 0.0, 0.0)))
+        self.assertAlmostEqual(v[0], WALL_X, delta=0.002)           # distance to the tag plane from the body centre
+        self.assertAlmostEqual(v[1], TAG_Y, delta=0.002)            # tag is 5 cm to the left
+        self.assertAlmostEqual(v[2], 0.0, delta=0.2)
+
     def test_at_teach_pose(self):
         r = self.check_back(self.teach_pose)
-        self.assertTrue(r["at_dock"])
+        self.assertTrue(r["at_dock"] and r["aimed"])
         self.assertEqual(r["cmd"], (0.0, 0.0, 0.0))
 
-    def test_straight_back(self):
-        r = self.check_back((-1.0, 0.0, self.teach_pose[2]))
-        self.assertGreater(r["cmd"][0], 0.05)                       # drive forward
-        self.assertFalse(r["at_dock"])
-
-    def test_off_to_the_right_and_turned(self):
-        r = self.check_back((-0.8, -0.3, math.radians(15)))
-        self.assertLess(r["cmd"][2], 0)                             # turned left of taught -> turn right
-        self.assertLessEqual(math.hypot(*r["cmd"][:2]), D.V_MAX + 1e-3)   # components rounded to mm/s
-
-    def test_many_poses(self):
-        for x in (-1.5, -0.6, -0.1):
-            for y in (-0.4, 0.0, 0.3):
-                for deg in (-20, 0, 12):
+    def test_many_near_poses(self):
+        for x in (-0.25, -0.1, 0.0):
+            for y in (-0.1, 0.0, 0.08):
+                for deg in (-12, 0, 10):
                     self.check_back((x, y, math.radians(deg)))
+
+    def test_noisy_corners_median(self):
+        pose = (-0.15, 0.05, math.radians(6))
+        tags = [observe(pose, self.rng, noise_px=0.7) for _ in range(5)]
+        self.check_back(pose, tol_m=0.03, tol_deg=3.0, tags=tags)
 
     def test_small_offset_not_at_dock(self):
         r = self.check_back((0.0, 0.06, self.teach_pose[2]))
@@ -88,31 +96,22 @@ class DockPlanTest(unittest.TestCase):
         r = self.check_back((0.02, 0.03, self.teach_pose[2] + math.radians(6)))
         self.assertTrue(r["at_dock"])
 
-    def test_missing_inputs(self):
-        tag, wall = observe(self.teach_pose, self.rng)
-        self.assertFalse(D.plan(None, wall, self.teach)["ok"])
-        self.assertFalse(D.plan(tag, None, self.teach)["ok"])
-        weak = dict(wall, inliers=10)
-        self.assertFalse(D.plan(tag, weak, self.teach)["ok"])
-        side = dict(wall, yaw_deg=91.5)
-        self.assertFalse(D.plan(tag, side, self.teach)["ok"])     # close to the tag: never drive blind
+    def test_no_tag(self):
+        self.assertFalse(D.plan([], self.teach)["ok"])
 
     def test_far_mode_heads_for_the_tag(self):
-        tag, _ = observe((-2.2, 0.3, math.radians(-30)), self.rng)    # turned 30 deg right: tag far to the left
-        r = D.plan(tag, None, self.teach)
+        tag = observe((-2.2, 0.3, math.radians(-30)))                # turned 30 deg right: tag far to the left
+        r = D.plan([tag], self.teach)
         self.assertTrue(r["ok"] and r["far"], r)
         self.assertGreater(r["cmd"][2], 0)                          # turn left first
         self.assertEqual(r["cmd"][0], 0.0)                          # and do not walk yet
-        tag, _ = observe((-2.2, TAG_Y, self.teach_pose[2]), self.rng)
-        r = D.plan(tag, None, self.teach)
+        r = D.plan([observe((-2.2, TAG_Y, self.teach_pose[2]))], self.teach)
+        self.assertTrue(r["far"])
         self.assertGreater(r["cmd"][0], 0)                          # straight at it: walk
 
-    def test_side_wall_cannot_win(self):
-        front = np.column_stack([np.full(300, 2.6), np.linspace(-0.6, 0.6, 300), np.full(300, 0.3)])
-        side = np.column_stack([np.linspace(0.2, 3.5, 900), np.full(900, -0.5), np.full(900, 0.3)])
-        w = fit_wall(np.vstack([front, side]), max_yaw=D.MAX_WALL_YAW)
-        self.assertLess(abs(w["yaw_deg"]), 5)
-        self.assertAlmostEqual(w["dist"], 2.6, delta=0.02)
+    def test_far_until_half_size_then_near(self):
+        self.assertTrue(D.plan([observe((-1.0, 0.0, 0.0))], self.teach)["far"])
+        self.assertFalse(D.plan([observe((-0.2, 0.0, 0.0))], self.teach)["far"])
 
 
 def P(e_d=0.0, e_l=0.0, e_yaw=0.0):

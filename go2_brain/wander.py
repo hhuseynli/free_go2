@@ -144,7 +144,6 @@ class Controller:
         self.dockrun = None                # dock.DockRun while docking (real motion), kept after for status
         self.dock_info = ""
         self.lidar_sw = None
-        self.dock_bal_t = 0.0
         self.loop_ms = 0.0
         self.follower = Follower(getattr(args, "follow_dist", 1.5))
         self.cam = None
@@ -251,20 +250,11 @@ class Controller:
         elif dr is not None and dr.active():
             import dock
             state = "DOCK"
-            tag, wall, _ = self.dock_sens.latest(now)
-            p = dock.plan(tag, wall, self.dock_teach)
+            tags, _ = self.dock_sens.latest(now)
+            p = dock.plan(tags, self.dock_teach)
             cmd, act, info = dr.step(now, p, self.robot.charging(), lying, getattr(self.robot, "battery", None))
             if act:
                 self._dock_action(act)
-            # standing up with the remote leaves the Go2 in idle stand (mode 0), which ignores Move:
-            # BalanceStand once (only when really standing - a lying robot also reads mode 0)
-            st = getattr(self.robot, "state", None)
-            if (isinstance(cmd, tuple) and sport_mode == 0 and st is not None and st.body_height > 0.2
-                    and not a.dry_run and now - self.dock_bal_t > 3.0):
-                self.dock_bal_t = now
-                with self.cmd_lock:
-                    code = self.robot.action("balancestand")
-                self.log("DOCK: robot was in idle stand -> BalanceStand (code %s)" % code)
             info = "Dock %d/%d: %s" % (dr.attempt, dr.MAX_ATTEMPTS, info)
             self.dock_info = info
         elif track and now >= resume_at:
@@ -500,14 +490,14 @@ class Controller:
         if not (self.dock_on or (dr is not None and dr.active())) or self.dock_sens is None:
             return {"on": False, "run": run}
         import dock
-        tag, wall, err = self.dock_sens.latest(now)
-        p = dock.plan(tag, wall, self.dock_teach)
+        tags, err = self.dock_sens.latest(now)
+        tag = tags[-1] if tags else None
+        p = dock.plan(tags, self.dock_teach)
         if p.get("ok") and p["at_dock"] != self.dock_at:
             self.log("Dok (kölgə): " + ("YERİNDƏDİR - burada uzanardı" if p["at_dock"] else "yerindən çıxdı"))
             self.dock_at = p["at_dock"]
         return {"on": True, "run": run, "teach": self.dock_teach.get("time", ""), "plan": p, "err": err,
-                "tag": None if tag is None else {k: tag[k] for k in ("side", "off_x", "dist_m")},
-                "wall": None if wall is None else {k: wall[k] for k in ("dist", "yaw_deg", "inliers", "rms")}}
+                "tag": None if tag is None else {k: tag[k] for k in ("side", "off_x", "dist_m")}}
 
     def front_frames(self):
         """Front camera with the dock tag drawn on it, for the panel (MJPEG). None in simulation."""
@@ -545,6 +535,12 @@ class Controller:
         self._dock_sensors().set_enabled(True)
         if self.disp is not None:
             self.disp.set_light(0, 0, 0)
+        # standing up with the remote leaves the Go2 in idle stand, which ignores Move: BalanceStand ONCE.
+        # (Not repeatedly: sport mode reads 0 here even while walking, and each BalanceStand interrupts the gait.)
+        if not self.args.dry_run:
+            with self.cmd_lock:
+                code = self.robot.action("balancestand")
+            self.log("DOCK: BalanceStand (code %s)" % code)
         self.dockrun = dock.DockRun(time.monotonic(), log=self.log)
         self.log("DOCK started" + (" [dry-run: no motion]" if self.args.dry_run else ""))
         return ""

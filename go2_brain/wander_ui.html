@@ -149,7 +149,7 @@
       <div class="row"><span>Still to go</span><span id="d-err">-</span></div>
       <details class="more"><summary>details</summary>
         <button id="dockBtn">Docking shadow: off</button>
-        <div class="row"><span>Tag · wall</span><span id="d-see">-</span></div>
+        <div class="row"><span>Tag</span><span id="d-see">-</span></div>
         <div class="row"><span>Would send vx / vy / wz</span><span id="d-cmd">-</span></div>
         <div class="row"><span>Taught</span><span id="d-teach">-</span></div>
       </details>
@@ -247,9 +247,8 @@ function render(s) {
   else {
     const p = dk.plan || {}, cm = v => (v * 100).toFixed(0) + " cm";
     $("d-st").textContent = dk.err ? ("ERROR: " + dk.err) : !p.ok ? p.why : p.at_dock ? "✅ IN PLACE (would lie down here)" : "would drive to the dock";
-    $("d-see").textContent = (dk.tag ? dk.tag.side.toFixed(0) + " px" : "no tag") + " · "
-      + (dk.wall ? dk.wall.dist.toFixed(3) + " m, " + dk.wall.yaw_deg.toFixed(1) + "°, " + dk.wall.inliers + " pts" : "no wall");
-    $("d-err").textContent = p.ok ? ("fwd " + cm(p.e_d) + " · " + (p.e_l >= 0 ? "left " : "right ") + cm(Math.abs(p.e_l))
+    $("d-see").textContent = dk.tag ? dk.tag.side.toFixed(0) + " px, ~" + dk.tag.dist_m.toFixed(2) + " m" + (p.far ? " (far: heading for it)" : "") : "no tag";
+    $("d-err").textContent = p.ok && p.far ? "turn " + p.e_b.toFixed(1) + "°, walking at the tag" : p.ok ? ("fwd " + cm(p.e_d) + " · " + (p.e_l >= 0 ? "left " : "right ") + cm(Math.abs(p.e_l))
       + " · turn " + (p.e_yaw >= 0 ? "left " : "right ") + Math.abs(p.e_yaw).toFixed(1) + "°") : "-";
     $("d-cmd").textContent = p.ok ? p.cmd.map(v => v.toFixed(2)).join(" / ") : "-";
     $("d-teach").textContent = dk.teach || "-";
