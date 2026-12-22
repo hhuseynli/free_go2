@@ -6,19 +6,21 @@ onto the pad's line and measures again. Moves are followed with LiDAR odometry, 
 
 l   = sideways distance from the robot to the tag's centre line, + = the tag line is to the left
 yaw = how far the robot must turn left to face the wall squarely, deg
-Seen on the robot: taught spot l +0.06 yaw -1 charged; l +0.12 yaw -7 charged late; l +0.15 yaw -7 charged; l +0.23 yaw -14 did not.
+Robot, read again with the lens corrected: every dock that charged stood at l +0.01 to +0.11, yaw +4 to -5 (9 docks).
 """
 import math
 from statistics import median
 
-LINE_L = 0.06                   # m, l at the taught pad position
+LINE_L = 0.04                   # m, middle of the places that charged (see above)
 STAGE_M = 1.20                  # m camera to tag: off the pad, and near enough for a steady angle
 MIN_STAGE_M = 1.00              # m: closer than this there is no room to line up any more
 MAX_SIDE = 0.90                 # m, longest sidestep
-GO_L, GO_YAW = 0.05, 4.0        # good enough to walk in
-PAD_L, PAD_YAW = 0.12, 10.0     # good enough to lie down: 9 cm / 7 deg charged, 17 cm / 14 deg did not
+GO_L, GO_YAW = 0.08, 7.0        # good enough to walk in: the rest is steered out on the way
+PAD_L, PAD_YAW = 0.09, 9.0      # good enough to lie down
 SIDE_V, WALK_V = 0.25, 0.25     # m/s
-STEER = 0.06                    # rad/s, gentle steering while walking in (never a turn on the spot)
+STEER = 0.20                    # rad/s, gentle steering while walking in (never a turn on the spot)
+LEAN = math.radians(8)          # turned away from square to get back onto the line, if there is no room beside it
+CRAB_V = 0.12                   # m/s sideways while walking in: it pulls 5-10 cm to the right on the way (2026-12-22)
 
 
 def wrap(a):
@@ -40,15 +42,50 @@ class Samples:
         if tag_pose and all(map(math.isfinite, tag_pose)) and (not self.v or self.v[-1][1] != tuple(tag_pose)):
             self.v.append((now, tuple(tag_pose)))
 
-    def result(self):
-        """(l, yaw), medians. A small far tag can flip between two angles: then the spread is large -> None."""
+    def result(self, patient=False):
+        """(l, yaw), medians. A small far tag can flip between two angles: then the spread is large -> None.
+        patient: it has looked for long, so many samples may make up for the spread."""
         if len(self.v) < self.MIN_N or self.v[-1][0] - self.v[0][0] < self.MIN_S:
             return None
         l, yaw = [p[1] for _, p in self.v], [p[2] for _, p in self.v]
         ml, my = median(l), median(yaw)
-        if median(abs(a - my) for a in yaw) > 2.0 or median(abs(a - ml) for a in l) > 0.04:
+        k = 4.0 if patient and len(self.v) >= 14 else 1.0
+        if median(abs(a - my) for a in yaw) > 2.0 * k or median(abs(a - ml) for a in l) > 0.04 * k:
             return None
         return ml, my
+
+
+class Turner:
+    """Turn on the spot to a heading. It goes on turning after the stop command by an amount that differs from robot to
+    robot and floor to floor: that is measured at every stop, and the next stop comes that much earlier."""
+    W, MIN_ON, REST = 0.50, 0.25, 0.7
+
+    def __init__(self):
+        self.coast = math.radians(4)
+        self.dir = 0
+        self.t = self.yaw = None
+        self.stuck = False            # told to turn, but it does not
+
+    def step(self, now, yaw, err, tol):
+        """-> turning speed, 0.0 = wait and see, None = there"""
+        if self.dir:
+            if abs(wrap(yaw - self.from_yaw)) > 0.05:
+                self.from_yaw, self.moved = yaw, now
+            self.stuck = now - self.moved > 2.5
+            if now - self.t < self.MIN_ON or err * self.dir > self.coast:
+                return self.dir * self.W
+            self.stop, self.dir, self.t, self.yaw = self.dir, 0, now, yaw
+            return 0.0
+        if self.yaw is not None:
+            if now - self.t < self.REST:
+                return 0.0
+            self.coast = min(max(0.5 * self.coast + 0.5 * wrap(yaw - self.yaw) * self.stop, 0.0), math.radians(25))
+            self.yaw = None
+        if abs(err) <= tol:
+            return None
+        self.dir, self.t = (1 if err > 0 else -1), now
+        self.from_yaw, self.moved, self.stuck = yaw, now, False
+        return self.dir * self.W
 
 
 class Line:
@@ -58,18 +95,36 @@ class Line:
         self.heading = wrap(pose[2] + math.radians(yaw_deg))
         self.t = (-math.sin(self.heading), math.cos(self.heading))
         self.c = self.t[0] * pose[0] + self.t[1] * pose[1] + (l - LINE_L)
+        self.no_side = False        # something is beside it
+        self.pull = 0.0             # m/s sideways that holds it on the line although it pulls to one side
 
     def errors(self, pose):
         """(m to go sideways, + = left; rad to turn, + = left)"""
         return self.c - self.t[0] * pose[0] - self.t[1] * pose[1], wrap(self.heading - pose[2])
+
+    def see(self, pose, cam_x, depth, bearing):
+        """Correct the line from the direction of the tag. That stays right while walking; the angle read from the corners does not."""
+        side, turn = self.errors(pose)
+        px, py = cam_x + depth, depth * math.tan(bearing)
+        off = -math.sin(turn) * px + math.cos(turn) * py - LINE_L - side
+        if abs(off) < 0.15:
+            self.c += 0.15 * off
+
+    def steer(self, pose):
+        """(m/s sideways, rad/s) while walking in"""
+        side, turn = self.errors(pose)
+        self.pull = clip(self.pull + 0.08 * side, 0.08)
+        if self.no_side:
+            return 0.0, round(clip(1.5 * (turn + clip(2.5 * side + self.pull, LEAN)), STEER), 3)
+        return round(clip(1.5 * side + self.pull, CRAB_V), 3), round(clip(1.5 * turn, STEER), 3)
 
     def along(self, pose):
         return math.cos(self.heading) * pose[0] + math.sin(self.heading) * pose[1]
 
 
 def ok_to_go(l, yaw, fixes=0):
-    """Steps under ~6 cm hardly move the robot: after each correction accept a little more, still inside the pad limits."""
-    return abs(l - LINE_L) <= min(GO_L + 0.01 * fixes, 0.08) and abs(yaw) <= min(GO_YAW + 0.5 * fixes, 6.0)
+    """Steps under ~6 cm hardly move the robot: after each correction accept a little more."""
+    return abs(l - LINE_L) <= min(GO_L + 0.01 * fixes, 0.11) and abs(yaw) <= min(GO_YAW + 0.5 * fixes, 9.0)
 
 
 def ok_on_pad(l, yaw):

@@ -305,13 +305,15 @@ class GridMap:
         return LocalView(self.ox + i0 * RES, self.oy + j0 * RES, occ, self.known[i0:i1, j0:j1].copy())
 
     # ---------------------------------------------------------------- saxlama / şəkil
+    fix = (0.0, 0.0, 0.0)      # MapLock: odometry -> map, kept with the map
+
     def save(self, path):
         if self.ox is None:
             return
         tmp = path + ".tmp.npz"
         np.savez_compressed(tmp, ev=self.ev.astype(np.float16), known=self.known, visit=self.visit.astype(np.float16),
                             meta=np.array([self.ox, self.oy, self.ground_z or 0.0, RES]),
-                            src=np.array([str(self.src)]), trail=np.array(self.trail[-3000:], np.float32).reshape(-1, 2))
+                            src=np.array([str(self.src)]), fix=np.array(self.fix), trail=np.array(self.trail[-3000:], np.float32).reshape(-1, 2))
         os.replace(tmp, path)
 
     def load(self, path):
@@ -324,6 +326,7 @@ class GridMap:
         self.ox, self.oy = float(z["meta"][0]), float(z["meta"][1])
         self.ground_z = float(z["meta"][2]) or None
         self.src = str(z["src"][0])
+        self.fix = tuple(float(v) for v in z["fix"]) if "fix" in z.files else (0.0, 0.0, 0.0)
         self.trail = [tuple(p) for p in z["trail"].tolist()]
         self.version += 1
 
@@ -398,6 +401,133 @@ class GridMap:
 
 
 # =============================================================================
+class MapLock:
+    """Takes the drift out of the LiDAR odometry: on 2026-12-22 it turned 29 deg in 25 minutes, the walls smeared and
+    closed the doorways. Every half second of walking the LiDAR picture is laid over a reference map that hardly moves
+    and the difference is corrected in small steps. fix = (x, y, yaw): odometry -> map."""
+    EVERY_S, HOLD_S = 0.5, 10.0
+    MIN_PTS, GOOD, GAIN = 120, 0.45, 0.02
+    FOLLOW = 0.02              # of the difference, every HOLD_S
+
+    def __init__(self, grid, log=print):
+        self.grid, self.log = grid, log
+        self.reset()
+
+    def reset(self):
+        self.fix = (0.0, 0.0, 0.0)
+        self.t = self.snap_t = -1e9
+        self.old = self.ref = self.ref_known = None   # old: (map origin, closeness to a wall, known) around the robot
+        self.seen, self.org = 0, None
+        self.at = None
+        self.score = None
+        self.said = 0.0
+
+    def pose(self, p):
+        if p is None:
+            return None
+        a, b, w = self.fix
+        c, s = math.cos(w), math.sin(w)
+        return (c * p[0] - s * p[1] + a, s * p[0] + c * p[1] + b, wrap(p[2] + w)) + tuple(p[3:])
+
+    def points(self, pts):
+        a, b, w = self.fix
+        if (a, b, w) == (0.0, 0.0, 0.0):
+            return pts
+        c, s = math.cos(w), math.sin(w)
+        out = np.array(pts, np.float32)
+        out[:, 0], out[:, 1] = c * pts[:, 0] - s * pts[:, 1] + a, s * pts[:, 0] + c * pts[:, 1] + b
+        return out
+
+    def _snapshot(self, x, y):
+        """Brings the reference up to date around the robot. A wall it already has moves only slowly (minutes), or the
+        reference would drift along with the map; walls and ground it has never seen are taken at once."""
+        g, h = self.grid, int(6.0 / RES)
+        if self.ref is None or g.version < self.seen:                       # first time, or the map was cleared
+            self.ref, self.ref_known = np.zeros((g.n, g.n), np.float32), np.zeros((g.n, g.n), bool)
+        elif (g.ox, g.oy) != self.org:                                      # the map window moved
+            sx, sy = int(round((g.ox - self.org[0]) / RES)), int(round((g.oy - self.org[1]) / RES))
+            self.ref, self.ref_known = _shift(self.ref, sx, sy), _shift(self.ref_known, sx, sy)
+        self.seen, self.org = g.version, (g.ox, g.oy)
+        i, j = g.cell(x, y)
+        i0, j0 = max(i - h, 0), max(j - h, 0)
+        w = slice(i0, i + h), slice(j0, j + h)
+        occ, known, ref = g.ev[w] >= g.OCC_T, g.known[w], self.ref[w]
+        old = ref >= 0.5
+        far = cv2.distanceTransform((~old).astype(np.uint8), cv2.DIST_L2, 5) * RES > 0.30 if old.any() else np.ones_like(old)
+        ref += np.where(known, self.FOLLOW * (occ - ref), 0.0).astype(np.float32)
+        ref[occ & far] = 1.0
+        self.ref_known[w] |= known
+        occ = ref >= 0.5
+        if occ.sum() < 50:
+            return None
+        d = cv2.distanceTransform((~occ).astype(np.uint8), cv2.DIST_L2, 5).astype(np.float32) * RES
+        return g.ox + i0 * RES, g.oy + j0 * RES, np.exp(-np.minimum(d / 0.07, 3.0) ** 2), self.ref_known[w].copy()
+
+    def update(self, pts, pose, now, hold=False):
+        """pts, pose already corrected. Changes fix; the caller applies it from the next picture on."""
+        g = self.grid
+        if g.ground_z is None or g.ox is None:
+            return
+        x, y, yaw = pose[:3]
+        if now - self.snap_t > self.HOLD_S:
+            self.old, self.snap_t = self._snapshot(x, y), now
+        if hold or self.old is None or now - self.t < self.EVERY_S:
+            return
+        if self.at is not None and math.hypot(x - self.at[0], y - self.at[1]) < 0.05 and abs(wrap(yaw - self.at[2])) < 0.03:
+            return
+        self.t, self.at = now, (x, y, yaw)
+        h, r = pts[:, 2] - g.ground_z, np.hypot(pts[:, 0] - x, pts[:, 1] - y)
+        p = pts[(h > 0.15) & (h < OBS_MAX_H) & (r > 0.5) & (r < 4.5), :2]
+        if len(p) < self.MIN_PTS:
+            return
+        if len(p) > 350:
+            p = p[np.random.choice(len(p), 350, replace=False)]
+        ox, oy, near, known = self.old
+        q = (p - (x, y)).astype(np.float32)
+
+        def score(ws, ds):
+            c, s = np.cos(ws)[:, None], np.sin(ws)[:, None]
+            px, py = x + c * q[:, 0] - s * q[:, 1], y + s * q[:, 0] + c * q[:, 1]          # (W, N)
+            out = np.zeros((len(ws), len(ds), len(ds)), np.float32)
+            for a, dx in enumerate(ds):
+                i = np.clip(((px + dx - ox) / RES).astype(int), 0, near.shape[0] - 1)
+                for b, dy in enumerate(ds):
+                    j = np.clip(((py + dy - oy) / RES).astype(int), 0, near.shape[1] - 1)
+                    out[:, a, b] = near[i, j].mean(1)
+            return out
+        i = np.clip(((p[:, 0] - ox) / RES).astype(int), 0, near.shape[0] - 1)
+        j = np.clip(((p[:, 1] - oy) / RES).astype(int), 0, near.shape[1] - 1)
+        if known[i, j].mean() < 0.6:                                 # mostly new ground: nothing to compare with
+            return
+        ws, ds = np.radians(np.arange(-3, 3.1, 0.75)), np.arange(-0.10, 0.11, 0.05)
+        S = score(ws, ds)
+        base = float(S[len(ws) // 2, 2, 2])
+        k = np.unravel_index(int(S.argmax()), S.shape)
+        w0, x0, y0 = ws[k[0]], ds[k[1]], ds[k[2]]
+        ws2, ds2 = w0 + np.radians((-0.4, -0.2, 0.0, 0.2, 0.4)), np.array((-0.025, 0.0, 0.025))
+        best = (float(S[k]), w0, x0, y0)
+        c, s = np.cos(ws2)[:, None], np.sin(ws2)[:, None]
+        px, py = x + c * q[:, 0] - s * q[:, 1], y + s * q[:, 0] + c * q[:, 1]
+        for dx in ds2 + x0:
+            i = np.clip(((px + dx - ox) / RES).astype(int), 0, near.shape[0] - 1)
+            for dy in ds2 + y0:
+                v = near[i, np.clip(((py + dy - oy) / RES).astype(int), 0, near.shape[1] - 1)].mean(1)
+                m = int(v.argmax())
+                if v[m] > best[0]:
+                    best = (float(v[m]), ws2[m], dx, dy)
+        self.score = round(best[0], 2)
+        if best[0] < self.GOOD or best[0] < base + self.GAIN:
+            return
+        dw, dx, dy = 0.5 * best[1], 0.5 * best[2], 0.5 * best[3]
+        c, s = math.cos(dw), math.sin(dw)                               # turn about the robot, then shift
+        a, b, w = self.fix
+        self.fix = (x + dx + c * (a - x) - s * (b - y), y + dy + s * (a - x) + c * (b - y), wrap(w + dw))
+        if abs(wrap(self.fix[2] - self.said)) > math.radians(5):
+            self.said = self.fix[2]
+            self.log("Map: %.0f deg of drift taken out so far" % math.degrees(self.fix[2]))
+
+
+# =============================================================================
 class LocalView:
     """Robot ətrafında xəritə kəsiyi + maneəyə məsafə sahəsi (planlaşdırma üçün)."""
 
@@ -461,9 +591,15 @@ class GridWanderer:
     def __init__(self, grid):
         self.grid = grid
         self.msg = ""
+        self.crumbs = []          # [(x, y, yaw)] where it walked, to back out the same way
         self.reset()
 
     def reset(self):
+        self.esc = None           # getting out of a tight place
+        self.felt, self.no_way = None, {}      # [x, y, yaw, since, last, way] of the current push; way -> until
+        self.sent = (0.0, 0.0, 0.0)
+        self.been = []            # [(t, x, y, yaw)] last seconds
+        self.still_t = 0.0
         self.goal = None
         self.fixed = None         # goal given from outside (homing.py) instead of a random one
         self.goal_t = 0.0
@@ -592,7 +728,138 @@ class GridWanderer:
         return out
 
     # ---------------------------------------------------------------- əsas addım
+    # ------------------------------------------------------------------ getting out of tight places
+    SLIDE_V, BACK_V = 0.25, 0.22
+    STILL_S, CIRCLES_S = 1.5, 14.0
+
+    TRY_S, SKIP_S = 2.5, 20.0          # a push that moves nothing this long without a break is left out for that long
+    PUSH_V, PUSH_W = 0.2, 0.45         # weaker ones prove nothing: the Go2 itself ignores them (dead band)
+    WAYS = ((0.0, 0.25, 0.0), (0.0, -0.25, 0.0), (-0.22, 0.0, 0.0), (0.22, 0.0, 0.0), (0.0, 0.0, 0.5), (0.0, 0.0, -0.5),
+            (-0.22, 0.12, 0.0), (-0.22, -0.12, 0.0), (0.22, 0.12, 0.0), (0.22, -0.12, 0.0))
+
     def step(self, view, pose, speed, now, vel=None):
+        """_walk(), but it notices when a command does nothing. Something thin right beside the body (a chair leg) is not
+        on the map: whatever lies under the robot's own outline is wiped there. So it feels it instead."""
+        out = self._walk(view, pose, speed, now, vel)
+        x, y, yaw = pose[:3]
+        way = lambda c: tuple(int(abs(v) > lim) * (1 if v > 0 else -1) for v, lim in zip(c, (0.05, 0.05, 0.1)))
+        self.no_way = {k: t for k, t in self.no_way.items() if t > now}
+        s = self.sent                                                   # what really went out last time, after the safety check
+        k = way(s) if max(abs(s[0]), abs(s[1])) >= self.PUSH_V or abs(s[2]) >= self.PUSH_W else None
+        f = self.felt
+        if (f is None or k is None or k != f[5] or now - f[4] > 0.5 or math.hypot(x - f[0], y - f[1]) > 0.05
+                or abs(wrap(yaw - f[2])) > 0.10):
+            self.felt = [x, y, yaw, now, now, k]
+        else:
+            f[4] = now
+            if now - f[3] > self.TRY_S:
+                self.no_way[k], self.felt = now + self.SKIP_S, None
+        k = way(out)
+        if any(k) and k in self.no_way:
+            for cmd in self.WAYS:
+                if way(cmd) not in self.no_way and all(abs(a - b) < 1e-6 for a, b in zip(check_cmd(view, pose, cmd)[0], cmd)):
+                    out = cmd
+                    self.msg = "it does not move - trying another way"
+                    self.last_v, self.last_w = out[0], out[2]
+                    break
+        self.sent = out                                                 # wander.py corrects it if the safety check changed it
+        return out
+
+    def _walk(self, view, pose, speed, now, vel=None):
+        """The planner, plus a way out when it is stuck: slide off the wall, then back out the way it came in.
+        (Corridor of 75 cm: too narrow to turn round, and beside a wall every arc touches it.)"""
+        x, y, yaw = pose[:3]
+        if self.last_t is None or now - self.last_t > 1.0:              # just started, or it paused
+            self.still_t, self.been = now, []
+        if not self.crumbs or math.hypot(x - self.crumbs[-1][0], y - self.crumbs[-1][1]) > 0.08:
+            if self.crumbs and math.hypot(x - self.crumbs[-1][0], y - self.crumbs[-1][1]) > 0.8:
+                self.crumbs = []                                    # carried, or the odometry jumped
+            if self.esc is None:
+                self.crumbs = (self.crumbs + [(x, y, yaw)])[-400:]
+        self.been = [q for q in self.been if now - q[0] < self.CIRCLES_S] + [(now, x, y, yaw)]
+        if self.esc is not None:
+            out = self._escape(view, pose, now, vel)
+            if out is not None:
+                self.last_v, self.last_w, self.last_t = out[0], out[2], now
+                return out
+        out = self._plan(view, pose, speed, now, vel)
+        if any(out):
+            self.still_t = now
+        if out[0] > 0.1 and view.dist_at(np.array(x), np.array(y)) < 0.36:      # narrow: slower, and in the middle
+            out = (max(self.MIN_V, min(out[0], 0.22)), 0.0, out[2])
+            side = self._slide_way(view, pose)
+            if side and all(abs(a - b) < 1e-6 for a, b in zip(check_cmd(view, pose, (out[0], side * 0.12, out[2]))[0], (out[0], side * 0.12, out[2]))):
+                out = (out[0], side * 0.12, out[2])
+        q = self.been
+        room = float(view.dist_at(np.array(x), np.array(y)))
+        circles = (len(q) > 60 and now - q[0][0] > self.CIRCLES_S - 1.0 and room < R_TURN + 0.05
+                   and max(math.hypot(p[1] - x, p[2] - y) for p in q) < 0.6)
+        if now - self.still_t > self.STILL_S or circles:
+            self.still_t, self.been = now, []
+            self.esc = dict(kind="slide", t=now, start=(x, y), moved=now, last=(x, y), slides=0, n=len(self.crumbs))
+            self.goal = None
+            out = self._escape(view, pose, now, vel) or (0.0, 0.0, 0.0)
+        return out
+
+    def _slide_way(self, view, pose):
+        """Side (+1 left, -1 right) with clearly more room beside the body, 0 if it is in the middle."""
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        gap = []
+        for side in (1, -1):
+            for d in np.arange(0.03, 0.31, 0.03):
+                l = side * (HALF_W + d)
+                bx = np.arange(-0.36, 0.33, 0.06)
+                if view.dist_at(pose[0] + c * bx - s * l, pose[1] + s * bx + c * l).min() < RES * 0.75:
+                    break
+            gap.append(d)
+        return 0 if abs(gap[0] - gap[1]) < 0.07 else 1 if gap[0] > gap[1] else -1
+
+    def _escape(self, view, pose, now, vel):
+        """-> command, or None when it is out."""
+        e, (x, y, yaw) = self.esc, pose[:3]
+        if math.hypot(x - e["last"][0], y - e["last"][1]) > 0.04:
+            e["last"], e["moved"] = (x, y), now
+        room = float(view.dist_at(np.array(x), np.array(y)))
+        done = math.hypot(x - e["start"][0], y - e["start"][1])
+        if now - e["t"] > 45.0 or (room >= R_TURN + 0.07 and (done > 0.25 or e["kind"] == "slide")):
+            self.esc, self.been, self.field = None, [], None
+            return None
+        side = self._slide_way(view, pose)
+        if e["kind"] == "slide":
+            cmd = (0.0, side * self.SLIDE_V, 0.0)
+            if side and e["slides"] < 25 and any(check_cmd(view, pose, cmd)[0]):
+                e["slides"] += 1
+                self.msg = "too close to the wall - moving over"
+                return cmd
+            e["kind"], e["moved"] = "back", now
+        if now - e["moved"] > 3.0:                              # does not get out that way: the other way for a while
+            e["kind"], e["moved"], e["slides"] = ("ahead" if e["kind"] == "back" else "slide"), now, 0
+        sign = 1.0 if e["kind"] == "ahead" else -1.0
+        turn = 0.0
+        if sign < 0:                                                   # back along its own footsteps
+            while len(self.crumbs) > 1 and ((self.crumbs[-1][0] - x) * math.cos(yaw) + (self.crumbs[-1][1] - y) * math.sin(yaw) > -0.30):
+                if math.hypot(self.crumbs[-1][0] - x, self.crumbs[-1][1] - y) > 1.2:
+                    break
+                self.crumbs.pop()
+            if self.crumbs:
+                bx, by, ba = self.crumbs[-1]
+                if math.hypot(bx - x, by - y) < 1.2:
+                    along = wrap(math.atan2(y - by, x - bx) - yaw)       # nose away from where it has to go
+                    turn = 0.6 * along + 0.4 * wrap(ba - yaw) if abs(wrap(ba - yaw)) < 1.0 else along
+        v = sign * self.BACK_V
+        for w in (float(np.clip(1.2 * turn, -0.4, 0.4)), 0.0, 0.25, -0.25):
+            for vy in (side * 0.12, 0.0, 0.12, -0.12):
+                got = check_cmd(view, pose, (v, vy, w))[0]
+                if abs(got[0]) > 0.9 * self.BACK_V:
+                    self.msg = "no room to turn - " + ("backing out" if sign < 0 else "going on")
+                    return v, vy, w
+        self.msg = "stuck - trying every way out"
+        for cmd in ((0.0, 0.25, 0.0), (0.0, -0.25, 0.0), (0.0, 0.0, 0.5), (0.0, 0.0, -0.5)):
+            if all(abs(a - b) < 1e-6 for a, b in zip(check_cmd(view, pose, cmd)[0], cmd)):
+                return cmd
+        return 0.0, 0.0, 0.0
+
+    def _plan(self, view, pose, speed, now, vel=None):
         x, y, yaw = pose[0], pose[1], pose[2]
         dt = 0.1 if self.last_t is None else min(max(now - self.last_t, 0.0), 0.5)
         self.last_t = now
@@ -898,12 +1165,16 @@ def check_cmd(view, pose, cmd, raw_xy=None, horizon=0.8, margin=0.0, unknown_bac
     # xam nöqtələr: gövdənin 3-12 sm ətrafında hərəkət istiqamətində >=4 nöqtə -> o istiqamətdə dayan
     if raw_xy is not None and len(raw_xy) and (abs(out[0]) > 0.01 or abs(out[1]) > 0.01):
         bx, by = raw_xy[:, 0], raw_xy[:, 1]
-        band = fp_contains(bx, by, 0.12) & ~fp_contains(bx, by, 0.03)
+        band = fp_contains(bx, by, 0.25) & ~fp_contains(bx, by, 0.02)
         if band.any():
             px, py = bx[band], by[band]
-            ax, ay = out[0], out[1]
-            ahead = (px * ax + py * ay) > 0
-            if int(ahead.sum()) >= 4:
-                out = (0.0, 0.0, out[2])
+            # only what the body would run into: a wall alongside is no reason to stop (it froze the robot in corridors)
+            hit = np.zeros(len(px), bool)
+            for k in (0.2, 0.4, 0.6):                       # where the body will be, turning included
+                c, s = math.cos(out[2] * k), math.sin(out[2] * k)
+                qx, qy = px - out[0] * k, py - out[1] * k
+                hit |= fp_contains(c * qx + s * qy, -s * qx + c * qy, 0.025)
+            if int(hit.sum()) >= 3:
+                out = (0.0, 0.0, 0.0)
                 notes.append("çox yaxın maneə - təcili dayanma")
     return out, notes

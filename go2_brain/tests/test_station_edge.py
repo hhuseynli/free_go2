@@ -71,5 +71,9 @@ class StationEdgeTest(unittest.TestCase):
         self.assertEqual(nav.dock_filter(self.cmd, obs, .53, lambda: 5.)[0][0], 0.)
 
     def test_no_single_echo_exception(self):
-        self.obs = nav.Obstacles(self.floor, self.cam[:1])
-        self.assertEqual(self.filter(), 0.)
+        self.obs = nav.Obstacles(self.floor, self.cam[:1])                 # one stray point 33 cm ahead: noise
+        self.assertEqual(self.filter(), .25)
+        near = nav.Obstacles(self.floor, np.array([[.55, .0, .35]]))       # one right at the nose: stop
+        self.assertEqual(nav.dock_filter(self.cmd, near, .713)[0][0], 0.)
+        three = nav.Obstacles(self.floor, np.array([[.69, y, .35] for y in (0., .02, .04)]))
+        self.assertEqual(nav.dock_filter(self.cmd, three, .713)[0][0], 0.)

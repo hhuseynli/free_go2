@@ -29,7 +29,7 @@ def blocked_grid():
 
 
 
-_no_recovery = [patch.object(dock40.DockRun, k, 0) for k in ("RECOVERIES", "SHIFTS")]
+_no_recovery = [patch.object(dock40.DockRun, k, 0) for k in ("RECOVERIES", "SHIFTS", "LIE_AGAIN")]
 
 
 def setUpModule():

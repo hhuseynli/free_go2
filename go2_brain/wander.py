@@ -35,6 +35,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import argparse
 import json
+import copy
 import math
 import random
 import signal
@@ -45,16 +46,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 
 import dock40
+import blackbox
 import homing
+import mapfind
+import measure
 import dock_space
 
-from nav import Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
-from gridnav import FP_OUTLINE, GridMap, GridWanderer, check_cmd
+from nav import ROBOT_HALF_LEN, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
+from gridnav import FP_OUTLINE, GridMap, GridWanderer, MapLock, check_cmd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAP_DIR = os.path.join(HERE, "maps")
 MAP_FILE = os.path.join(MAP_DIR, "last.npz")
 MAP_SAVE_SEC = 30.0
+ASIDE = "aside.npz", "aside_dock.json"        # the last map that did not fit after a restart, and its charger
 
 JOY_TIMEOUT = 0.5      # s: veb joystikdən bu qədər siqnal gəlməsə, əl ilə əmr sıfırlanır
 PANEL_TIMEOUT = 3.0    # s: --need-panel üçün
@@ -122,6 +127,7 @@ class Controller:
         self.wanderer = Wanderer()          # köhnə planlayıcı - yalnız odometriya (poza) yoxdursa
         self.grid = GridMap()
         self.gw = GridWanderer(self.grid)
+        self.lock_map = MapLock(self.grid, lambda m: self.log(m))
         self.view, self.pose = None, None
         self.map_pending = False            # diskdən yüklənmiş xəritə hələ yoxlanılmayıb
         self.map_saved_t = now
@@ -135,10 +141,17 @@ class Controller:
         if not getattr(args, "sim", False) and not getattr(args, "fresh_map", False) and os.path.exists(MAP_FILE):
             try:
                 self.grid.load(MAP_FILE)
+                self.lock_map.fix = self.grid.fix
                 self.map_pending = True
                 self.pad.load()            # same coordinates as the map: valid only if the map still matches
             except Exception as e:  # noqa: BLE001
                 print("xəritə yüklənmədi:", e, flush=True)
+        self.finder = None                 # mapfind.Finder while it looks for the old map
+        self.joined = None                 # the old map was taken back, but it has not charged there yet: can be undone
+        if not getattr(args, "sim", False) and not getattr(args, "fresh_map", False):
+            self._load_aside()
+        self.trust = mapfind.Trust(self.grid if self.map_pending else None)      # notices when it is not where it thinks
+        self.home_wanted = False           # lost on the way home: go on as soon as it knows the place again
         self.pause_until = 0.0
         self.next_pause = now + random.uniform(20, 45)
         self.moving = False
@@ -151,6 +164,8 @@ class Controller:
         self.dock_sens = None              # dock.DockSensors (front camera), made on first use
         self.dock_on = False               # shadow docking: computes and shows, NEVER sends motion
         self.dockrun = None                # dock40.DockRun while docking (real motion), kept after for status
+        self.measure = None                # measure.Measure: how the robot really moves (Measure button)
+        self.box = None                    # blackbox.BlackBox, set in main()
         self.dock_info = ""
         self.lidar_sw = None
         self.loop_ms = 0.0
@@ -203,8 +218,9 @@ class Controller:
 
     def step(self, now):
         a = self.args
-        pose = self.robot.pose() if hasattr(self.robot, "pose") else None
-        view = self._update_map(pose, now)
+        raw = self.robot.pose() if hasattr(self.robot, "pose") else None
+        raw_pose, view = raw, self._update_map(raw, now)
+        pose = self.pose                       # on the map, drift taken out
         # xam LiDAR (təcili dayanma, panel nöqtələri): xəritə işləyirsə yalnız son kadr kifayətdir (sürətli)
         try:
             raw_pts = self.robot.lidar_points_base(latest_only=self.view is not None)
@@ -237,6 +253,12 @@ class Controller:
         charging = self.robot.charging()
         if pose is not None and view is not None and not self.map_pending and pose[3] == self.grid.src:
             self.pad.learn(charging, pose, now)
+        if self.joined is not None:
+            self._check_joined(charging, now)
+        if self.home_wanted and (remote or joy_on or not self.auto):
+            self.home_wanted = False
+        elif self.home_wanted and self.finder is None and self.pad.pose is not None and self._go_home() is None:
+            self.home_wanted = False
         self._check_low_battery(auto, charging, now)
         if self.dock_alone and self.dockrun is not None and not self.dockrun.active():
             self.dock_alone = False            # could not dock from where it was started: go to the charger on the map
@@ -245,6 +267,11 @@ class Controller:
         home = self.home
         if home is not None and home.active() and (remote or joy_on or busy):
             self._home_cancel("remote" if remote else "joystick" if joy_on else "panel action")
+
+        ms = self.measure
+        if ms is not None and ms.active() and (remote or joy_on or busy or lying or gen != self.measure_gen):
+            ms.fail("remote" if remote else "joystick" if joy_on else "interrupted")
+            self._measure_end()
 
         cmd = None          # None -> heç nə göndərmə, "stop" -> StopMove, tuple -> Move
         notes, info = [], ""
@@ -276,6 +303,9 @@ class Controller:
                 if self.gen == gen and dr is self.dockrun and dr.active():
                     cmd, info, notes = self._dock_step(dr, obs, view, pose, cam_snap)
                     self.dock_info = info
+        elif ms is not None and ms.active():
+            state = "MEASURE"
+            cmd, info, notes = self._measure_step(ms, obs, view, pose, raw_pose, now)
         elif home is not None and home.active():
             state = "HOME"
             cmd, info, notes = self._home_step(home, dr, obs, view, pose, lying, auto_speed, now)
@@ -344,6 +374,7 @@ class Controller:
 
         if isinstance(cmd, tuple) and max(abs(c) for c in cmd) < 1e-3:
             cmd = "stop"
+        self.gw.sent = cmd if isinstance(cmd, tuple) else (0.0, 0.0, 0.0)
 
         if state != self.state and self.state:
             if state == "PULT":
@@ -365,18 +396,39 @@ class Controller:
                     self.moving = True
 
         shown = cmd if isinstance(cmd, tuple) else (0.0, 0.0, 0.0)
+        if self.box is not None:
+            self.box.put(blackbox.frame(self, raw_pose, pose, shown, state, charging, remote))
         self._update_status(now, state, info, notes, shown, obs, remote, sport_mode, resume_at, cam_snap)
 
     # ------------------------------------------------------------ xəritə
     def _update_map(self, pose, now):
         clouds = self.robot.take_clouds() if hasattr(self.robot, "take_clouds") else []
+        lk = self.lock_map
+        docking = self.dockrun is not None and self.dockrun.active()       # it follows its own line: no jumps now
         for pts, cp in clouds:
+            pts, cp = lk.points(pts), lk.pose(cp)
             if self.map_pending:
+                before = lk.fix
                 self._verify_map(pts, cp)
+                if lk.fix != before:                    # another place: the old correction is gone, start clean
+                    continue
+            elif cp[3:4] == (self.grid.src,):
+                lk.update(pts, cp, now, hold=docking)
+            if not self.map_pending and cp[3:4] == (self.grid.src,) and (not docking or self.dockrun.phase == "search") and self._stands() and self.trust.check(
+                    pts, cp, self.grid, now, keep=self.joined is not None):
+                self._lost(now)
+                self.view, self.pose = None, None                    # one step without a map, then a new start
+                return None
             self.grid.update(pts, cp, now)
+        self.grid.fix = lk.fix
+        raw, pose = pose, lk.pose(pose)
         if pose is None or self.grid.ox is None or self.grid.ground_z is None:
             self.view, self.pose = None, pose
             return None
+        if self.finder is not None:
+            self._find_map(pose, now)
+            if self.finder is None:                                   # the maps were joined: this pose is in the old numbers
+                pose = lk.pose(raw)
         if not clouds:
             self.grid.update(None, pose, now)
         self.view, self.pose = self.grid.local(pose[0], pose[1], now), pose
@@ -394,16 +446,155 @@ class Controller:
             if score is None:
                 return
         self.map_pending = False
-        if score >= 0.45:
+        if score >= 0.70:                              # one scan: a wrong place reached 0.47. Unsure -> mapfind.py searches
             self.log("Köhnə xəritə uyğun gəldi ({:.0f}%) - davam edirəm".format(score * 100))
         else:
+            old = copy.copy(self.grid)                 # clear() gives the grid new arrays, these stay
+            self._set_aside(old)
+            self.grid.clear()
+            self.lock_map.reset()
+            self.pad.forget()
+            self.trust = mapfind.Trust()
+            self.log("The saved map does not fit here ({:.0f}%): {}".format(
+                score * 100, "looking around to find my place on it" if self.finder else "starting a new one"))
+
+    # The map from before a restart is kept until the robot finds its place on it again (mapfind.py)
+    def _load_aside(self):
+        m, d = (os.path.join(MAP_DIR, f) for f in ASIDE)
+        if not os.path.exists(m):
+            return
+        try:
+            old, pad = GridMap(), homing.Pad(d)
+            old.load(m)
+            pad.load()
+            self.finder = mapfind.Finder(old, pad.pose)
+        except Exception as e:  # noqa: BLE001
+            print("old map not loaded:", e, flush=True)
+
+    def _drop_aside(self):
+        """No longer needed: into the archive."""
+        self.finder = self.joined = None
+        for f in ASIDE:
             try:
-                os.replace(MAP_FILE, os.path.join(MAP_DIR, time.strftime("old_%Y%m%d_%H%M%S.npz")))
+                os.replace(os.path.join(MAP_DIR, f), os.path.join(MAP_DIR, time.strftime("old_%Y%m%d_%H%M%S") + f[5:]))
             except OSError:
                 pass
-            self.grid.clear()
-            self.pad.forget()
-            self.log("Köhnə xəritə bu yerə uyğun deyil ({:.0f}%) - arxivə, təzə xəritə".format(score * 100))
+
+    def _set_aside(self, old):
+        """The saved map does not fit. Keep it to look for, unless an older one that knows the charger is waiting."""
+        try:
+            if self.finder is not None and self.finder.pad is not None and self.pad.pose is None:
+                os.replace(MAP_FILE, os.path.join(MAP_DIR, time.strftime("old_%Y%m%d_%H%M%S.npz")))
+                return
+            self._drop_aside()
+            os.replace(MAP_FILE, os.path.join(MAP_DIR, ASIDE[0]))
+            if self.pad.pose is not None:
+                os.replace(self.pad.path, os.path.join(MAP_DIR, ASIDE[1]))
+            self.finder = mapfind.Finder(old, self.pad.pose)
+        except Exception as e:  # noqa: BLE001
+            print("old map not kept:", e, flush=True)
+
+    def _stands(self):
+        st = self.robot.state
+        return st is None or st.body_height >= 0.2
+
+    def _lost(self, now):
+        """What it sees does not fit the map any more. The old map was the wrong one: take them apart. Or somebody carried
+        it: keep the map as it was before, start a new one and look for the place on the old one while wandering."""
+        going = self.home is not None and self.home.active()
+        if self.dockrun is not None and self.dockrun.active():
+            going = True
+            self._dock_abort("not where I thought")
+        if self.home is not None and self.home.active():
+            self._home_cancel("not where I thought")
+        self.home_wanted = self.home_wanted or going
+        if self.joined is not None:
+            self.log("This is not the place on the old map I took it for - looking around again")
+            self._take_apart(now)
+            return
+        self.log("I am not where I thought (carried?) - looking around to find my place")
+        f, pad = self.finder, self.pad.pose
+        if f is not None and f.pad is not None and pad is None:       # the older map knows the charger, this one is worth nothing
+            self.finder = mapfind.Finder(f.grid, f.pad)
+        else:
+            old = self.trust.grid                                     # the copy from before
+            self._drop_aside()
+            try:
+                os.makedirs(MAP_DIR, exist_ok=True)
+                old.save(os.path.join(MAP_DIR, ASIDE[0]))
+                if pad is not None and self.pad.path and os.path.exists(self.pad.path):
+                    os.replace(self.pad.path, os.path.join(MAP_DIR, ASIDE[1]))
+            except OSError as e:
+                print("old map not kept on disk:", e, flush=True)
+            self.finder = mapfind.Finder(old, pad)
+        self.grid.clear()
+        self.lock_map.reset()
+        self.gw.reset()
+        self.pad.forget()
+        self.trust = mapfind.Trust()
+        if going:
+            with self.lock:
+                self.auto = True
+
+    def _take_apart(self, now):
+        j = self.joined
+        self._swap_map(j["new"], mapfind.inverse(j["T"]))
+        self.pad.forget()
+        self.joined, self.finder = None, j["finder"]
+        self.finder.not_there(j["T"], now + 600.0)
+        self.trust = mapfind.Trust()
+        with self.lock:
+            self.auto = True                                          # it has to walk to find out where it is
+
+    def _in_background(self, job):
+        threading.Thread(target=job, daemon=True).start()
+
+    def _find_map(self, pose, now):
+        """Every few seconds, in the background: where on the old map is this? Then the old map and its charger are back."""
+        f = self.finder
+        if self.map_pending or self.home is not None and self.home.active() or self.dockrun is not None and self.dockrun.active():
+            return
+        T = f.result
+        if T is None:
+            if f.due(pose, now, self.pad.pose is not None):
+                self._in_background(f.start(self.grid, pose, now, self.pad.pose))
+            return
+        new, old, charged = copy.copy(self.grid), copy.deepcopy(f.grid), self.pad.pose is not None
+        mapfind.merge(old, new, T)
+        self._swap_map(old, T)
+        self.pad.move(mapfind.apply(T, self.pad.pose) if self.pad.pose is not None else f.pad, pose[3])
+        self.log("Found my place on the old map" + (": the charger is known again" if self.pad.pose is not None else ""))
+        self.finder = None
+        self.joined = dict(new=new, finder=f, T=T)
+        self.trust = mapfind.Trust(f.grid)                            # the untouched old one: does it fit wherever it walks?
+        if charged or f.pad is None:                                  # nothing left to prove
+            self._drop_aside()
+        self.map_saved_t = -1e9                                       # save the joined map now
+
+    def _swap_map(self, grid, T):
+        """Another map from now on; T: numbers of the present one -> of that one."""
+        version = self.grid.version
+        self.grid.__dict__.update(grid.__dict__)
+        self.grid.version = version + 1
+        fix = mapfind.apply(T, self.lock_map.fix)
+        self.lock_map.reset()
+        self.lock_map.fix = self.grid.fix = fix
+        self.gw.reset()
+
+    def _check_joined(self, charging, now):
+        """Two rooms can look alike. It charged: the maps belong together. The charger is not there: take them apart."""
+        if self.pad.since is not None and charging and now - self.pad.since > self.pad.HOLD_S:
+            return self._drop_aside()
+        h = self.home
+        if h is None or not h.active() or h.phase != "wait" or h.rounds < 2:
+            return
+        if self.trust.proved():                      # everything else fits: the tag is only hidden, keep waiting for it
+            return
+        h.phase = "failed"
+        h.result = "The charger is not here - this may be another room. Looking around again"
+        self.log(h.result)
+        self._take_apart(now)
+        self.home_wanted = True
 
     def _save_map(self):
         try:
@@ -419,7 +610,10 @@ class Controller:
         return self.grid.render(path, g.goal, charger=self.pad.pose)
 
     def reset_map(self):
+        self._drop_aside()
+        self.trust, self.home_wanted = mapfind.Trust(), False
         self.grid.clear()
+        self.lock_map.reset()
         self.gw.reset()
         try:
             os.remove(MAP_FILE)
@@ -496,6 +690,7 @@ class Controller:
                 "audio": self.audio.status() if self.audio is not None else None,
                 "card": self.disp.status() if self.disp is not None else None,
                 "dock": dock_st,
+                "measure": None if self.measure is None else {"active": self.measure.active(), "text": self.measure.result or self.measure.name()},
                 "home": {"known": self.pad.pose is not None, "active": self.home is not None and self.home.active(),
                          "info": self.home.info if self.home is not None else ""},
                 "motion_mode": self.motion_mode, "sport_mode": sport_mode,
@@ -573,6 +768,7 @@ class Controller:
                 self.disp.set_light(0, 0, 0)
             self.dock_info = "Starting"
             self.dockrun = dock40.DockRun(time.monotonic(), log=self.log)
+            self.dockrun.detour = self.pad.pose is not None and self.pose is not None and self.pose[3] == self.pad.src
             self.log("DOCK 40 cm started" + (" [dry-run]" if self.args.dry_run else ""))
 
     def _go_home(self):
@@ -583,7 +779,8 @@ class Controller:
         if charging is not False:
             return "Already charging" if charging else "No battery data"
         if self.pad.pose is None:
-            return "Charger not on the map yet. Dock once, then it knows the place."
+            return ("Still finding my place on the old map. Let me wander a bit first." if self.finder is not None and self.finder.pad is not None
+                    else "Charger not on the map yet. Dock once, then it knows the place.")
         if self.view is None or self.pose is None or self.map_pending or self.pose[3] != self.pad.src:
             return "No map position yet"
         if self.robot.remote_active() or time.monotonic() < self.busy_until:
@@ -629,10 +826,14 @@ class Controller:
                 return "stop", home.info, []
             err = self._start_dock()
             if err and now - home.since > 5.0:
-                home.fail(err)
+                home.docked("failed", err, now)            # someone near the pad: from another spot, or later
             return "stop", err or "Docking", []
         fresh = (view is not None and pose is not None and pose[3] == self.pad.src and not lying and obs.has_lidar
                  and (self.args.sim or self.robot.age(self.robot.lidar_pose_t) < 0.5))
+        if home.phase == "wait" and not lying:     # a LiDAR gap does not matter while it stands still
+            self.home_blind = None
+            home.waited(fresh, now)
+            return "stop", home.info, []
         if not fresh:
             if self.home_blind is None:
                 self.home_blind = now
@@ -646,6 +847,49 @@ class Controller:
             return raw, home.info, []
         cmd, notes = check_cmd(view, pose, raw, obs.xy)
         return cmd, home.info, notes
+
+    def _start_measure(self):
+        """The Measure button. Returns an error text or None."""
+        if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)):
+            return "Already busy"
+        if self.robot.charging() is not False:
+            return "Take it off the charger first"
+        if self.view is None or self.pose is None or self.robot.remote_active() or time.monotonic() < self.busy_until:
+            return "Not ready: position, remote or another action"
+        st = self.robot.state
+        if st is None or not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES:
+            return "Stand the robot up first"
+        with self.cmd_lock:
+            with self.lock:
+                self.auto = self.track = False
+                self.gen += 1
+            self._send_stop()
+            self._dock_sensors().set_enabled(True)
+            if self.disp is not None:
+                self.disp.set_light(0, 0, 0)
+            self.measure_gen = self.gen
+            self.measure = measure.Measure(time.monotonic(), self.log, os.path.join(HERE, "logs", time.strftime("measure_%Y%m%d_%H%M%S.json")))
+        self.log("Measuring started: about 4 minutes, keep the remote in hand")
+        return None
+
+    def _measure_end(self):
+        self._send_stop(force=True)
+        self._dock_release()
+
+    def _measure_step(self, ms, obs, view, pose, raw, now):
+        import dock
+        if view is None or pose is None or not obs.has_lidar:
+            ms.fail("no LiDAR")
+        tags, _ = self.dock_sens.latest()
+        tag = (dock.tag_view(tags[-1]) or (None,) * 3)[:3] if tags and "corners" in tags[-1] else None
+        want = ms.step(now, tag if tag and tag[0] is not None else None, raw, self.gw.sent if ms.phase == "move" and ms.ran > 0 else None)
+        if not ms.active():
+            self._measure_end()
+            return "stop", ms.result, []
+        if want == "stop" or not any(want):
+            return "stop", "Measuring " + ms.name(), []
+        cmd, notes = check_cmd(view, pose, want, obs.xy, horizon=0.5)      # as with the joystick: a person stands by
+        return cmd, "Measuring " + ms.name(), notes
 
     def _dock_release(self):
         if not self.dock_on:
@@ -712,12 +956,18 @@ class Controller:
                         dr.edge_logged = True
                 if view is not None:
                     cmd, extra = check_cmd(view, pose, cmd, obs.xy)
+                    if cmd[0] < requested[0] and dr.phase == "straight" and requested[1]:      # maybe only the sideways part hits
+                        alt, more = check_cmd(view, pose, (requested[0], 0.0, cmd[2] or requested[2]), obs.xy)
+                        if alt[0] > cmd[0] and not any(n.startswith("Obstacle") for n in notes):
+                            cmd, extra = alt, more
                     notes += extra
+                if dr.phase == "straight" and dr.line is not None and requested[1]:
+                    dr.line.no_side = abs(cmd[1]) < 0.5 * abs(requested[1])
                 if dr.phase == "align" and abs(cmd[2]) < abs(requested[2]) - 1e-6:
                     cmd, act, info = dr.turn_limited(now, p)
                     dr.blocked_since = None
                 elif (max(map(abs, cmd)) < 0.001 or (requested[2] and not cmd[2] and requested[0])
-                      or abs(cmd[1]) < 0.7 * abs(requested[1])          # too slow a sidestep does not move it
+                      or (dr.phase != "straight" and abs(cmd[1]) < 0.7 * abs(requested[1]))          # too slow a sidestep does not move it
                       or (dr.phase == "move" and abs(cmd[0]) < 0.7 * abs(requested[0]))
                       or (dr.phase in ("square", "search") and abs(cmd[2]) < 0.7 * abs(requested[2]))):
                     cmd, info = "stop", "Path blocked"
@@ -740,8 +990,12 @@ class Controller:
                 cmd, _, info = dr.fail("Could not stand up (%s)" % code)
         if act == "standdown":
             self._send_stop(force=True)
-            if self.robot.remote_active() or obs.clear(0.0) < 0.20:
-                cmd, _, info = dr.fail("Remote active or obstacle near pad")
+            x, y = obs.xy[:, 0], obs.xy[:, 1]             # in front of the body itself: the stand's sides may be beside it
+            if self.robot.remote_active():
+                cmd, _, info = dr.fail("Aborted: remote")
+            elif np.count_nonzero((x > 0) & (x < ROBOT_HALF_LEN + 0.15) & (np.abs(y) < 0.17)) >= 3:
+                dr.phase = "settle"                       # it is still standing
+                cmd, _, info = dr._again("Something in front of the pad")
             elif self.args.dry_run:
                 cmd, _, info = dr.fail("Dry run complete · would lie down")
             else:
@@ -871,6 +1125,14 @@ class Controller:
             else:
                 self._home_cancel("panel")
                 self._dock_abort("panel")
+        elif path == "/api/measure":
+            if body.get("on") is True:
+                err = self._start_measure()
+                if err:
+                    return {"ok": False, "error": err}
+            elif self.measure is not None and self.measure.active():
+                self.measure.fail("panel")
+                self._measure_end()
         elif path == "/api/home":
             if body.get("on") is True:
                 err = self._go_home()
@@ -1067,6 +1329,8 @@ def main():
         robot = RobotIO(args.iface)
 
     ctl = Controller(args, robot)
+    if not args.sim:
+        ctl.box = blackbox.BlackBox(os.path.join(HERE, "logs"))          # read-only, own thread
     if not args.no_audio:
         # audio only, own thread; --dry-run still plays sound (it only blocks motion), --sim does not touch DDS
         from audio_player import AudioPlayer

@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import numpy as np
 
 import dock
+import dock_vision
 import dock40 as d
 import dock_line as dl
 import dock_space
@@ -26,8 +27,7 @@ def see(x, y, yaw, rng=None, px=0.0):
         z = dx * math.cos(yaw) + dy * math.sin(yaw)
         if z < 0.15:
             return None
-        u = 960 + d.FOCAL_PX * (dx * math.sin(yaw) - dy * math.cos(yaw)) / z
-        v = 540 - d.FOCAL_PX * wz / z
+        u, v = dock_vision.to_pixel((dx * math.sin(yaw) - dy * math.cos(yaw)) / z, -wz / z, 1920, 1080)
         c.append([u + (rng.normal(0, px) if px else 0), v + (rng.normal(0, px) if px else 0)])
     if not all(0 <= u < 1920 for u, _ in c):
         return None
@@ -167,7 +167,7 @@ class LineTest(unittest.TestCase):
     def test_gives_up_in_the_end(self):
         run, out = simulate(0.3, 0., 0., no_charge=99, secs=600)
         self.assertEqual(run.phase, "failed")
-        self.assertLessEqual(run.recoveries, run.RECOVERIES)
+        self.assertLessEqual(run.recoveries, run.RECOVERIES + run.LIE_AGAIN)
 
     def test_backing_up_stops_for_things_behind(self):
         wall = [(WALL - CAM - 1.25, wy, h) for wy in np.arange(-1., 1., .04) for h in (.0, .2)]
@@ -200,7 +200,7 @@ class LineTest(unittest.TestCase):
         self.assertIsNone(s.result())
 
     def test_pad_limits_match_what_charged(self):
-        for l, yaw, ok in ((.061, -1.1, True), (.118, -6.9, True), (.154, -7.2, True), (.232, -13.7, False)):
+        for l, yaw, ok in ((.006, 3.7, True), (.055, -1.9, True), (.099, -4.4, True), (.114, -4.7, True), (.16, -7., False), (.04, 12., False)):
             self.assertEqual(dl.ok_on_pad(l, yaw), ok, (l, yaw))
 
     def test_line_signs(self):
@@ -218,7 +218,8 @@ class LineTest(unittest.TestCase):
         run.phase = "sidestep"
         run.line = dl.Line((0., 0., 0.), .5, 0.)
         self.assertEqual(run.step(1., d.plan([]), 0., False)[0], "stop")
-        run.step(3., d.plan([]), 0., False)
+        self.assertEqual(run.step(8., d.plan([]), 0., False)[0], "stop")
+        run.step(14., d.plan([]), 0., False)
         self.assertEqual(run.phase, "failed")
 
 

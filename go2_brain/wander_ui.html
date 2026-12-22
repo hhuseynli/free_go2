@@ -158,6 +158,7 @@
       <div class="row"><span>Battery</span><span id="d-power">—</span></div>
       <details class="more"><summary>Preview &amp; diagnostics</summary>
         <button id="dockBtn">Preview only · off</button>
+        <button id="measureBtn">Measure how it moves (4 min)</button>
         <div class="row"><span>Tag 0 · 100 mm</span><span id="d-see">—</span></div>
         <div class="row"><span>Visual plan vx / vy / wz</span><span id="d-cmd">—</span></div>
       </details>
@@ -555,6 +556,9 @@ function refreshMap(s) {
 $("mapReset").onclick = () => { if (confirm("Clear the map?")) post("/api/map/reset"); };
 $("cardBtn").onclick = () => post("/api/card", {});
 $("dockBtn").onclick = () => post("/api/dock_shadow", {on: !$("dockBtn").classList.contains("on")});
+$("measureBtn").onclick = () => {
+  if (confirm("Walk it to about 1.6 m in front of the tag, facing it, with 60 cm free on both sides. It makes short moves for about 4 minutes. STOP or the remote ends it. Start?")) post("/api/measure", {on: true});
+};
 $("homeGo").onclick = () => {
   const on = $("homeGo").classList.contains("on");
   if (!on && !confirm("Go back to the charger and dock? The robot walks there by itself. STOP, the joystick or the remote cancels.")) return;

@@ -60,6 +60,7 @@ class Obstacles:
         self.n_lidar = int(len(lidar_pts)) if self.has_lidar else 0
         self.n_cam = int(len(cam_pts)) if self.has_cam else 0
         self._cache = {}
+        self._solid = None
 
     def clearance(self, angles):
         """Hər istiqamətdə robot genişliyində dəhliz boyunca boş məsafə (gövdə kənarından)."""
@@ -74,6 +75,18 @@ class Obstacles:
         # irəli/geri istiqamətdə gövdə uzunluğu, yanlara eni çıxılır
         edge = np.abs(np.cos(angles)) * ROBOT_HALF_LEN + np.abs(np.sin(angles)) * ROBOT_HALF_W
         return np.maximum(d - edge, 0.0)
+
+    def solid(self):
+        """The same without lone points: a thing gives several points close together, noise does not."""
+        if self._solid is None:
+            o = Obstacles()
+            o.has_lidar, o.has_cam, o._cov_ang, o.ground_z = self.has_lidar, self.has_cam, self._cov_ang, self.ground_z
+            p = self.xy[(self.xy[:, 0] > 0) & (np.abs(self.xy).max(1) < 2.0)]
+            if len(p):
+                d = np.hypot(p[:, None, 0] - p[None, :, 0], p[:, None, 1] - p[None, :, 1]) if len(p) < 700 else None
+                o.xy = p if d is None else p[((d < 0.12).sum(1) >= 3) | (p[:, 0] < ROBOT_HALF_LEN + 0.25)]   # right at its nose every point counts
+            self._solid = o
+        return self._solid
 
     def clear(self, angle):
         key = round(float(angle), 3)
@@ -222,15 +235,23 @@ def dock_filter(cmd, obs, tag_dist=None, station_clearance=None, side_mapped=Fal
         return (0.0, vy, wz), []
     if vx <= 0 or tag_dist is None:
         return safety_filter(cmd, obs, rear_known=True)
-    (_, vy, wz), notes = safety_filter((0.0, vy, wz), obs)
+    if 0 < abs(vy) <= .125:             # drifting back onto the pad's line while walking in: free beside the body?
+        keep = vy if translate_free(obs, math.copysign(math.pi / 2, vy), 0.10) else 0.0
+        (_, _, wz), notes = safety_filter((0.0, 0.0, wz), obs)
+        vy = keep
+    else:
+        (_, vy, wz), notes = safety_filter((0.0, vy, wz), obs)
     if not obs.has_lidar and not obs.has_cam:
         return (0.0, 0.0, 0.0), notes
-    c = min(obs.clear(0.0), obs.clear(wz * 0.6))
     limit = max(STOP_DIST, 0.6 * tag_dist)
+    c = min(obs.clear(0.0), obs.clear(wz * 0.6))
+    if c < limit:
+        o = obs.solid()                 # single stray points stopped it again and again (2026-12-22 22:28)
+        c = min(o.clear(0.0), o.clear(wz * 0.6))
     if c < limit:
         # Never relax the close stop. Only the final aligned approach may
         # distinguish a station edge from an object in the actual travel lane.
-        if c >= STOP_DIST and station_clearance is not None and abs(wz) <= .065 and vy == 0:
+        if c >= STOP_DIST and station_clearance is not None and abs(wz) <= .31 and abs(vy) <= .125:
             lane = station_clearance()
             if lane is not None and lane >= limit:
                 return (vx, vy, wz), notes + ["Dock edge outside lane (%.2f m)" % c]

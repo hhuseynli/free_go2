@@ -15,6 +15,8 @@ import time
 
 import numpy as np
 
+import dock_vision
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEACH_FILE = os.path.join(HERE, "dock", "dock_teach.json")
 
@@ -43,9 +45,9 @@ def tag_view(tag):
     lb, rb, rt, lt = tag["corners"]
     img = np.array([lt, rt, rb, lb], np.float64)
     w, hh = tag["img"]
-    k = np.array([[FOCAL_PX, 0, w / 2.0], [0, FOCAL_PX, hh / 2.0], [0, 0, 1]], np.float64)
+    k, dist = dock_vision.lens(w, hh)
     # ITERATIVE, not IPPE: OpenCV 4.1.1's IPPE returned a wrong pose (2.7 px off, 12 deg) for exact corners
-    ok, rvec, tvec = cv2.solvePnP(obj, img, k, None, flags=cv2.SOLVEPNP_ITERATIVE)
+    ok, rvec, tvec = cv2.solvePnP(obj, img, k, dist, flags=cv2.SOLVEPNP_ITERATIVE)
     if not ok:
         return None
     r = cv2.Rodrigues(rvec)[0]

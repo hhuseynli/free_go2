@@ -11,9 +11,11 @@ import numpy as np
 import dock_line as dl
 import dock_space
 from gridnav import FP_FINE, footprint_collides
-from dock_vision import FOCAL_PX, TAG_SIZE_M
+from dock_vision import FOCAL_PX, LENS_F, TAG_SIZE_M, bearing
 
 TARGET_M = 0.40
+STOP_M = 0.37     # m, reading at the tag to stand at: 0.33-0.41 all charged
+CAM_X = 0.30      # m, camera ahead of the body centre
 CENTER_DEG = 3.5
 FINAL_DEG = 4.0
 FINAL_M = 0.03
@@ -34,7 +36,7 @@ def plan(tags):
         if not (width > 0 and 0 < side < width and 0 <= cx < width):
             return {"ok": False, "why": "Invalid tag geometry"}
         f = FOCAL_PX * width / 1920.0
-        samples.append((f * TAG_SIZE_M / side, math.degrees(math.atan2(width / 2 - cx, f))))
+        samples.append((f * TAG_SIZE_M / side, math.degrees(bearing(t))))
     dist, angle = map(median, zip(*samples))
     # Use the most recent measurement for braking and turning. The filter otherwise
     # adds a full frame of lag, enough to turn past centre at short range.
@@ -70,8 +72,9 @@ class DockRun:
     STEP = math.radians(30)     # the image is ~80 deg wide, so every direction gets two sharp looks
     LOOK_S = 1.0                # s standing still per look
     SEARCH_S = 70.0
-    TIMEOUT_S = 420.0
-    RECOVERIES = 5
+    TIMEOUT_S = 600.0
+    RECOVERIES = 8
+    LIE_AGAIN = 2               # that many more when it already lies on the pad without charge
     SHIFTS = 3
     BACK_TO_M = 1.55            # m from the tag, room to line up again
     MOVE_V = 0.25
@@ -80,6 +83,7 @@ class DockRun:
     BLOCKED_FWD_S = 8.0
     CAMERA_S = 8.0
     GETUP_S = 5.0
+    BLIND_S = 12.0              # standing still without a LiDAR position before it gives up
     LOST_S = 4.0
     VERIFY_S = 30.0    # one good dock showed charge current only 27 s after lying down
     SETTLE_S = 1.5
@@ -95,6 +99,12 @@ class DockRun:
         self.recoveries = self.shifts = 0
         self.last_dist = self.last_bearing = None
         self.pose = self.view = None
+        self.pace, self.stopped = [], None
+        self.blocked_for = 0.0     # s, running down again while it moves
+        self.brake = 0.25          # s, it rolls on this long after the stop command: measured at every stop
+        self.turner = dl.Turner()
+        self.aim = None            # heading of the tag, from its last sighting
+        self.detour = False        # wander.py can drive round things: give the job back to it
         self.move = None           # (start pose, body direction, metres, what for)
         self._new_search(now, 1)
         self.lidar_off = False
@@ -168,7 +178,8 @@ class DockRun:
     def _again(self, why):
         """Something went wrong: put it right instead of asking for help."""
         now = self.now
-        if self.recoveries >= self.RECOVERIES:
+        spare = self.LIE_AGAIN if self.phase == "lie" else 0             # so close to charging: not the end because of earlier trouble
+        if self.recoveries >= self.RECOVERIES + spare:
             return self.fail(why)
         self.recoveries += 1
         self.log("[dock40] %s - trying again (%d/%d)" % (why, self.recoveries, self.RECOVERIES))
@@ -188,7 +199,7 @@ class DockRun:
 
     def _moving(self, now, pose):
         if pose is None:
-            if now - self.since > 4.0:
+            if now - self.since > self.BLIND_S:
                 return self.fail("No fresh LiDAR pose")
             return "stop", None, "Waiting for LiDAR pose"
         (x, y, a), (ux, uy), metres, why = self.move
@@ -235,7 +246,7 @@ class DockRun:
             self.stable = None
             if self.no_pose is None:
                 self.no_pose = now
-            if now - self.no_pose > 1.5:
+            if now - self.no_pose > self.BLIND_S:
                 return self.fail("No fresh LiDAR pose")
             return "stop", None, "Waiting for LiDAR pose"
         self.no_pose = None
@@ -246,9 +257,12 @@ class DockRun:
         if self.phase == "measure":
             if still and seen and now - self.since > 0.8:           # after the body sway
                 self.samples.add(now, p.get("pose"))
-            got = self.samples.result()
+            if seen and now - self.since > 2.0 and p["dist"] < 0.9 and (abs(p["e_b"]) > 12.0 or len(self.samples.v) < 5):
+                return self._again("Too close to line up.")
+            got = self.samples.result(now - self.since > 5.0)
             if got is None:
-                if now - self.since > 8.0:
+                if now - self.since > 10.0:
+                    self.log("[dock40] %d looks: %s" % (len(self.samples.v), ["%.2f/%.0f" % (q[1][1], q[1][2]) for q in self.samples.v[::6]]))
                     return self._again("Cannot measure the angle to the tag")
                 return "stop", None, "Measuring the angle"
             l, yaw = got
@@ -276,22 +290,26 @@ class DockRun:
         side, turn = self.line.errors(pose)
         deg = abs(math.degrees(turn))
         if self.phase == "square":
-            if deg <= 3.0:
+            w = self.turner.step(now, pose[2], turn, math.radians(5))
+            if w is None:
                 self._enter("sidestep" if abs(side) > dl.GO_L else "measure", now)
                 return "stop", None, "Square to the pad"
-            if not self._progress(now, deg, 1.0):
+            if self.turner.stuck:
+                self.turner = dl.Turner()
                 return self._again("Turn stalled")
-            return (0.0, 0.0, math.copysign(TURN, turn)), None, "Turning square · %.0f°" % deg
+            if w == 0.0:
+                return "stop", None, "Turning square"
+            return (0.0, 0.0, w), None, "Turning square · %.0f°" % deg
         if self.phase == "sidestep":
-            if abs(side) <= 0.03:
+            if abs(side) <= 0.04:
                 self._enter("measure", now)
                 return "stop", None, "On the pad line"
-            if deg > 10.0:
+            if deg > 14.0:
                 self._enter("square", now)
                 return "stop", None, "Turned while sidestepping"
             if not self._progress(now, abs(side), 0.02):
                 return self._again("Sidestep stalled")
-            return ((0.0, math.copysign(dl.SIDE_V, side), round(dl.clip(1.2 * turn, 0.3), 3)), None,
+            return ((0.0, math.copysign(dl.SIDE_V, side), round(dl.clip(0.9 * turn, 0.2), 3)), None,
                     "Sidestep %s · %.0f cm" % ("left" if side > 0 else "right", abs(side) * 100))
 
         # straight / settle: distance from the tag, carried over short gaps by odometry
@@ -304,15 +322,21 @@ class DockRun:
                 if now - self.last_seen >= self.LOST_S:
                     return self._again("Tag lost")
                 return "stop", None, "Tag lost · holding position"
-            if dist <= TARGET_M + 0.01:
+            self.pace = [q for q in self.pace if now - q[0] < 0.8] + [(now, along)]
+            speed = (along - self.pace[0][1]) / (now - self.pace[0][0]) if now - self.pace[0][0] > 0.4 else 0.2
+            if dist <= STOP_M + self.brake * max(speed, 0.05):
+                self.stopped = (dist, max(speed, 0.05))
                 self._enter("settle", now)
                 return "stop", None, "Settling"
-            if deg > 12.0 or abs(side) > 0.12:
+            if seen:
+                self.line.see(pose, CAM_X, p["dist"] * LENS_F / FOCAL_PX, math.radians(p["e_b"]))
+                side, turn = self.line.errors(pose)
+                deg = abs(math.degrees(turn))
+            if deg > 16.0 or abs(side) > (0.20 if dist > 0.9 else 0.13):
                 return self._again("Drifted off the pad line")
             if not self._progress(now, dist, 0.015):
                 return self._again("No progress towards tag")
-            wz = dl.clip(1.2 * turn + 1.5 * side, dl.STEER)
-            cmd = (dl.WALK_V, 0.0, 0.0 if abs(wz) < 0.02 else round(wz, 3))
+            cmd = (dl.WALK_V,) + self.line.steer(pose)
             self.filter_p = {"dist": dist, "e_b": p["e_b"] if seen else 0.0, "locked": True, "centred": True,
                              "steer": math.degrees(turn), "cmd": cmd}
             return cmd, None, "Walking straight in · %.0f cm" % (100 * dist)
@@ -320,12 +344,13 @@ class DockRun:
         # settle
         if still and seen:
             self.samples.add(now, p.get("pose") if now - self.since > 0.8 else None)
-        in_range = seen and TARGET_M - 0.09 <= dist <= TARGET_M + 0.045
+        in_range = seen and TARGET_M - 0.085 <= dist <= TARGET_M + 0.03
         self.stable = (self.stable if self.stable is not None else now) if still and in_range else None
         if self.stable is not None and now - self.stable >= self.STABLE_S:
             got = self.samples.result()
             if got is not None:
                 l, yaw = got
+                self._learn_brake(dist)
                 self.log("[dock40] on the pad: %.0f cm from the tag, %+.0f cm off the line, turned %+.1f deg" % (
                     dist * 100, (l - dl.LINE_L) * 100, yaw))
                 if not dl.ok_on_pad(l, yaw):
@@ -333,6 +358,7 @@ class DockRun:
                 self._enter("lie", now)
                 return "stop", "standdown", "Lying down"
         if now - self.since > self.SETTLE_S and seen and still and not in_range:
+            self._learn_brake(dist)
             if dist < TARGET_M:
                 return self._again("Too close to the tag")
             self.walks += 1
@@ -344,6 +370,36 @@ class DockRun:
             return self._again("Could not confirm the position on the pad")
         return "stop", None, "Checking alignment"
 
+    def _learn_brake(self, dist):
+        if self.stopped is not None:
+            self.brake = min(max(0.4 * self.brake + 0.6 * (self.stopped[0] - dist) / self.stopped[1], 0.0), 0.7)
+            self.stopped = None
+
+    def _to_tag(self, now, p, still, pose):
+        """Far from the pad: turn towards the tag, then walk at it. The heading comes from the odometry, so a blurred
+        picture while turning does not matter and it does not swing past the tag."""
+        b = math.radians(p["e_b"])
+        if self.turner.dir == 0 or self.aim is None:
+            self.aim = dl.wrap(pose[2] + b)
+        err = dl.wrap(self.aim - pose[2])
+        if self.phase != "align" and abs(b) <= math.radians(15):
+            self._enter("approach", now)
+            if self.blocked_since is not None:
+                self.reference = None                        # waiting for a person is not "no progress"
+            if not self._progress(now, p["dist"], 0.015):
+                return self._again("No progress towards tag")
+            wz = dl.clip(1.2 * b, 0.35)
+            return (dl.WALK_V, 0.0, 0.0 if abs(wz) < 0.03 else round(wz, 3)), None, "Approaching"
+        self._enter("align", now)
+        w = self.turner.step(now, pose[2], err, math.radians(6))
+        if w is None:
+            self.phase, self.reference = "approach", None
+            return "stop", None, "Facing the tag"
+        if self.turner.stuck:
+            self.turner = dl.Turner()
+            return self._again("Turn stalled")
+        return ("stop" if w == 0.0 else (0.0, 0.0, w)), None, "Centring tag"
+
     def fail(self, why):
         self.phase, self.result = "failed", why
         self.log("[dock40] " + why)
@@ -353,7 +409,7 @@ class DockRun:
         """Called only when the obstacle filters cut an in-place tag alignment turn."""
         if self.advance is not None:
             return self._again("Turn still blocked after repositioning")
-        if p["dist"] < 0.95:
+        if (p["dist"] if "dist" in p else self.last_dist or 0.0) < 0.95:
             return self._again("Turn blocked too close to the pad")
         self._enter("turn_check", now)
         return "stop", None, "Checking room to turn"
@@ -406,6 +462,7 @@ class DockRun:
         """Return (velocity tuple or 'stop', one-shot posture action, panel message)."""
         if not self.active():
             return "stop", None, self.result
+        self.blocked_for = max(0.0, self.blocked_for + (1.0 if self.blocked_since is not None else -0.5) * min(now - self.now, 0.5))
         self.now = now
         if pose is not None:
             self.pose = pose
@@ -440,6 +497,9 @@ class DockRun:
             self.last_dist, self.last_bearing = p["dist"], p["e_b"]
         if self.phase == "move":
             return self._moving(now, pose)
+        if self.phase in ("approach", "lost", "align") and self.blocked_for > self.BLOCKED_FWD_S and self.last_dist is not None:
+            self.blocked_for = 0.0                              # it does not go away: on the map there is a way round it
+            return self.fail("Path blocked by something in front of the charger") if self.detour else self._again("Path blocked")
         if self.blocked_since is not None and self.phase != "search" and now - self.blocked_since >= (
                 self.BLOCKED_FWD_S if self.phase in ("approach", "straight") else self.BLOCKED_S):
             self.blocked_since = None
@@ -465,6 +525,9 @@ class DockRun:
             return self._make_room(now, p, still, view, pose, obs)
         if self.phase in ("measure", "square", "sidestep", "straight") or (self.phase == "settle" and self.line):
             return self._lined_up(now, p, still, pose)
+        if not p["ok"] and self.phase == "align" and self.aim is not None and pose is not None and now - self.last_seen < 3.0:
+            w = self.turner.step(now, pose[2], dl.wrap(self.aim - pose[2]), math.radians(6))   # goes on turning to where the tag was
+            return ("stop" if not w else (0.0, 0.0, w)), None, "Centring tag"
         if not p["ok"]:
             self.stable = self.reference = None
             if self.seen:
@@ -525,9 +588,13 @@ class DockRun:
         if self.phase in ("search", "lock"):
             self.blocked_since = None
         # closer than MIN_STAGE_M it is already at the pad: never turn there, just check whether it is lined up
-        if self.SQUARE_UP and p["dist"] <= dl.STAGE_M and (p["centred"] or p["dist"] < dl.MIN_STAGE_M):
+        if self.SQUARE_UP and p["dist"] <= dl.STAGE_M and (abs(p["e_b"]) <= 15.0 or p["dist"] < dl.MIN_STAGE_M):
             self._enter("measure", now)
             return "stop", None, "Measuring the angle"
+        if self.SQUARE_UP and pose is not None:
+            cmd = self._to_tag(now, p, still, pose)
+            if cmd is not None:
+                return cmd
         # Allow body sway to subside. Require a continuous run of centred, stationary
         # observations before issuing StandDown, never just a single in-range frame.
         if self.phase == "settle":

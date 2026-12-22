@@ -107,7 +107,7 @@ class HomingTest(unittest.TestCase):
             v = gw.step(ctl.view, r.pose(), .3, self.clock.t, r.velocity())
             sent.append(v)
             r.move(*wander.check_cmd(ctl.view, r.pose(), v)[0])
-        self.assertFalse([v for v in sent if any(v) and abs(v[0]) < .14 and abs(v[2]) < .45])
+        self.assertFalse([v for v in sent if any(v) and abs(v[0]) < .14 and abs(v[1]) < .2 and abs(v[2]) < .45])
         self.assertGreater(r.odo, 3.)
         self.assertEqual(r.collisions, 0)
 
@@ -132,6 +132,25 @@ class HomingTest(unittest.TestCase):
 
 
 class RulesTest(unittest.TestCase):
+    def test_a_gap_that_is_too_tight_is_given_up(self):
+        """No closer for GAP_S: that gap is shut for the route, even though the robot once walked there."""
+        g = homing.GridMap() if hasattr(homing, "GridMap") else __import__("gridnav").GridMap()
+        g._keep_inside(0., 0.)
+        a, b = g.cell(0., -1.), g.cell(4., 1.)
+        g.known[a[0]:b[0], a[1]:b[1]] = True
+        w = g.cell(2., 0.)[0]
+        g.ev[w, a[1]:b[1]] = 6.
+        c = g.cell(2., 0.)[1]
+        g.ev[w, c - 6:c + 7] = 0.
+        g.visit[:] = 1.
+        me, goal = (.6, 0., 0.), [(3.4, 0.)]
+        g.ev[w, a[1] - 40:a[1]] = g.ev[w, b[1]:b[1] + 40] = 6.
+        self.assertTrue(homing.route(g, me, goal, 0.))
+        self.assertGreater(len([p for p in homing.route(g, me, goal, 0.) if abs(p[1]) < .3]), 5)
+        shut = homing.route(g, me, goal, 0., [(2., 0., 300.)])
+        self.assertTrue(all(math.hypot(p[0] - 2., p[1]) > .2 for p in shut))
+        self.assertTrue(homing.route(g, me, goal, 301., [(2., 0., 300.)]))        # later it may try again
+
     def setUp(self):
         self.clock = Clock()
         p = patch("time.monotonic", self.clock)
@@ -187,7 +206,7 @@ class RulesTest(unittest.TestCase):
             self.assertEqual((h.phase, h.tries), ("go", n))
         h.phase = "dock"
         h.docked("failed", "Tag 0 not found", 1.)
-        self.assertEqual(h.phase, "failed")
+        self.assertEqual((h.phase, h.tries, h.tried), ("wait", 0, []))                    # later again, with all its tries
         h = homing.Homing(self.ctl.grid, self.ctl.gw, self.ctl.pad, 0., log=Mock())
         h.docked("failed", "Path blocked: no room", 1.)
         self.assertEqual((h.phase, h.tries), ("go", 1))
@@ -206,10 +225,53 @@ class RulesTest(unittest.TestCase):
         step = lambda t: h.step(view, (1.5, -1.5, 0., "sim"), .3, t, (0., 0., 0.))
         self.assertEqual([step(t) for t in (0., 10.)], [(0., 0., homing.TURN)] * 2)      # looks around
         self.assertEqual((step(15.), h.phase), ("stop", "explore"))                       # then wanders a bit
-        for t in np.arange(16., 300., 1.):
-            step(float(t))
-        self.assertEqual((h.phase, h.explores), ("failed", h.EXPLORES))                   # not forever
+        for t in np.arange(16., 5000., 1.):
+            h.waited(True, float(t)) if h.phase == "wait" else step(float(t))
+            if h.phase == "failed":
+                break
+        self.assertGreater(h.rounds, 5)
+        self.assertEqual(h.phase, "failed")                                               # not forever
+        self.assertTrue(3000. < t <= h.LIMIT_S + 60., t)
         self.assertIn("No way back", h.result)
+
+    def test_waits_for_the_way_to_clear_then_starts_over(self):
+        self.go()
+        h = self.ctl.home
+        h.tries, h.phase = h.TRIES - 1, "dock"
+        h.docked("failed", "Path blocked by something in front of the charger", self.clock.t)
+        self.assertEqual(h.phase, "wait")
+        for _ in range(10):                                           # the last turn runs out
+            self.clock.t += .1
+            self.ctl.step(self.clock.t)
+        at = (self.r.x, self.r.y, self.r.yaw_)
+        # the LiDAR may be gone for a while
+        with patch.object(self.ctl, "_update_map", return_value=None):
+            for _ in range(int(h.WAITS[0] * 10) + 50):
+                self.clock.t += .1
+                self.ctl.step(self.clock.t)
+        self.assertEqual((h.phase, self.r.cmd), ("wait", (0., 0., 0.)))          # due, but blind: it stays
+        self.assertEqual((self.r.x, self.r.y, self.r.yaw_), at)
+        for _ in range(20):
+            self.clock.t += .1
+            self.ctl.step(self.clock.t)
+        self.assertNotIn(h.phase, ("wait", "failed"))
+
+    def test_stop_and_remote_end_the_waiting(self):
+        for how in ("stop", "remote"):
+            self.go()
+            h = self.ctl.home
+            h.tries, h.phase = h.TRIES - 1, "dock"
+            h.docked("failed", "Tag lost", self.clock.t)
+            self.assertEqual(h.phase, "wait")
+            if how == "stop":
+                self.ctl.api("/api/stop", {})
+            else:
+                self.r.remote = True
+            self.clock.t += .1
+            self.ctl.step(self.clock.t)
+            self.assertEqual(h.phase, "failed")
+            self.r.remote = False
+            self.clock.t += 5
 
     def test_route_uses_walked_places_but_not_unknown_ones(self):
         g = self.ctl.grid

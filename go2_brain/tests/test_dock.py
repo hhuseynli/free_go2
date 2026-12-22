@@ -9,6 +9,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import nav  # noqa: E402
 import dock as D  # noqa: E402
+import dock_vision  # noqa: E402
 
 WALL_X = 0.77           # world: wall is the line x = WALL_X, robot faces +x
 TAG_Y = 0.05            # tag on the wall at y = TAG_Y
@@ -26,16 +27,16 @@ TAG_Z = -0.05           # tag centre height against the camera (it sits a bit be
 IMG_H = 1080
 
 
-def observe(pose, rng=None, noise_px=0.0):
-    """The dock tag as the front camera would see it from pose (same pinhole model as dock.py)."""
+def observe(pose, rng=None, noise_px=0.0, scaled=True):
+    """The dock tag as the front camera would see it from pose (real lens)."""
     h = D.TAG_SIZE_M / 2
     world = {"lt": (WALL_X, TAG_Y + h, TAG_Z + h), "rt": (WALL_X, TAG_Y - h, TAG_Z + h),
              "rb": (WALL_X, TAG_Y - h, TAG_Z - h), "lb": (WALL_X, TAG_Y + h, TAG_Z - h)}
-    px = {}
+    px, k0 = {}, (D.FOCAL_PX / dock_vision.LENS_F if scaled else 1.0)      # scaled: D.plan() measures distance with FOCAL_PX
     for k, (wx, wy, wz) in world.items():
         bx, by = body([wx, wy], pose)
         X, Y, Z = -by, -wz, bx - D.CAM_X
-        u, v = IMG_W / 2 + D.FOCAL_PX * X / Z, IMG_H / 2 + D.FOCAL_PX * Y / Z
+        u, v = dock_vision.to_pixel(X / Z * k0, Y / Z * k0, IMG_W, IMG_H)
         if noise_px and rng is not None:
             u, v = u + rng.normal(0, noise_px), v + rng.normal(0, noise_px)
         px[k] = [u, v]
@@ -114,7 +115,7 @@ class DockPlanTest(unittest.TestCase):
         self.assertFalse(D.plan([])["ok"])
 
     def test_pose_from_corners_kept_for_diagnostics(self):
-        v = D.tag_view(observe((0.0, 0.0, 0.0)))
+        v = D.tag_view(observe((0.0, 0.0, 0.0), scaled=False))
         self.assertAlmostEqual(v[0], WALL_X, delta=0.002)
         self.assertAlmostEqual(v[1], TAG_Y, delta=0.002)
         self.assertAlmostEqual(v[2], 0.0, delta=0.2)

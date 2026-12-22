@@ -38,7 +38,35 @@ import numpy as np
 TAG_FAMILY = "tag36h11"
 TAG_ID = 0
 TAG_SIZE_M = 0.100          # black square
-FOCAL_PX = 1100.0           # rough guess for 1920x1080 from the docked-pose photo; not calibrated
+FOCAL_PX = 1100.0           # scale of every "distance to the tag" (the 40 cm stop was tuned with it): not for angles
+# The real lens, measured 2026-12-22 from the straight edges in dock_teach_cam.jpg and the LiDAR distance to the wall.
+# Without the distortion the tag read ~4 deg and ~6 cm wrong on the pad (LiDAR +2.7 deg, tag -1.1; corrected +3.7).
+LENS_F, LENS_K1 = 1178.7, -0.281
+
+
+def lens(w, h):
+    f = LENS_F * w / 1920.0
+    return (np.array([[f, 0, w / 2.0], [0, f, h / 2.0], [0, 0, 1]], np.float64),
+            np.array([LENS_K1, 0, 0, 0, 0], np.float64))
+
+
+def to_pixel(x, y, w, h):
+    """Where the lens puts a direction (x right, y down, at 1 m ahead). For simulations."""
+    f, k = LENS_F * w / 1920.0, 1.0 + LENS_K1 * (x * x + y * y)
+    return w / 2.0 + f * k * x, h / 2.0 + f * k * y
+
+
+def bearing(tag):
+    """Direction of the tag from the camera axis, rad, + = left."""
+    w, h = tag["img"]
+    f = LENS_F * w / 1920.0
+    y = (sum(c[1] for c in tag["corners"]) / 4.0 - h / 2.0) / f if tag.get("corners") is not None else 0.0
+    xd = (tag["cx"] - w / 2.0) / f
+    x, y0 = xd, y
+    for _ in range(5):                          # undo the barrel distortion
+        k = 1.0 + LENS_K1 * (x * x + y * y)
+        x, y = xd / k, y0 / k
+    return -math.atan(x)
 
 
 class FrontCamera:

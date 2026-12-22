@@ -1,0 +1,246 @@
+import json
+import math
+import os
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import gridnav
+import mapfind
+import wander
+
+
+def world(T=(0., 0., 0.), part=None):
+    """A room of 6 x 4 m with a few things in it, in the numbers of T."""
+    q = [(x, y) for x in np.arange(0, 6, .04) for y in (0., 4.)] + [(x, y) for y in np.arange(0, 4, .04) for x in (0., 6.)]
+    q += [(x, 1.2) for x in np.arange(0, 1.7, .04)] + [(4.3, y) for y in np.arange(2.6, 4, .04)]
+    q += [(2.5 + dx, 2.8 + dy) for dx in np.arange(0, .5, .04) for dy in (0., .3)]
+    q += [(x, .8 + (x - 3.2) * .6) for x in np.arange(3.2, 4.8, .03)] + [(1.2, y) for y in np.arange(2.2, 3.1, .04)]
+    f = [(x, y) for x in np.arange(.15, 5.9, .04) for y in np.arange(.15, 3.9, .04)]
+    g = gridnav.GridMap()
+    g._keep_inside(0., 0.)
+    g.ground_z, g.src = -.3, "lidar"
+    for pts, wall in ((f, False), (q, True)):
+        for p in pts:
+            if part and not part(*p):
+                continue
+            i, j = g.cell(*mapfind.apply(T, p))
+            g.known[i, j] = True
+            g.ev[i, j] = 6. if wall else g.ev[i, j]
+    return g
+
+
+T = (1.3, -2.1, 2.2)                        # the old numbers -> the new ones
+
+
+class FindTest(unittest.TestCase):
+    def test_finds_shift_and_turn(self):
+        at = mapfind.apply(T, (3., 2., .3))
+        r, v, other = mapfind.Old(mapfind.copy_map(world())).find(mapfind.copy_map(world(T, lambda x, y: x > 1.5)), at)
+        off = mapfind.apply(r, at)
+        self.assertLess(math.hypot(off[0] - 3., off[1] - 2.), .06)
+        self.assertLess(abs(gridnav.wrap(off[2] - .3)), math.radians(1.5))
+        self.assertGreater(v, mapfind.GOOD)
+
+    def test_two_places_alike_are_refused(self):
+        g = gridnav.GridMap()                                          # an empty rectangle: turned by 180 deg it is the same
+        g._keep_inside(0., 0.)
+        i, j = g.cell(0., 0.)
+        g.known[i:i + 100, j:j + 60] = True
+        for s in ((i, slice(j, j + 60)), (i + 99, slice(j, j + 60)), (slice(i, i + 100), j), (slice(i, i + 100), j + 59)):
+            g.ev[s] = 6.
+        f = mapfind.Finder(g, None)
+        for k in range(3):
+            f.start(g, (1. + k, 1., 0.), k * 40.)()
+        self.assertIsNone(f.result)
+
+    def test_wants_the_same_answer_twice_but_the_charger_once(self):
+        new = world(T)
+        f = mapfind.Finder(world(), (1., 3., 0.))
+        f.start(new, mapfind.apply(T, (3., 2., 0.)), 0.)()
+        self.assertIsNone(f.result)
+        f.start(new, mapfind.apply(T, (4., 1., 1.)), 10.)()
+        self.assertIsNotNone(f.result)
+        f = mapfind.Finder(world(), (1., 3., 0.))
+        f.start(new, mapfind.apply(T, (1., 3., 0.)), 0., mapfind.apply(T, (1.05, 2.95, .1)))()
+        self.assertIsNotNone(f.result)
+
+    def test_charger_was_moved(self):
+        new, f = world(T), mapfind.Finder(world(), (1., 3., 0.))
+        for k, p in enumerate(((3., 2., 0.), (4., 1., 1.))):
+            f.start(new, mapfind.apply(T, p), k * 10., mapfind.apply(T, (5., 1., 2.)))()
+        off = mapfind.apply(f.result, mapfind.apply(T, (3., 2., 0.)))
+        self.assertLess(math.hypot(off[0] - 3., off[1] - 2.), .06)
+
+    def test_merge_takes_the_new_over_the_old(self):
+        back = mapfind.between(T, (0., 0., 0.))
+        old, new = world(part=lambda x, y: x < 4.), world(T, lambda x, y: x > 2.)
+        gone, came = old.cell(2.5, 2.8), old.cell(5., 2.)
+        i, j = new.cell(*mapfind.apply(T, (2.5, 2.8)))
+        new.ev[i - 3:i + 4, j - 3:j + 4] = 0.                                       # taken away since
+        self.assertTrue(old.occupied()[gone])
+        self.assertFalse(old.known[came])
+        mapfind.merge(old, new, back)
+        self.assertFalse(old.occupied()[gone])
+        self.assertTrue(old.known[came])
+        self.assertTrue(old.occupied()[old.cell(0.01, 2.)] or old.occupied()[old.cell(-.01, 2.)])      # only on the old one
+        k = old.occupied()[old.cell(3., -.3)[0], old.cell(0, -.3)[1]:old.cell(0, .3)[1]].sum()
+        self.assertLessEqual(k, 2)                                                  # one wall, not two beside each other
+
+
+class RestartTest(unittest.TestCase):
+    """The files, over a restart."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.old = wander.MAP_DIR, wander.MAP_FILE
+        wander.MAP_DIR, wander.MAP_FILE = self.dir.name, os.path.join(self.dir.name, "last.npz")
+        world().save(wander.MAP_FILE)
+        with open(os.path.join(self.dir.name, "dock.json"), "w") as f:
+            json.dump(dict(x=1., y=3., yaw=0., src="lidar"), f)
+
+    def tearDown(self):
+        wander.MAP_DIR, wander.MAP_FILE = self.old
+        self.dir.cleanup()
+
+    def controller(self):
+        a = SimpleNamespace(sim=False, auto=False, speed=.3, manual_speed=.5, fresh_map=False, no_camera=True)
+        c = wander.Controller(a, Mock(motion_mode=Mock(return_value="?")))
+        c._in_background = lambda job: job()
+        c.log = c.pad.log = lambda m: None
+        return c
+
+    def misfit(self, c):
+        c.grid.match_score = lambda *a: .2
+        c._verify_map(None, (0., 0., 0., "lidar"))
+        del c.grid.match_score
+
+    def test_map_and_charger_survive(self):
+        c = self.controller()
+        self.misfit(c)
+        self.assertIsNone(c.pad.pose)
+        self.assertIsNotNone(c.finder)
+        c = self.controller()                                           # restarted again before it was found
+        self.assertEqual(c.finder.pad, (1., 3., 0.))
+        c.grid.__dict__.update(world(T).__dict__)
+        for k, p in enumerate(((3., 2., 0.), (4., 1., 1.), (4., 1., 1.))):
+            c._find_map(mapfind.apply(T, p) + ("lidar",), 100. + k * 10)
+        self.assertIsNone(c.finder)
+        self.assertEqual(c.pad.pose, (1., 3., 0.))
+        here = c.lock_map.pose(mapfind.apply(T, (4., 1., 1.)))
+        self.assertLess(math.hypot(here[0] - 4., here[1] - 1.), .06)
+        self.assertTrue(os.path.exists(os.path.join(self.dir.name, "aside.npz")))       # not proved yet
+        c.pad.since = 200.
+        c._check_joined(True, 204.)
+        self.assertIsNone(c.joined)
+        self.assertFalse(os.path.exists(os.path.join(self.dir.name, "aside.npz")))
+        self.assertTrue(os.path.exists(os.path.join(self.dir.name, "dock.json")))
+
+    def test_map_without_a_charger_does_not_push_out_the_one_with(self):
+        c = self.controller()
+        self.misfit(c)
+        world().save(wander.MAP_FILE)
+        c = self.controller()
+        self.misfit(c)
+        self.assertEqual(c.finder.pad, (1., 3., 0.))
+
+    def test_taken_apart_when_the_charger_is_not_there(self):
+        c = self.controller()
+        self.misfit(c)
+        c.grid.__dict__.update(world(T, lambda x, y: x > 1.5).__dict__)
+        before, at = c.grid.known.sum(), mapfind.apply(T, (4., 1., 1.))
+        c.finder.result = mapfind.inverse(T)
+        c._find_map(at + ("lidar",), 100.)
+        self.assertGreater(c.grid.known.sum(), before)
+        self.assertEqual(c.pad.pose, (1., 3., 0.))
+        c.home = Mock(active=lambda: True, phase="wait", rounds=1)
+        c._check_joined(False, 200.)
+        self.assertIsNotNone(c.joined)
+        c.home.rounds = 2                                               # one more round of tries: nothing there either
+        c._check_joined(False, 300.)
+        self.assertEqual(c.grid.known.sum(), before)
+        self.assertTrue(np.allclose(c.lock_map.fix, 0., atol=1e-9))
+        self.assertIsNone(c.pad.pose)
+        self.assertEqual((c.home.phase, c.auto), ("failed", True))
+        for k in range(3):                                              # the same place is not taken again ...
+            c.home = None
+            c._find_map(at + ("lidar",), 310. + k * 40)
+        self.assertIsNotNone(c.finder)
+        for k in range(3):                                              # ... for ten minutes
+            c._find_map(at + ("lidar",), 1000. + k * 40)
+        self.assertIsNone(c.finder)
+
+    def test_reset_drops_the_old_map(self):
+        c = self.controller()
+        self.misfit(c)
+        c.reset_map()
+        self.assertIsNone(c.finder)
+        self.assertIsNone(self.controller().finder)
+
+    def test_not_while_going_home(self):
+        c = self.controller()
+        self.misfit(c)
+        c.finder.result, c.home = (0., 0., 0.), Mock(active=lambda: True)
+        c._find_map((0., 0., 0., "lidar"), 1.)
+        self.assertIsNotNone(c.finder)
+
+
+class TrustTest(unittest.TestCase):
+    def walk(self, off, n=25):
+        g = world()
+        trust = mapfind.Trust(g)
+        i, j = np.nonzero(g.ev > 3)
+        w = np.stack([g.ox + (i + .5) * gridnav.RES, g.oy + (j + .5) * gridnav.RES], 1)
+        for k in range(n):
+            p = (2. + k * .08, 1.9, .1 * k)                             # where it really is
+            q = w[np.hypot(*(w - p[:2]).T) < 3.5]
+            c, s = np.cos(off[2]), np.sin(off[2])
+            d = q - p[:2]
+            pts = np.stack([p[0] + off[0] + c * d[:, 0] - s * d[:, 1], p[1] + off[1] + s * d[:, 0] + c * d[:, 1], np.zeros(len(d))], 1)
+            if trust.check(pts, (p[0] + off[0], p[1] + off[1], p[2] + off[2]), g, k * 1.1):
+                return k
+        return None
+
+    def test_quiet_when_in_place_or_slightly_off(self):
+        self.assertIsNone(self.walk((0., 0., 0.)))
+        self.assertIsNone(self.walk((.10, -.08, math.radians(3))))
+
+    def test_notices_another_place(self):
+        k = self.walk((.9, .6, 1.2))
+        self.assertIsNotNone(k)
+        self.assertLess(k, 15)
+
+    def test_a_place_seen_only_from_afar_is_not_judged(self):
+        g = world()
+        g.trail = [(5.5, 3.5), (5.4, 3.4)]                             # it never walked where it is now
+        t = mapfind.Trust(g)
+        pts = np.random.RandomState(1).uniform(0, 4, (400, 3)) * (1, 1, 0)
+        self.assertFalse(any([t.check(pts, (2. + .1 * k, 1.9, 0.), g, k * 1.1) for k in range(20)]))
+        self.assertIsNone(t.fit)
+
+    def test_no_renewal_right_after_a_pause_or_a_poor_fit(self):
+        g = world()
+        t = mapfind.Trust(g)
+        first, none = t.old, np.zeros((5, 3))
+        t.check(none, (2., 1.9, 0.), g, 100.)                          # docking took 100 s: look first
+        self.assertIs(t.old, first)
+        t.recent = 0.7
+        for k in range(40):
+            t.check(none, (2., 1.9, 0.), g, 101. + k)
+        self.assertIs(t.old, first)
+        t.recent = 0.95
+        t.check(none, (2., 1.9, 0.), g, 142.)
+        self.assertIsNot(t.old, first)
+
+    def test_a_new_map_is_not_judged(self):
+        t = mapfind.Trust()
+        self.assertFalse(t.check(np.zeros((300, 3)), (2., 1.9, 0.), world(), 0.))
+        self.assertIsNone(t.fit)
+
+if __name__ == "__main__":
+    unittest.main()

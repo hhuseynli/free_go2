@@ -1,0 +1,173 @@
+"""What the 2026-12-22 recordings and the office simulation taught: lens, drift, tight places, stray points."""
+import math
+import os
+import sys
+import unittest
+from unittest.mock import Mock
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import dock
+import dock_line as dl
+import gridnav
+import nav
+
+
+class LensTest(unittest.TestCase):
+    def test_taught_spot_agrees_with_the_lidar(self):
+        """dock_teach.json: LiDAR measured the wall +2.7 deg; without the lens the tag said -1.1."""
+        tag = {"corners": [[640.5, 772.4], [961.2, 777.4], [963.4, 455.8], [643.4, 452.6]], "img": [1920, 1080], "cx": 801.7, "side": 320.6}
+        _, l, yaw = dock.tag_view(tag)[:3]
+        self.assertAlmostEqual(yaw, 2.7, delta=1.5)
+        self.assertTrue(dl.ok_on_pad(l, yaw))
+
+
+class TurnerTest(unittest.TestCase):
+    def test_learns_how_far_it_rolls_on(self):
+        """A robot that reacts 0.4 s late: the first turn overshoots, later ones do not."""
+        t, yaw, now, rate = dl.Turner(), 0.0, 0.0, [0.0] * 4
+        errs = []
+        for goal in (1.2, 0.2, 1.4, 0.1):
+            for _ in range(300):
+                now += .1
+                w = t.step(now, yaw, goal - yaw, math.radians(5))
+                if w is None:
+                    break
+                rate.append(w)
+                yaw += rate.pop(0) * .1
+            self.assertIsNone(w)
+            errs.append(abs(goal - yaw))
+        self.assertLess(max(errs), math.radians(6))
+        self.assertGreater(t.coast, math.radians(7))
+
+    def test_notices_that_it_does_not_turn(self):
+        t = dl.Turner()
+        for i in range(40):
+            t.step(i * .1, 0.0, 1.0, .1)
+        self.assertTrue(t.stuck)
+
+
+def walls(segments, step=.02):
+    out = []
+    for x0, y0, x1, y1 in segments:
+        n = max(2, int(math.hypot(x1 - x0, y1 - y0) / step))
+        out.append(np.stack([np.linspace(x0, x1, n), np.linspace(y0, y1, n)], 1))
+    return np.concatenate(out)
+
+
+ROOM = walls([(-2, -2, 3, -2), (3, -2, 3, 1), (3, 1, 1, 1), (1, 1, 1, 2), (1, 2, -2, 2), (-2, 2, -2, -2)])
+
+
+class MapLockTest(unittest.TestCase):
+    def test_takes_the_drift_out(self):
+        rng = np.random.default_rng(0)
+        g = gridnav.GridMap()
+        lk = gridnav.MapLock(g, Mock())
+        x = y = 0.0
+        yaw = off = 0.0
+        for i in range(1500):                                       # 150 s in a circle, the odometry turns 4 deg away: as slow as the real one
+            now = i * .1
+            yaw = i * .02
+            x, y = .8 * math.cos(yaw), .8 * math.sin(yaw)
+            off = math.radians(4) * i / 1500
+            p = np.concatenate([ROOM[rng.random(len(ROOM)) < .4]] * 2)
+            pts = np.column_stack([p, rng.choice([0., .2], len(p))]) + rng.normal(0, .015, (len(p), 3))
+            fa, fr = rng.uniform(-3.14, 3.14, 600), rng.uniform(.4, 1.1, 600)
+            pts = np.concatenate([pts, np.column_stack([x + fr * np.cos(fa), y + fr * np.sin(fa), rng.normal(-.32, .01, 600)])]).astype(np.float32)
+            c, s = math.cos(off), math.sin(off)
+            raw = np.column_stack([c * pts[:, 0] - s * pts[:, 1], s * pts[:, 0] + c * pts[:, 1], pts[:, 2]]).astype(np.float32)
+            pose = (c * x - s * y, s * x + c * y, gridnav.wrap(yaw + off), "lidar")
+            q, p2 = lk.points(raw), lk.pose(pose)
+            lk.update(q, p2, now)
+            g.update(q, p2, now)
+        got = lk.pose(pose)
+        self.assertLess(abs(math.degrees(gridnav.wrap(got[2] - yaw))), 1.0)
+        self.assertLess(math.hypot(got[0] - x, got[1] - y), .12)
+
+    def test_fix_is_kept_with_the_map(self):
+        import tempfile
+        g = gridnav.GridMap()
+        g.update(None, (0., 0., 0., "lidar"))
+        g.fix = (.1, -.2, .3)
+        with tempfile.TemporaryDirectory() as d:
+            g.save(os.path.join(d, "m.npz"))
+            h = gridnav.GridMap()
+            h.load(os.path.join(d, "m.npz"))
+        np.testing.assert_allclose(h.fix, g.fix)
+
+
+class TightTest(unittest.TestCase):
+    def view(self, left, right):
+        n = 140
+        occ = np.zeros((n, n), bool)
+        for wy in (left, -right):
+            occ[:, int((wy + 3.5) / gridnav.RES)] = True
+        return gridnav.LocalView(-3.5, -3.5, occ, np.ones_like(occ))
+
+    def test_wall_alongside_is_no_reason_to_stop(self):
+        raw = np.stack([np.linspace(-.5, 1., 60), np.full(60, -.24)], 1)
+        cmd, _ = gridnav.check_cmd(self.view(.6, .3), (0., 0., 0.), (-.2, 0., 0.), raw)
+        self.assertAlmostEqual(cmd[0], -.2)
+        ahead = np.stack([np.full(10, .42), np.linspace(-.1, .1, 10)], 1)
+        cmd, _ = gridnav.check_cmd(self.view(.6, .3), (0., 0., 0.), (.2, 0., 0.), ahead)
+        self.assertEqual(cmd, (0., 0., 0.))
+
+    def test_slides_off_the_wall_then_backs_out(self):
+        gw = gridnav.GridWanderer(Mock(virtual=[]))
+        v = self.view(.50, .24)
+        self.assertEqual(gw._slide_way(v, (0., 0., 0.)), 1)
+        self.assertEqual(gw._slide_way(self.view(.37, .37), (0., 0., 0.)), 0)
+        gw.crumbs = [(-1.5 + .1 * i, 0., 0.) for i in range(15)]
+        gw.esc = dict(kind="slide", t=0., start=(0., 0.), moved=0., last=(0., 0.), slides=0, n=15)
+        self.assertGreater(gw._escape(v, (0., 0., 0.), .1, None)[1], 0)
+        out = gw._escape(self.view(.37, .37), (0., 0., 0.), .2, None)
+        self.assertLess(out[0], -.1)
+
+
+class FeelTest(unittest.TestCase):
+    def test_leaves_out_a_way_that_does_nothing(self):
+        gw = gridnav.GridWanderer(Mock(virtual=[]))
+        occ = np.zeros((140, 140), bool)
+        v = gridnav.LocalView(-3.5, -3.5, occ, np.ones_like(occ))
+        gw._walk = lambda *a: (0.22, -0.12, 0.0)
+        out = [gw.step(v, (0., 0., 0.), .3, i * .1) for i in range(200)]
+        self.assertEqual(out[5], (0.22, -0.12, 0.0))
+        self.assertGreater(len(set(out)), 4)                          # goes through the others
+        self.assertTrue(all(gridnav.check_cmd(v, (0., 0., 0.), c)[0] == c for c in set(out)))
+
+    def test_weak_or_changing_commands_prove_nothing(self):
+        occ = np.zeros((140, 140), bool)
+        v = gridnav.LocalView(-3.5, -3.5, occ, np.ones_like(occ))
+        gw = gridnav.GridWanderer(Mock(virtual=[]))
+        gw._walk = lambda *a: (0.0, 0.25, 0.0)
+        for i in range(100):                                          # cut down by the safety check: the Go2 ignores it
+            self.assertEqual(gw.step(v, (0., 0., 0.), .3, i * .1), (0.0, 0.25, 0.0))
+            gw.sent = (0.0, 0.11, 0.0)
+        gw = gridnav.GridWanderer(Mock(virtual=[]))
+        for i in range(100):                                          # to and fro, never long one way
+            gw._walk = lambda *a: (0.22 if i // 10 % 2 else -0.22, 0.0, 0.0)
+            gw.step(v, (0., 0., 0.), .3, i * .1)
+        self.assertEqual(gw.no_way, {})
+
+    def test_no_change_while_it_moves(self):
+        gw = gridnav.GridWanderer(Mock(virtual=[]))
+        occ = np.zeros((140, 140), bool)
+        v = gridnav.LocalView(-3.5, -3.5, occ, np.ones_like(occ))
+        gw._walk = lambda *a: (0.22, 0.0, 0.0)
+        self.assertEqual({gw.step(v, (i * .02, 0., 0.), .3, i * .1) for i in range(100)}, {(0.22, 0.0, 0.0)})
+
+
+class StrayPointTest(unittest.TestCase):
+    def test_lone_far_point_ignored_real_things_not(self):
+        cmd, floor = (.25, 0., 0.), np.tile([1.6, 0., -.32], (450, 1))
+        lone = nav.Obstacles(np.vstack((floor, [[.9, 0., 0.]])))
+        leg = nav.Obstacles(np.vstack((floor, [[.9, 0., 0.], [.91, .02, .1], [.9, .01, .2]])))
+        nose = nav.Obstacles(np.vstack((floor, [[.5, 0., 0.]])))
+        self.assertEqual(nav.dock_filter(cmd, lone, 1.2)[0][0], .25)
+        self.assertEqual(nav.dock_filter(cmd, leg, 1.2)[0][0], 0.)
+        self.assertEqual(nav.dock_filter(cmd, nose, 1.2)[0][0], 0.)
+
+
+if __name__ == "__main__":
+    unittest.main()

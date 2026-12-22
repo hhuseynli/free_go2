@@ -23,7 +23,7 @@ def plan(m=0.40, deg=0.0):
 
 
 
-_no_recovery = [patch.object(d.DockRun, k, 0) for k in ("RECOVERIES", "SHIFTS")]
+_no_recovery = [patch.object(d.DockRun, k, 0) for k in ("RECOVERIES", "SHIFTS", "LIE_AGAIN")]
 
 
 def setUpModule():

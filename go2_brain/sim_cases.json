@@ -1,0 +1,200 @@
+{
+ "next_seed": 6000300,
+ "cases": [
+  {
+   "seed": 50084,
+   "kind": "mission",
+   "note": "failed once while fixing (before 2026-12-22)"
+  },
+  {
+   "seed": 80020,
+   "kind": "mission",
+   "note": "failed once while fixing (before 2026-12-22)"
+  },
+  {
+   "seed": 80016,
+   "kind": "mission",
+   "note": "failed once while fixing (before 2026-12-22)"
+  },
+  {
+   "seed": 50161,
+   "kind": "mission",
+   "note": "failed once while fixing (before 2026-12-22)"
+  },
+  {
+   "seed": 50228,
+   "kind": "mission",
+   "note": "failed once while fixing (before 2026-12-22)"
+  },
+  {
+   "seed": 50260,
+   "kind": "mission",
+   "note": "failed once while fixing (before 2026-12-22)"
+  },
+  {
+   "seed": 90001,
+   "kind": "mission",
+   "note": "failed once while fixing (before 2026-12-22)"
+  },
+  {
+   "seed": 90057,
+   "kind": "mission",
+   "note": "failed once while fixing (before 2026-12-22)"
+  },
+  {
+   "seed": 90075,
+   "kind": "mission",
+   "note": "failed once while fixing (before 2026-12-22)"
+  },
+  {
+   "seed": 90167,
+   "kind": "mission",
+   "note": "failed once while fixing (before 2026-12-22)"
+  },
+  {
+   "seed": 92005,
+   "kind": "restart_wrong",
+   "note": "stayed on the wrong old map for up to 2000 s"
+  },
+  {
+   "seed": 92009,
+   "kind": "restart_wrong",
+   "note": "stayed on the wrong old map for up to 2000 s"
+  },
+  {
+   "seed": 92019,
+   "kind": "restart_wrong",
+   "note": "stayed on the wrong old map for up to 2000 s"
+  },
+  {
+   "seed": 92029,
+   "kind": "restart_wrong",
+   "note": "stayed on the wrong old map for up to 2000 s"
+  },
+  {
+   "seed": 92030,
+   "kind": "restart_wrong",
+   "note": "stayed on the wrong old map for up to 2000 s"
+  },
+  {
+   "seed": 92032,
+   "kind": "restart_wrong",
+   "note": "stayed on the wrong old map for up to 2000 s"
+  },
+  {
+   "seed": 92038,
+   "kind": "restart_wrong",
+   "note": "stayed on the wrong old map for up to 2000 s"
+  },
+  {
+   "seed": 4,
+   "kind": "nasty",
+   "note": "carried without noticing, never found back"
+  },
+  {
+   "seed": 5000096,
+   "kind": "mission",
+   "note": "timeout on the way to the charger"
+  },
+  {
+   "seed": 6000039,
+   "kind": "mission",
+   "note": "timeout in -/-"
+  },
+  {
+   "seed": 6000079,
+   "kind": "nasty",
+   "note": "Tag 0 not found"
+  },
+  {
+   "seed": 6000018,
+   "kind": "restart",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6000040,
+   "kind": "nasty",
+   "note": "The charger is not here - this may be another room. Looking around again"
+  },
+  {
+   "seed": 6000051,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6000039,
+   "kind": "nasty",
+   "note": "timeout in -/-"
+  },
+  {
+   "seed": 6000071,
+   "kind": "nasty",
+   "note": "The charger is not here - this may be another room. Looking around again"
+  },
+  {
+   "seed": 6000066,
+   "kind": "nasty",
+   "note": "timeout in -/-"
+  },
+  {
+   "seed": 6000182,
+   "kind": "mission",
+   "note": "No charging confirmed after 30 s. Check pad contact."
+  },
+  {
+   "seed": 6000171,
+   "kind": "mission",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6000107,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6000153,
+   "kind": "nasty",
+   "note": "Tag 0 not found"
+  },
+  {
+   "seed": 6000107,
+   "kind": "restart",
+   "note": "timeout in explore/-"
+  },
+  {
+   "seed": 6000117,
+   "kind": "nasty",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6000108,
+   "kind": "guard",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6000257,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6000264,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6000295,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6000207,
+   "kind": "nasty",
+   "note": "timeout in explore/-"
+  },
+  {
+   "seed": 6000245,
+   "kind": "nasty",
+   "note": "Aborted: not where I thought"
+  }
+ ]
+}

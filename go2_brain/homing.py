@@ -4,7 +4,8 @@ Go back to the charger from anywhere on the map. Computes only; wander.py sends 
 Pad:    where the robot lay while it was really charging (map coordinates). The map drifts, so this only leads
         the robot to a spot in front of the pad. From there dock40 finds the tag and docks by it.
 Homing: go (route over the whole map, GridWanderer walks it) -> face (turn to the tag) -> settle -> dock (dock40)
-        -> home | failed. If the tag is not found it tries again from another spot.
+        -> home | failed. If the tag is not found it tries again from another spot. Out of tries (someone stands at
+        the pad): wait there, then start over. It gives up only after LIMIT_S.
 """
 import json
 import math
@@ -13,10 +14,11 @@ import os
 import cv2
 import numpy as np
 
-from gridnav import R_PASS, R_TURN, RES, GridWanderer, wrap
+from gridnav import R_CIRC, R_PASS, R_TURN, RES, GridWanderer, wrap
 
 TAG_AHEAD = 0.62                 # m, body centre on the pad -> tag
 LOW_SOC = 25                     # %, wandering robot goes back by itself (user decision)
+ROOMS = (R_TURN + 0.05, R_CIRC + 0.01, 0.33)      # m to the nearest thing at the end of the route: best, just turns, only fits
 TURN = 0.5                       # rad/s, less barely turns the Go2
 
 
@@ -35,6 +37,19 @@ class Pad:
             self.pose, self.src = (float(d["x"]), float(d["y"]), float(d["yaw"])), str(d["src"])
         except (OSError, ValueError, KeyError, TypeError):
             self.pose = self.src = None
+
+    def move(self, pose, src):
+        """The same charger in other map numbers."""
+        self.pose, self.src, self.since = pose, src, None
+        if pose is not None:
+            self._save()
+
+    def _save(self):
+        if self.path and self.pose is not None:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(self.path + ".tmp", "w") as f:
+                json.dump(dict(zip(("x", "y", "yaw"), self.pose), src=self.src), f)
+            os.replace(self.path + ".tmp", self.path)
 
     def forget(self):
         self.pose = self.src = None
@@ -56,11 +71,7 @@ class Pad:
             return
         self.pose, self.src = p, src
         self.log("Charger saved on the map: x %.2f, y %.2f" % p[:2])
-        if self.path:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            with open(self.path + ".tmp", "w") as f:
-                json.dump({"x": p[0], "y": p[1], "yaw": p[2], "src": src}, f)
-            os.replace(self.path + ".tmp", self.path)
+        self._save()
 
     def ahead(self, pose):
         """(how far behind the pad pose, how far to its left) the robot is."""
@@ -73,7 +84,7 @@ class Pad:
         return x - back * math.cos(a) - left * math.sin(a), y - back * math.sin(a) + left * math.cos(a)
 
 
-def route(grid, pose, spots, now):
+def route(grid, pose, spots, now, shut=()):
     """Path over the whole map from the robot to the first reachable spot with room to turn: [(x, y), ...] or [].
     Only over floor it has seen. The map also holds false specks, often in doorways the robot walked through: where it
     walked before it may plan through them (at a high price). They are cleared, or prove real, when the LiDAR sees
@@ -103,12 +114,17 @@ def route(grid, pose, spots, now):
     vi, vj = (i0 + ii * k) // grid.VISIT, (j0 + jj * k) // grid.VISIT
     walked = grid.visit[vi, vj] > 0
     clear = known & (d >= R_PASS)
+    for x, y, until in shut:                                          # it tried: does not fit through, walked there or not
+        if until > now:
+            a, b = grid.cell(x, y)
+            near = (ii - (a - i0) // k) ** 2 + (jj - (b - j0) // k) ** 2 <= 9
+            clear, walked = clear & ~near, walked & ~near
     trav = clear | walked | (r2 <= 9)                                 # the robot stands here, so it can leave
     cost = (1.0 + 4.0 * np.clip((0.65 - d) / (0.65 - R_PASS), 0, 1) ** 2 + 6.0 * (~clear & walked)).astype(np.float32)
     D = GridWanderer._dijkstra(trav, cost, [r])
-    for c in cells[1:]:
+    for c, room in [(c, room) for room in ROOMS for c in cells[1:]]:       # rather a tight spot than no way back
         i, j = (c[0] - i0) // k, (c[1] - j0) // k
-        if not (0 <= i < d.shape[0] and 0 <= j < d.shape[1]) or d[i, j] < R_TURN + 0.05 or not known[i, j] or not np.isfinite(D[i, j]):
+        if not (0 <= i < d.shape[0] and 0 <= j < d.shape[1]) or d[i, j] < room or not known[i, j] or not np.isfinite(D[i, j]):
             continue
         out = []
         while True:
@@ -135,16 +151,22 @@ class Homing:
     REPLAN_S = 2.0
     NO_ROUTE_S = 14.0            # one full turn on the spot
     STALL_S = 25.0
+    GAP_S, SHUT_S = 45.0, 300.0  # no closer for so long, also with backing out: that gap is too tight, take another way
     RETRY = ("Tag 0 not found", "Tag lost", "Unstable tag", "Path blocked", "No room to turn", "Cannot move that way",
              "Cannot measure", "Turn stalled", "Sidestep stalled", "Could not line up", "No progress", "Too close",
-             "Drifted", "On the pad but", "Cannot stop", "Could not confirm", "Turn ", "Reposition", "No clear path", "Turning path")
+             "Docking timed out", "Drifted", "On the pad but", "Cannot stop", "Could not confirm", "Turn ", "Reposition", "No clear path", "Turning path",
+             "Remote active or obstacle near pad")
     FACE_STALL_S = 4.0
+    WAITS = (30.0, 60.0, 120.0, 300.0)      # s, before starting over; then always the last one
+    LIMIT_S = 3600.0             # s after the start it does not start over any more
 
     def __init__(self, grid, gw, pad, now, log=print):
         self.grid, self.gw, self.pad, self.log = grid, gw, pad, log
         self.phase, self.result, self.info = "go", "", "Going back to the charger"
         self.tries, self.tried, self.at = 0, [], None
         self.explores = 0
+        self.rounds, self.began = 0, now
+        self.shut = []               # [(x, y, until)]: gaps it could not get through
         self.face_dir = 0
         self.fresh = True            # the planner is reset by the control loop, not by the thread that asked
         self._enter("go", now)
@@ -157,6 +179,7 @@ class Homing:
         if phase == "go":
             self.path, self.plan_t = [], -1e9
             self.routed = self.moved = now
+            self.nearer, self.nearest = now, float("inf")
         self.best = float("inf")     # way left (go) or angle left (face)
         self.log("[home] " + phase)
 
@@ -170,23 +193,42 @@ class Homing:
     def _spots(self):
         """Places in front of the pad, best first; not where it already failed."""
         b, s = self.BACK[self.tries], self.SIDE[self.tries]
-        c = sorted(((k * .15, m * .15) for k in range(8, 17) for m in range(-5, 6)),      # 1.2-2.4 m back, 0.75 m aside
+        c = sorted(((k * .15, m * .15) for k in range(8, 19) for m in range(-6, 7)),      # 1.2-2.7 m back, 0.9 m aside
                    key=lambda p: abs(p[0] - b) + abs(p[1] - s))
         return [p for p in (self.pad.spot(*q) for q in c)
                 if all(math.hypot(p[0] - t[0], p[1] - t[1]) > 0.4 for t in self.tried)]
 
     def _explore(self, why, now):
         if self.explores >= self.EXPLORES:
-            return self.fail(why)
+            return self._wait(why, now)
         self.explores += 1
         self.log("[home] %s - wandering a bit, then trying again (%d/%d)" % (why, self.explores, self.EXPLORES))
         self.gw.reset()
         self._enter("explore", now)
         return "stop"
 
+    def _wait(self, why, now):
+        """Out of tries: stand still for a while, then start over from the beginning."""
+        pause = self.WAITS[min(self.rounds, len(self.WAITS) - 1)]
+        if now + pause - self.began > self.LIMIT_S:
+            return self.fail(why)
+        self.rounds += 1
+        self.tries, self.tried, self.explores = 0, [], 0
+        self.why, self.until = why, now + pause
+        self.log("[home] %s - waiting %.0f s, then starting over (round %d)" % (why, pause, self.rounds))
+        self.gw.reset()
+        self._enter("wait", now)
+        return "stop"
+
+    def waited(self, ready, now):
+        """Phase wait, every step. ready: LiDAR and map position are there."""
+        self.info = "%s. Next try in %.0f s" % (self.why, max(self.until - now, 0.0))
+        if ready and now >= self.until:
+            self._enter("go", now)
+
     def _next(self, why, now):
         if self.tries + 1 >= self.TRIES:
-            return self.fail(why)
+            return self._wait(why, now)
         self.tries += 1
         if self.at is not None:
             self.tried.append(self.at)
@@ -211,7 +253,7 @@ class Homing:
         if self.phase == "go":
             if now - self.plan_t >= self.REPLAN_S:
                 self.plan_t = now
-                self.path = route(self.grid, pose, self._spots(), now)
+                self.path = route(self.grid, pose, self._spots(), now, self.shut)
             if self._in_front(view, pose):
                 self.gw.reset()
                 self._enter("face", now)
@@ -221,13 +263,30 @@ class Homing:
                 self.info = "Looking around for a way back to the charger"
                 if now - self.routed > self.NO_ROUTE_S:
                     return self._explore("No way back to the charger on the map", now)
+                if self.gw.esc is not None or float(view.dist_at(np.array(pose[0]), np.array(pose[1]))) < R_TURN:
+                    return self.gw.step(view, pose, speed, now, vel)      # no room to turn: just get out of here
                 return 0.0, 0.0, TURN            # the LiDAR is blind behind: turning clears old specks there
             self.routed = now
             near = min(range(len(self.path)), key=lambda i: math.hypot(self.path[i][0] - pose[0], self.path[i][1] - pose[1]))
             rest = self.path[near:]
             left = length(rest)
-            if left < self.best - 0.2:
+            if left < self.best - 0.2 or self.gw.esc is not None:         # getting out of a tight place takes its time
                 self.best, self.moved = left, now
+            if left < self.nearest - 0.2:
+                self.nearest, self.nearer = left, now
+            if now - self.nearer > self.GAP_S:
+                q = [p for p in rest if 0.45 < math.hypot(p[0] - pose[0], p[1] - pose[1]) < 1.6] or rest[-1:]
+                d = view.dist_at(np.array([p[0] for p in q]), np.array([p[1] for p in q]))
+                q = q[int(np.argmin(d))]
+                shut = self.shut + [(q[0], q[1], now + self.SHUT_S)]
+                if not route(self.grid, pose, self._spots(), now, shut):          # the only way: a new run-up, not a closed door
+                    return self._explore("Cannot get through at %.1f, %.1f" % (q[0], q[1]), now)
+                self.log("[home] cannot get through at %.1f, %.1f - looking for another way" % (q[0], q[1]))
+                self.grid.add_virtual([q], now, self.SHUT_S)
+                self.shut = shut
+                self.gw.reset()
+                self._enter("go", now)
+                return "stop"
             if now - self.moved > self.STALL_S:
                 return self._explore("Stuck on the way to the charger", now)
             acc, self.gw.fixed = 0.0, rest[-1]
@@ -240,7 +299,7 @@ class Homing:
             return self.gw.step(view, pose, speed, now, vel)
         if self.phase == "explore":
             self.info = "Finding another way back to the charger"
-            if now - self.since > self.EXPLORE_S:
+            if now - self.since > (60.0 if any(q[2] > now for q in self.shut) else self.EXPLORE_S):      # it needs a way it does not know yet
                 self.gw.reset()
                 self._enter("go", now)
                 return "stop"
