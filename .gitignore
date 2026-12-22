@@ -17,3 +17,6 @@ go2_brain/dock/
 # faces of people who agreed: never in git
 go2_brain/faces/
 go2_brain/models/
+
+# keys and phone addresses for push messages
+go2_brain/push/
