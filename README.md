@@ -111,12 +111,17 @@ cd ~/free_go2/go2_brain
 
 ## Neo: voice commands and the charging cycle
 
-- Any speech-to-text program sends what it heard: `POST /api/voice {"text": "Neo, stretch", "bearing": 0.5}` (`bearing` is optional: rad,
+- `./run_ears.sh` listens on a microphone (`--mic`, `python3 ears.py --list`) with the GigaAM speech-to-text of the
+  neptun-voice-assistant project, on the robot itself, no cloud. Every sentence is heard as any language, Azerbaijani, Russian and
+  English, and matched by sound across the alphabets, so mixed sentences work ("Neo, иди сюда, gəl"). The voice is not a safety stop:
+  a short "stop" is missed now and then. Keep the remote at hand.
+  Speech-to-text on the Jetson: `voice/deploy/install_stt_robot.sh` in that project puts it in `~/neptun/stt`.
+- Other programs can send words too: `POST /api/voice {"text": "Neo, stretch", "bearing": 0.5}` (`bearing` is optional: rad,
   + = left of the nose, from a microphone array). The panel has a text box for trying it without a microphone.
 - Commands (English, Russian, Azerbaijani; list in `neo.py`): stop, come here, stretch, hello, sit, stand up, dance, heart, walk, go home,
   give a card, speak, follow me. "Neo" alone: it stands still and listens for 8 s. "Stop" works without the name. "Neo Motors" is not a call.
 - Answers are sounds from `sounds/`, chosen by the start of the file name: `yes*`, `no*`, `happy*`, `bye*`, `bark*` (any `bark*` stands in for a missing one).
 - Come here: looks around for a person, walks up to about 1.4 m, goes round furniture on the map, stays 10 s.
 - Charged to 90% (`--undock-soc`): it stands up, backs off the pad and goes on wandering, if wandering was on before. STOP, Sit and "Wander OFF" cancel that.
-- The LiDAR now stays on while charging, because switching it off loses the place on the map. Old behaviour: `--lidar-off-charging`.
+- The LiDAR is off while charging and comes back on at 85%; the map is kept meanwhile. To leave it on: `--lidar-on-charging`.
 - Below 25% it tries the way home again (with growing pauses) after a trip was interrupted, for example by the remote.

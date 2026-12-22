@@ -79,7 +79,6 @@ ACTIONS = {
 }
 DANCE_ROOM = 0.8       # m, robot centre to the nearest obstacle
 UNDOCK_SOC = 90        # %, then it leaves the charger and goes on wandering
-LISTEN_S = 8.0         # s: after "Neo" alone the next words count as a command
 VOICE = {              # command -> (request path, body)
     "stop": ("/api/stop", {}), "walk": ("/api/auto", {"on": True}), "charge": ("/api/home", {"on": True}),
     "card": ("/api/card", {}), "follow": ("/api/track", {"on": True}),
@@ -442,6 +441,10 @@ class Controller:
 
     # ------------------------------------------------------------ map
     def _update_map(self, pose, now):
+        dr = self.dockrun
+        if (pose is not None and pose[3:4] == ("sport",) and self.grid.src == "lidar" and self.view is not None and dr is not None
+                and (dr.phase == "docked" or isinstance(dr, undock.Undock) and dr.active() and dr.phase != "move")):
+            return self.view                   # LiDAR off on the pad: the other odometry would wipe the map. It lies still, so wait
         clouds = self.robot.take_clouds() if hasattr(self.robot, "take_clouds") else []
         lk = self.lock_map
         docking = self.dockrun is not None and self.dockrun.active()       # it follows its own line: no jumps now
@@ -926,17 +929,18 @@ class Controller:
             self.audio.play(random.choice(pick))
 
     def voice(self, text, bearing=None):
-        """Words from the speech-to-text program. -> what it understood; error if it cannot do it now."""
+        """Words from the speech-to-text program; a list: the same words heard as different languages.
+        -> what it understood; error if it cannot do it now."""
         now = time.monotonic()
         cmd, to_me = neo.parse(text, now < self.called_until)
         out = {"ok": True, "command": cmd, "to_me": to_me}
         if not to_me:
             return out
-        self.heard = text[:80]
+        self.heard = (text if isinstance(text, str) else text[0])[:80]
         self.log("Heard: " + self.heard + (" -> " + cmd if cmd else ""))
         if cmd is None:
-            self.called_until = now + LISTEN_S
-            self.hold_until = max(self.hold_until, now + LISTEN_S)       # stands still and listens
+            self.called_until = now + neo.LISTEN_S
+            self.hold_until = max(self.hold_until, now + neo.LISTEN_S)       # stands still and listens
             self._bark("yes")
             return out
         self.called_until = 0.0
@@ -1203,7 +1207,7 @@ class Controller:
             self.dock_info = "Charge stopped" if charging is False else "Charge unknown"
         else:
             self.dock_info = "Charging confirmed"
-        off = (charging is True and now - dr.since > 10.0 and soc is not None and getattr(self.args, "lidar_off_charging", False)
+        off = (charging is True and now - dr.since > 10.0 and soc is not None and not getattr(self.args, "lidar_on_charging", False)
                and soc < min(85, getattr(self.args, "undock_soc", UNDOCK_SOC) - 5))
         if off != dr.lidar_off:
             self._dock_action("lidar_off" if off else "lidar_on")
@@ -1344,7 +1348,9 @@ class Controller:
             self.log("Card requested (web panel)")
         elif path == "/api/voice":
             b = body.get("bearing")                      # rad, + = left of the nose; from the microphone array
-            res = self.voice(str(body.get("text", ""))[:300], None if b is None else clip(float(b), -math.pi, math.pi))
+            many = body.get("texts")
+            text = [str(q)[:300] for q in many[:6]] if isinstance(many, list) and many else str(body.get("text", ""))[:300]
+            res = self.voice(text, None if b is None else clip(float(b), -math.pi, math.pi))
             with self.lock:
                 res["status"] = dict(self.status)
             return res
@@ -1522,8 +1528,7 @@ def main():
     ap.add_argument("--volume", type=int, default=None,
                     help="Go2 speaker volume 0-10, only at the start (the robot beeps when it changes); untouched if not given")
     ap.add_argument("--undock-soc", type=int, default=UNDOCK_SOC, help="leave the charger at this battery level, %%")
-    ap.add_argument("--lidar-off-charging", action="store_true",
-                    help="LiDAR off while charging. It loses its place on the map then and may not dare to back off the pad")
+    ap.add_argument("--lidar-on-charging", action="store_true", help="leave the LiDAR on while charging (default: off below 85%%)")
     ap.add_argument("--no-audio", action="store_true", help="do not use the Go2 speaker")
     ap.add_argument("--dispenser-host", default="carddispenser.local", help="address of the card dispenser (ESP32)")
     ap.add_argument("--no-dispenser", action="store_true", help="do not use the card dispenser")

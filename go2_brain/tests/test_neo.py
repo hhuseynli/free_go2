@@ -9,7 +9,7 @@ import numpy as np
 import neo
 import wander
 from camera_worker import CameraWorker
-from test_homing import Clock, make
+from tests.test_homing import Clock, make
 
 
 class ParseTest(unittest.TestCase):
@@ -32,6 +32,26 @@ class ParseTest(unittest.TestCase):
         for cmd, phrases in neo.PHRASES.items():
             for p in phrases:
                 self.assertEqual(neo.parse("Neo " + p), (cmd, True), p)
+
+    def test_mixed_languages_and_alphabets(self):
+        """Real output of the speech-to-text for these sentences."""
+        for text, cmd in (("Neo idisuda, gəl.", "come"), ("Neo kom hir, gəl bura.", "come"), ("Neokart ver.", "card"), ("Neo, bir az stretç elə.", "stretch"),
+                          ("Мео, лежать!", "sit"), ("Neo qalx, vstavay.", "stand"), ("Neo dans elə.", "dance"), ("Neo, domoy get.", "charge"),
+                          ("Neo day lapu, zähmet olmasa.", "hello"), ("Neo, arkamça gel.", "follow"), ("Neo Astanovis.", "stop"), ("Neodur?", "stop"),
+                          ("I love you, Neil.", "heart"), ("Даян.", "stop"), ("Neo şarjol.", "charge")):
+            self.assertEqual(neo.parse(text), (cmd, True), text)
+
+    def test_people_talking_to_each_other(self):
+        for text in ("Ну, сядь.", "Но подойди ко мне, пожалуйста.", "Now, sit down.", "Неохота идти домой сегодня.", "Не вставай!",
+                     "Neon işıqlar çox gözəldir, gəl baxaq.", "Neo Motors-a xoş gəlmisiniz, bura gəlin.", "Neomotorsa xoş gəlmisiniz, bura gəlin.",
+                     "В Neomotors новая машина, иди сюда, посмотри.", "Bura gəl, bu maşına bax."):
+            self.assertEqual(neo.parse(text), (None, False), text)
+
+    def test_several_guesses(self):
+        self.assertEqual(neo.parse(["Neo Rexet", "Neo, rəqs et.", "Neil Rexet."]), ("dance", True))
+        self.assertEqual(neo.parse(["Neo, sit.", "Neo, sit.", "Нео, стоп."]), ("stop", True))      # any "stop" wins
+        self.assertEqual(neo.parse(["", "Hey Neo"]), (None, True))
+        self.assertTrue(neo.certain("Neo, bura gəl.") and not neo.certain("Neo kom hir") and not neo.certain("bura gəl"))
 
 
 class Base(unittest.TestCase):
@@ -95,6 +115,27 @@ class ChargeCycleTest(Base):
         self.assertEqual(r.collisions, 0)
         self.go(ctl, 5)
         self.assertEqual(ctl.state, "WANDER")
+
+    def test_lidar_off_while_charging_keeps_the_map(self):
+        ctl, r = self.on_the_pad(60)
+        ctl.roam, on, there = True, [True], r.pose
+        r.pose = lambda: there() if on[0] else (7., 7., 1., "sport")          # without LiDAR: the other odometry, other numbers
+        scan = r.take_clouds
+        r.take_clouds = lambda: scan() if on[0] else []
+        ctl._dock_action = lambda act: on.__setitem__(0, act == "lidar_on")
+        walls = int(ctl.grid.occupied().sum())
+        self.go(ctl, 40)
+        self.assertFalse(on[0])
+        self.assertGreater(int(ctl.grid.occupied().sum()), .9 * walls)
+        self.assertEqual((ctl.grid.src, ctl.pose[3]), ("lidar", "lidar"))
+        r.battery = 86
+        self.go(ctl, 5)
+        self.assertTrue(on[0])                                                # warm before it leaves
+        r.battery = 90
+        self.go(ctl, 60, lambda: ctl.auto)
+        self.assertTrue(ctl.auto)
+        self.assertGreater(r.x, -2.2)
+        self.assertGreater(int(ctl.grid.occupied().sum()), .9 * walls)
 
     def test_stays_when_nobody_wanted_it_to_wander(self):
         ctl, r = self.on_the_pad(100)

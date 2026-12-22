@@ -1,6 +1,6 @@
 """The robot's name is Neo. Text -> command, and walking to the person who called. Computes only; no motion from here.
 
-The text comes from any speech-to-text program:  POST /api/voice {"text": "Neo, stretch"}
+The text comes from any speech-to-text program:  POST /api/voice {"text": "Neo, stretch"}. On the robot: ears.py.
 """
 import math
 import re
@@ -10,24 +10,26 @@ import homing
 from nav import Follower
 
 NAMES = ("neo", "nio", "neyo", "нео", "нэо", "нио")
-NOT_NAME = ("motors", "motor", "моторс", "моторз", "robots", "robotics", "роботс")      # "Neo Motors" is not a call
+NOT_NAME = ("motor", "мотор", "robot", "робот")      # words that start like this: "Neo Motors" is not a call
+LISTEN_S = 8.0         # s: after "Neo" alone the next words count as a command
 NEGATIONS = ("not", "don't", "dont", "never", "не")
 
 PHRASES = {
     "stop": ("stop", "freeze", "halt", "стоп", "стой", "остановись", "dayan", "dur"),
-    "come": ("come here", "come to me", "come", "иди сюда", "ко мне", "подойди", "bura gəl", "yanıma gəl", "gəl"),
+    "come": ("come here", "come to me", "come", "иди сюда", "сюда", "ко мне", "подойди", "подойди ко мне", "bura gəl", "gəl bura",
+             "buraya gəl", "yanıma gəl", "gəl"),
     "stretch": ("stretch", "потянись", "gərin", "gərnəş"),
-    "hello": ("hello", "hi", "say hello", "say hi", "wave", "give me your paw", "give paw", "привет", "поздоровайся", "дай лапу",
+    "hello": ("hello", "hi", "say hello", "say hi", "wave", "give me your paw", "give me a paw", "give paw", "привет", "поздоровайся", "дай лапу",
               "salam", "salam ver", "pəncə ver"),
     "sit": ("sit", "sit down", "lie down", "down", "сидеть", "сядь", "ложись", "лежать", "otur", "uzan"),
     "stand": ("stand", "stand up", "get up", "встань", "вставай", "встать", "qalx", "ayağa qalx", "ayağa dur"),
-    "dance": ("dance", "танцуй", "потанцуй", "станцуй", "rəqs et", "rəqs elə", "oyna"),
-    "heart": ("heart", "show heart", "i love you", "покажи сердце", "сердечко", "люблю тебя", "ürək göstər", "səni sevirəm"),
-    "walk": ("walk", "go for a walk", "go walk", "walk around", "patrol", "explore", "гуляй", "иди гуляй", "погуляй", "gəz", "get gəz"),
-    "charge": ("go charge", "charge", "go home", "go to your place", "заряжайся", "иди заряжаться", "домой", "место",
+    "dance": ("dance", "танцуй", "потанцуй", "станцуй", "rəqs et", "rəqs elə", "rəqs", "oyna"),
+    "heart": ("heart", "show heart", "show me a heart", "i love you", "покажи сердце", "сердечко", "люблю тебя", "ürək göstər", "səni sevirəm"),
+    "walk": ("walk", "go for a walk", "go walk", "walk around", "patrol", "explore", "гуляй", "гулять", "иди гуляй", "погуляй", "gəz", "get gəz"),
+    "charge": ("go charge", "charge", "go home", "go to your place", "заряжайся", "иди заряжаться", "на зарядку", "зарядка", "домой", "иди домой", "место",
                "evə get", "şarj ol", "yerinə get"),
-    "card": ("card", "give a card", "give me a card", "give card", "карту", "дай карту", "карточку", "дай карточку", "визитку",
-             "дай визитку", "kart ver", "vizitka ver"),
+    "card": ("card", "give a card", "give me a card", "give card", "карту", "дай карту", "карточку", "карточка", "дай карточку", "визитку",
+             "дай визитку", "kart ver", "kart", "vizitka ver", "vizitka"),
     "speak": ("speak", "bark", "голос", "hür", "səs ver"),
     "follow": ("follow me", "follow", "за мной", "следуй за мной", "ardımca gəl", "arxamca gəl"),
 }
@@ -41,7 +43,7 @@ def words(text):
 
 
 _PHRASES = sorted(((words(p), cmd) for cmd, ps in PHRASES.items() for p in ps), key=lambda q: -len(q[0]))
-_NAMES, _NOT_NAME, _NO = ({words(w)[0] for w in q} for q in (NAMES, NOT_NAME, NEGATIONS))
+_NAMES, _NO = ({words(w)[0] for w in q} for q in (NAMES, NEGATIONS))
 
 
 def find(ws):
@@ -56,18 +58,117 @@ def find(ws):
     return best[2] if best else None
 
 
-def parse(text, called=False):
-    """-> (command or None, was it spoken to). called: somebody said just "Neo" a moment ago.
-    "Stop" alone works without the name: stopping once too often does no harm."""
+# ---- by sound: the speech-to-text mixes alphabets ("Idi suda", "Neo kom hir", "Neokart ver", "Мео, стой")
+_CYR = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+                "a b v g d e o s z i i k l m n o p r s t u f h s s s s _ i _ e iu ia".replace("_", "-").split()))
+_SAME = {"b": "p", "d": "t", "g": "k", "q": "k", "z": "s", "c": "s", "j": "s", "w": "v", "y": "i", "e": "i", "x": "h", "-": ""}
+_GREET = {words(w)[0] for w in ("hey", "ey", "ay", "ei", "эй", "ай", "хэй", "хей", "ok", "okay")}
+_FILL = {w for t in ("please", "пожалуйста", "zəhmət olmasa", "bir az", "elə", "ele", "ilə", "сделай", "давай", "для нас", "mənə", "мне",
+                     "can", "could", "yourself", "now", "ka", "ка") for w in words(t)}
+_NAME = ("nio", "mio", "niu", "nia", "niil", "nil", "nion", "lio")    # what "Neo" turns into, folded. Not "но", "ну", "now":
+#                                                                       "ну, сядь" is what people say to each other
+
+
+def fold(ws):
+    """Words -> how they sound, roughly: one alphabet, no difference between b/p, d/t, g/k, z/s, e/i; nothing doubled."""
+    t = "".join(ws).replace("sh", "s").replace("ch", "s").replace("ck", "k").replace("ph", "f").replace("ts", "s")
+    t = "".join(_SAME.get(c, c) for c in "".join(_CYR.get(c, c) for c in t))
+    return re.sub(r"(.)\1+", r"\1", t)
+
+
+def _dist(p, t):
+    """Fewest changes that turn p into some piece of t -> (changes, end of the piece)."""
+    row = [0] * (len(t) + 1)
+    for i, a in enumerate(p, 1):
+        new = [i]
+        for j, b in enumerate(t, 1):
+            new.append(min(row[j - 1] + (0 if a == b else 0.6 if a in "aiou" and b in "aiou" else 1), row[j] + 1, new[-1] + 1))
+        row = new
+    j = min(range(len(row)), key=lambda k: (row[k], k))
+    return row[j], j
+
+
+_SOUNDS = sorted({(fold(p), cmd) for p, cmd in _PHRASES}, key=lambda q: -len(q[0]))
+
+
+def _sounds_like(rest, spare):
+    """The command this sounds like, or None. spare: letters besides the command that are allowed."""
+    best = None
+    for p, cmd in _SOUNDS:
+        off = _dist(p, rest)[0]
+        if off > (0 if len(p) <= 3 else 0.6 if len(p) <= 4 else 0.24 * len(p)) or len(rest) - len(p) > (spare if len(p) > 3 else min(spare, 1)):
+            continue
+        score = len(p) - 2.5 * off
+        if best is None or score > best[0]:
+            best = (score, cmd)
+    return best[1] if best else None
+
+
+def _by_sound(ws, called):
+    """-> (command or None, was it spoken to)."""
+    ws = [w for w in ws if w not in _GREET]
+    if not ws or any(w.startswith(NOT_NAME) for w in ws[:3]) or ws[0] in _NO:
+        return None, False
+    if called:
+        return _sounds_like(_core(ws), 6), True
+    for n in range(1, min(3, len(ws)) + 1):                            # the name may come in pieces: "Ne o"
+        if fold(ws[:n]) in _NAME:
+            cmd = _sounds_like(_core(ws[n:]), 5)
+            if cmd or not ws[n:]:
+                return cmd, True
+    if len(ws) > 1 and fold(ws[-1:]) in _NAME:                         # "I love you, Neo"
+        cmd = _sounds_like(_core(ws[:-1]), 1)
+        if cmd:
+            return cmd, True
+    t = _core(ws)                                                      # or be glued to the command: "Neokart ver"
+    if t.startswith("nio"):
+        cmd = _sounds_like(t[3:], 1) or _sounds_like(t[2:], 0)
+        if cmd:
+            return cmd, True
+    return None, False
+
+
+def _core(ws):
+    return fold([w for w in ws if w not in _FILL])
+
+
+def _parse_one(text, called):
+    """-> (command or None, was it spoken to, how sure)."""
     ws = words(text)
-    at = [i for i, w in enumerate(ws) if w in _NAMES and not (i + 1 < len(ws) and ws[i + 1] in _NOT_NAME)]
+    at = [i for i, w in enumerate(ws) if w in _NAMES and not (i + 1 < len(ws) and ws[i + 1].startswith(NOT_NAME))]
     if not at and not called:
-        return ("stop", True) if len(ws) <= 2 and find(ws) == "stop" else (None, False)
-    rest = [w for i, w in enumerate(ws) if i not in at]
-    cmd = find(ws[at[0] + 1:] if at else ws) or find(rest)       # "Neo, sit" before "sit, Neo"
+        if len(ws) <= 2 and (find(ws) == "stop" or fold(ws) in [p for p, c in _SOUNDS if c == "stop" and len(p) > 3]):
+            return "stop", True, 2
+        return _by_sound(ws, False) + (1,)
+    rest = [w for i, w in enumerate(ws) if i not in at and w not in _GREET]
+    cmd, sure = find(ws[at[0] + 1:] if at else ws) or find(rest), 2       # "Neo, sit" before "sit, Neo"
+    if cmd is None and rest:
+        cmd, sure = _sounds_like(_core(rest), 7), 1
+    elif cmd not in (None, "stop"):
+        cmd = _sounds_like(_core(rest), 1) or cmd                 # all of it is a better match: "arkamca gəl" is not just "gəl"
     if cmd != "stop" and _NO & set(rest):
         cmd = None
-    return cmd, True
+    return cmd, True, sure
+
+
+def certain(text, called=False):
+    """Word for word a command with the name: listening again in another language would not change it."""
+    cmd, me, sure = _parse_one(text, called)
+    return bool(cmd and me and sure >= 2)
+
+
+def parse(text, called=False):
+    """-> (command or None, was it spoken to). called: somebody said just "Neo" a moment ago.
+    text: what was heard, or a list: the same words heard as different languages, the best guess first.
+    "Stop" alone works without the name: stopping once too often does no harm."""
+    got = [_parse_one(t, called) for t in ([text] if isinstance(text, str) else text)]
+    votes = {}
+    for cmd, _, sure in got:
+        if cmd:
+            votes[cmd] = votes.get(cmd, 0) + sure
+    if votes:
+        return "stop" if "stop" in votes else max(votes, key=votes.get), True          # equal: the first one
+    return None, any(q[1] for q in got)
 
 
 class Come:
