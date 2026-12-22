@@ -148,6 +148,10 @@ class LineTest(unittest.TestCase):
             s.add(i * .1, (1.5, .1 + i * 1e-4 + (.3 if i % 2 else 0), 10. if i % 2 else -5.))
         self.assertIsNone(s.result())
 
+    def test_pad_limits_match_what_charged(self):
+        for l, yaw, ok in ((.061, -1.1, True), (.118, -6.9, True), (.154, -7.2, True), (.232, -13.7, False)):
+            self.assertEqual(dl.ok_on_pad(l, yaw), ok, (l, yaw))
+
     def test_line_signs(self):
         line = dl.Line((0., 0., 0.), dl.LINE_L + .2, 10.)
         side, turn = line.errors((0., 0., 0.))

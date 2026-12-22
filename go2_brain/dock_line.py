@@ -6,7 +6,7 @@ onto the pad's line and measures again. Moves are followed with LiDAR odometry, 
 
 l   = sideways distance from the robot to the tag's centre line, + = the tag line is to the left
 yaw = how far the robot must turn left to face the wall squarely, deg
-Seen on the robot: taught spot l +0.06 yaw -1 charged; l +0.12 yaw -7 charged late; l +0.23 yaw -14 did not.
+Seen on the robot: taught spot l +0.06 yaw -1 charged; l +0.12 yaw -7 charged late; l +0.15 yaw -7 charged; l +0.23 yaw -14 did not.
 """
 import math
 from statistics import median
@@ -16,7 +16,7 @@ STAGE_M = 1.20                  # m camera to tag: off the pad, and near enough 
 MIN_STAGE_M = 1.00              # m: closer than this there is no room to line up any more
 MAX_SIDE = 0.90                 # m, longest sidestep
 GO_L, GO_YAW = 0.05, 4.0        # good enough to walk in
-PAD_L, PAD_YAW = 0.08, 8.0      # good enough to lie down
+PAD_L, PAD_YAW = 0.12, 10.0     # good enough to lie down: 9 cm / 7 deg charged, 17 cm / 14 deg did not
 SIDE_V, WALK_V = 0.25, 0.25     # m/s
 STEER = 0.06                    # rad/s, gentle steering while walking in (never a turn on the spot)
 

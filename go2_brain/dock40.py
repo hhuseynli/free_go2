@@ -196,7 +196,7 @@ class DockRun:
         # settle
         if still and seen:
             self.samples.add(now, p.get("pose") if now - self.since > 0.8 else None)
-        in_range = seen and TARGET_M - 0.06 <= dist <= TARGET_M + 0.045
+        in_range = seen and TARGET_M - 0.09 <= dist <= TARGET_M + 0.045
         self.stable = (self.stable if self.stable is not None else now) if still and in_range else None
         if self.stable is not None and now - self.stable >= self.STABLE_S:
             got = self.samples.result()
