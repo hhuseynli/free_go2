@@ -24,6 +24,7 @@ Per detection (image pixels, x right, y down):
 CLI:
     python3 dock_vision.py --once [--out PATH]     # one frame, annotated JPEG saved
     python3 dock_vision.py --watch 10               # print detections for 10 s, rate and timings
+    python3 dock_vision.py --serve 8081             # live annotated stream: http://<jetson>:8081/
 Needs LD_LIBRARY_PATH=$HOME/cyclonedds_ws/install/cyclonedds/lib (as run_wander.sh sets).
 """
 import argparse
@@ -110,12 +111,99 @@ def annotate(bgr, t, extra=""):
     return img
 
 
+PAGE = b"""<!doctype html><html><head><meta charset="utf-8"><title>Dock tag</title>
+<style>body{background:#111;color:#ddd;font:16px monospace;margin:12px}img{max-width:100%;border:1px solid #444}
+#t{margin:8px 0;white-space:pre}</style></head><body>
+<div id="t">...</div><img src="/stream">
+<script>
+async function poll(){try{const r=await fetch('/tag');const j=await r.json();const t=j.tag;
+document.getElementById('t').textContent=(t?('side '+t.side+' px   off_x '+t.off_x+'   skew '+t.skew+'   roll '+t.roll+
+'   ~'+t.dist_m+' m   bearing '+t.bearing_deg+'   margin '+t.margin):'NO TAG')+'\\n'+j.hz+' Hz   seen '+j.seen_pct+'% of last 30 frames';}catch(e){}}
+setInterval(poll,300);poll();
+</script></body></html>"""
+
+
+def serve(cam, finder, port, width=960):
+    """Live annotated stream: http://<jetson>:port/ (MJPEG at /stream, last detection as JSON at /tag)."""
+    import json
+    import threading
+    from collections import deque
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    lock, cond = threading.Lock(), threading.Condition()
+    st = {"jpg": None, "tag": None, "hz": 0.0, "seen_pct": 0, "n": 0}
+
+    def loop():
+        hist, times = deque(maxlen=30), deque(maxlen=30)
+        while True:
+            img = cam.grab()
+            if img is None:
+                time.sleep(0.2)
+                continue
+            t = finder.find(img)
+            hist.append(t is not None)
+            times.append(time.time())
+            out = annotate(img, t)
+            out = cv2.resize(out, (width, int(out.shape[0] * width / out.shape[1])), interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            hz = (len(times) - 1) / (times[-1] - times[0]) if len(times) > 1 and times[-1] > times[0] else 0.0
+            with cond:
+                st.update(jpg=buf.tobytes() if ok else st["jpg"], tag=t, hz=round(hz, 1),
+                          seen_pct=round(100 * sum(hist) / len(hist)), n=st["n"] + 1)
+                cond.notify_all()
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path == "/":
+                self._send(PAGE, "text/html; charset=utf-8")
+            elif self.path == "/tag":
+                with lock:
+                    d = {k: st[k] for k in ("tag", "hz", "seen_pct")}
+                self._send(json.dumps(d).encode(), "application/json")
+            elif self.path == "/stream":
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f")
+                self.end_headers()
+                last = -1
+                try:
+                    while True:
+                        with cond:
+                            cond.wait_for(lambda: st["n"] != last, timeout=2.0)
+                            last, jpg = st["n"], st["jpg"]
+                        if jpg is None:
+                            continue
+                        self.wfile.write(b"--f\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(jpg))
+                        self.wfile.write(jpg + b"\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            else:
+                self.send_error(404)
+
+        def _send(self, body, ctype):
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+    threading.Thread(target=loop, daemon=True).start()
+    srv = ThreadingHTTPServer(("0.0.0.0", port), H)
+    srv.daemon_threads = True
+    print("serving on port %d" % port, flush=True)
+    srv.serve_forever()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Dock tag detection on the Go2 front camera (no robot motion)")
     ap.add_argument("--iface", default="eth0")
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--once", action="store_true")
     g.add_argument("--watch", type=float, metavar="SEC")
+    g.add_argument("--serve", type=int, metavar="PORT", help="live annotated stream on a web page")
     ap.add_argument("--out", default=os.path.expanduser("~/free_go2/go2_brain/logs/dock_vision.jpg"))
     ap.add_argument("--decimate", type=float, default=2.0)
     a = ap.parse_args(argv)
@@ -123,6 +211,9 @@ def main(argv=None):
     from unitree_sdk2py.core.channel import ChannelFactoryInitialize
     ChannelFactoryInitialize(0, a.iface)
     cam, finder = FrontCamera(), TagFinder(decimate=a.decimate)
+    if a.serve:
+        serve(cam, finder, a.serve)
+        return 0
 
     if a.once:
         t0 = time.time()
