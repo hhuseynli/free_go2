@@ -222,7 +222,10 @@ class CameraWorker:
             if tracking:
                 target = self.tracker.update(people, color, time.time())
         near = self._nearest(people) if seek else None
+        colours = None
         if near is not None:
+            from perception import torso_hist
+            colours = torso_hist(color, near["box"])
             near = (-math.atan2((near["box"][0] + near["box"][2]) / 2 - cam.cx, cam.fx), cam.depth_at_box(depth, near["box"]))
         persons = []
         if seek:
@@ -240,7 +243,7 @@ class CameraWorker:
         keep = (pts[:, 2] > OBS_MIN_H) & (pts[:, 2] < OBS_MAX_H) & \
                ~((np.abs(pts[:, 0]) < ROBOT_HALF_LEN) & (np.abs(pts[:, 1]) < ROBOT_HALF_W))
         snap = {"t": t, "pts": pts, "obs_xy": pts[keep, :2], "n_obs": int(keep.sum()),
-                "ang": ang, "dist": dist, "search": search, "near": near, "persons": persons, "people": len(people),
+                "ang": ang, "dist": dist, "search": search, "near": near, "colours": colours, "persons": persons, "people": len(people),
                 "state": self.tracker.state if tracking else "", "msg": self.tracker.msg if tracking else ""}
         with self.lock:
             self.snap = snap

@@ -13,3 +13,7 @@ logs/
 go2_brain/*.log
 go2_brain/maps/
 go2_brain/dock/
+
+# faces of people who agreed: never in git
+go2_brain/faces/
+go2_brain/models/
