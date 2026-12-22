@@ -6,6 +6,7 @@ Range is optical depth from the camera, not clearance from the robot body.
 import math
 from statistics import median
 
+import dock_line as dl
 import dock_space
 from dock_vision import FOCAL_PX, TAG_SIZE_M
 
@@ -55,11 +56,15 @@ def plan(tags):
 
 
 class DockRun:
-    """One bounded search and approach. No blind translations, recovery or automatic retries."""
+    """One bounded search and approach. No recovery or automatic retries.
+
+    search -> lock -> align/approach to 1.2 m -> measure -> square -> sidestep -> measure -> straight -> settle -> lie.
+    SQUARE_UP=False is the old way: only centre the tag in the image, whatever the angle."""
+    SQUARE_UP = True
     SEARCH_S = 35.0
-    TIMEOUT_S = 100.0
+    TIMEOUT_S = 150.0
     LOST_S = 4.0
-    VERIFY_S = 15.0
+    VERIFY_S = 30.0    # one good dock showed charge current only 27 s after lying down
     SETTLE_S = 1.5
     STABLE_S = 0.6
 
@@ -77,6 +82,11 @@ class DockRun:
         self.block_reason = ""
         self.advance = None
         self.camera_lost = None
+        self.line = self.samples = None    # dock_line.Line / Samples
+        self.fixes = self.walks = 0
+        self.range = None                  # (tag distance, odometry along the line) at the last sighting
+        self.no_pose = None
+        self.filter_p = None               # what the obstacle filter should assume about the tag while walking in
 
     def active(self):
         return self.phase not in ("failed", "docked")
@@ -86,6 +96,129 @@ class DockRun:
             self.log("[dock40] " + phase)
             self.phase, self.since = phase, now
             self.stable = self.reference = None
+            if phase in ("measure", "settle"):
+                self.samples = dl.Samples()
+
+    def _progress(self, now, left, step):
+        """False once `left` has not shrunk by `step` for 5 s."""
+        if self.reference is None or left < self.reference[0] - step:
+            self.reference = (left, now)
+        return now - self.reference[1] <= 5.0
+
+    def _lined_up(self, now, p, still, pose):
+        """Phases that follow the pad's line. Everything here is relative to one measurement at rest."""
+        self.filter_p = None
+        if pose is None:
+            self.stable = None
+            if self.no_pose is None:
+                self.no_pose = now
+            if now - self.no_pose > 1.5:
+                return self.fail("No fresh LiDAR pose")
+            return "stop", None, "Waiting for LiDAR pose"
+        self.no_pose = None
+        seen = bool(p["ok"] and p.get("locked"))
+        if seen:
+            self.last_seen = now
+
+        if self.phase == "measure":
+            if still and seen and now - self.since > 0.8:           # after the body sway
+                self.samples.add(now, p.get("pose"))
+            got = self.samples.result()
+            if got is None:
+                if now - self.since > 8.0:
+                    return self.fail("Cannot measure the angle to the tag")
+                return "stop", None, "Measuring the angle"
+            l, yaw = got
+            side = l - dl.LINE_L
+            self.log("[dock40] measured at %.2f m: %.0f cm %s of the pad line, turned %.1f deg" % (
+                p["dist"] if seen else 0.0, abs(side) * 100, "right" if side > 0 else "left", abs(yaw)))
+            self.line = dl.Line(pose, l, yaw)
+            if dl.ok_to_go(l, yaw):
+                if not seen:
+                    return "stop", None, "Measuring the angle"
+                self.range = (p["dist"], self.line.along(pose))
+                self._enter("straight", now)
+                return "stop", None, "Lined up"
+            if not seen or p["dist"] < dl.MIN_STAGE_M:
+                return self.fail("Too close to line up. Move it back to about 1.5 m.")
+            if abs(side) > dl.MAX_SIDE:
+                return self.fail("Too far to the side. Start more in front of the pad.")
+            self.fixes += 1
+            if self.fixes > 4:
+                return self.fail("Could not line up in 4 tries")
+            self._enter("square", now)
+            return "stop", None, "Turning square to the pad"
+
+        side, turn = self.line.errors(pose)
+        deg = abs(math.degrees(turn))
+        if self.phase == "square":
+            if deg <= 3.0:
+                self._enter("sidestep" if abs(side) > dl.GO_L else "measure", now)
+                return "stop", None, "Square to the pad"
+            if not self._progress(now, deg, 1.0):
+                return self.fail("Turn stalled")
+            return (0.0, 0.0, math.copysign(TURN, turn)), None, "Turning square · %.0f°" % deg
+        if self.phase == "sidestep":
+            if abs(side) <= 0.03:
+                self._enter("measure", now)
+                return "stop", None, "On the pad line"
+            if deg > 10.0:
+                self._enter("square", now)
+                return "stop", None, "Turned while sidestepping"
+            if not self._progress(now, abs(side), 0.02):
+                return self.fail("Sidestep stalled")
+            return ((0.0, math.copysign(dl.SIDE_V, side), round(dl.clip(1.2 * turn, 0.3), 3)), None,
+                    "Sidestep %s · %.0f cm" % ("left" if side > 0 else "right", abs(side) * 100))
+
+        # straight / settle: distance from the tag, carried over short gaps by odometry
+        along = self.line.along(pose)
+        if seen:
+            self.range = (p["dist"], along)
+        dist = self.range[0] - (along - self.range[1])
+        if self.phase == "straight":
+            if now - self.last_seen > 0.6:
+                if now - self.last_seen >= self.LOST_S:
+                    return self.fail("Tag lost")
+                return "stop", None, "Tag lost · holding position"
+            if dist <= TARGET_M + 0.01:
+                self._enter("settle", now)
+                return "stop", None, "Settling"
+            if deg > 12.0 or abs(side) > 0.12:
+                return self.fail("Drifted off the pad line")
+            if not self._progress(now, dist, 0.015):
+                return self.fail("No progress towards tag")
+            wz = dl.clip(1.2 * turn + 1.5 * side, dl.STEER)
+            cmd = (dl.WALK_V, 0.0, 0.0 if abs(wz) < 0.02 else round(wz, 3))
+            self.filter_p = {"dist": dist, "e_b": p["e_b"] if seen else 0.0, "locked": True, "centred": True,
+                             "steer": math.degrees(turn), "cmd": cmd}
+            return cmd, None, "Walking straight in · %.0f cm" % (100 * dist)
+
+        # settle
+        if still and seen:
+            self.samples.add(now, p.get("pose") if now - self.since > 0.8 else None)
+        in_range = seen and TARGET_M - 0.06 <= dist <= TARGET_M + 0.045
+        self.stable = (self.stable if self.stable is not None else now) if still and in_range else None
+        if self.stable is not None and now - self.stable >= self.STABLE_S:
+            got = self.samples.result()
+            if got is not None:
+                l, yaw = got
+                self.log("[dock40] on the pad: %.0f cm from the tag, %+.0f cm off the line, turned %+.1f deg" % (
+                    dist * 100, (l - dl.LINE_L) * 100, yaw))
+                if not dl.ok_on_pad(l, yaw):
+                    return self.fail("On the pad but off its line. Move it back to about 1.5 m.")
+                self._enter("lie", now)
+                return "stop", "standdown", "Lying down"
+        if now - self.since > self.SETTLE_S and seen and still and not in_range:
+            if dist < TARGET_M:
+                return self.fail("Too close. Reposition before retrying.")
+            self.walks += 1
+            if self.walks > 3:
+                return self.fail("Cannot stop at the right distance")
+            self._enter("straight", now)
+            return "stop", None, "A bit further"
+        if now - self.since > 8.0:
+            return self.fail("Could not confirm the position on the pad")
+        return "stop", None, "Checking alignment"
 
     def fail(self, why):
         self.phase, self.result = "failed", why
@@ -155,7 +288,7 @@ class DockRun:
                 self.result = "Charging confirmed"
                 return "stop", None, self.result
             if now - self.since >= self.VERIFY_S:
-                return self.fail("No charging confirmed after 15 s. Check pad contact.")
+                return self.fail("No charging confirmed after 30 s. Check pad contact.")
             return "stop", None, "Waiting for charge current"
         if charging is not False:
             return self.fail("Already charging" if charging else "Battery data unavailable")
@@ -179,6 +312,8 @@ class DockRun:
         self.camera_lost = None
         if self.phase in ("turn_check", "reposition", "recheck"):
             return self._make_room(now, p, still, view, pose, obs)
+        if self.phase in ("measure", "square", "sidestep", "straight") or (self.phase == "settle" and self.line):
+            return self._lined_up(now, p, still, pose)
         if not p["ok"]:
             self.stable = self.reference = None
             if self.seen:
@@ -213,6 +348,10 @@ class DockRun:
                 self.last_seen = now
             return "stop", None, "Confirming tag"
         self.last_seen = now
+        # closer than MIN_STAGE_M it is already at the pad: never turn there, just check whether it is lined up
+        if self.SQUARE_UP and p["dist"] <= dl.STAGE_M and (p["centred"] or p["dist"] < dl.MIN_STAGE_M):
+            self._enter("measure", now)
+            return "stop", None, "Measuring the angle"
         # Allow body sway to subside. Require a continuous run of centred, stationary
         # observations before issuing StandDown, never just a single in-range frame.
         if self.phase == "settle":

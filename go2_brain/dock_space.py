@@ -79,13 +79,15 @@ def station_corridor(view, pose, p, obs, target_m):
     Keep raw LiDAR/camera points and map intact for all other collision checks.
     """
     if (not valid_pose(view, pose) or not obs.has_lidar or not p.get("locked")
-            or not p.get("centred") or not target_m < p["dist"] <= 1.20
-            or not abs(p["e_b"]) <= 3.5 or not obs.seen(0.0)):
+            or not p.get("centred") or not target_m < p["dist"] <= 1.30
+            or not abs(p["e_b"]) <= (12.0 if "steer" in p else 3.5) or not obs.seen(0.0)):
         return None
 
     d = p["dist"]
     remaining = d - target_m
     bearing = math.radians(p["e_b"])
+    # Lined up with the pad (dock_line) it walks along its heading, not towards the tag.
+    path = math.radians(p.get("steer", p["e_b"]))
     x, y, yaw = pose[:3]
     c, s = math.cos(yaw), math.sin(yaw)
     # Check for a mapped surface at the tag or the wall just behind it.
@@ -102,7 +104,7 @@ def station_corridor(view, pose, p, obs, target_m):
     # Check every part of the body along the remaining straight path plus braking
     # allowance. A second sweep covers the small correction towards the tag.
     advance = np.linspace(0., remaining + .06, 32)
-    for heading in (yaw, yaw + bearing):
+    for heading in (yaw, yaw + path):
         bad, _ = footprint_collides(view, x + math.cos(heading) * advance,
                                    y + math.sin(heading) * advance, np.full_like(advance, heading),
                                    .04, pts=FP_FINE, unknown_blocks=True)
@@ -113,7 +115,7 @@ def station_corridor(view, pose, p, obs, target_m):
     # and the heading correction. Never discard a return inside the swept lane.
     px, py = obs.xy.T
     margin = ROBOT_HALF_W + .02   # 21 cm each side, 4.5 cm beyond the legs
-    path_y = np.maximum(px, 0.) * math.tan(bearing)
+    path_y = np.maximum(px, 0.) * math.tan(path)
     inside = (py >= np.minimum(0., path_y) - margin) & (py <= np.maximum(0., path_y) + margin)
     # Recorded side returns were at body x = tag depth - 2 to 6 cm and
     # |y| = 22 to 24 cm. Do not exempt other side obstacles or isolated hits.

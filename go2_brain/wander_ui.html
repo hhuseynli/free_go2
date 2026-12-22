@@ -147,7 +147,7 @@
     </div>
     <div class="card dock">
       <h2>Auto dock · 40 cm</h2>
-      <p class="hint">Stand still near the pad. Keep this panel open and the turning area clear. The robot searches for tag 0, centres it and lies down. If turning is blocked, it may move forward 15–25 cm first.</p>
+      <p class="hint">Stand still near the pad. Keep this panel open and the turning area clear. The robot finds tag 0, stops about 1.2 m away, turns square and sidesteps onto the pad line, then walks straight in and lies down. Start it at least 1.5 m from the tag.</p>
       <button id="dockGo" disabled>Start auto dock</button>
       <div class="row"><span>Stage</span><span id="d-run" role="status">Idle</span></div>
       <div class="row"><span>Front camera</span><span id="d-st">—</span></div>
@@ -548,7 +548,7 @@ $("cardBtn").onclick = () => post("/api/card", {});
 $("dockBtn").onclick = () => post("/api/dock_shadow", {on: !$("dockBtn").classList.contains("on")});
 $("dockGo").onclick = () => {
   const running = $("dockGo").classList.contains("on");
-  if (!running && !confirm("Start auto dock? The robot may rotate a full turn and move forward up to 25 cm to make room before aligning with tag 0. It will approach and lie down at about 40 cm. Keep the area clear and the panel open. STOP, the joystick or remote cancels.")) return;
+  if (!running && !confirm("Start auto dock? The robot may rotate a full turn and move forward up to 25 cm to make room before aligning with tag 0. At about 1.2 m it turns square and sidesteps up to 90 cm, then walks straight in and lies down at about 40 cm. Keep the area clear and the panel open. STOP, the joystick or remote cancels.")) return;
   post("/api/dock", {on: !running, target_cm: 40}).then(j => {
     if (!j) toast("No response. Check the robot and use the remote if needed.");
   });

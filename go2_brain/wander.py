@@ -583,6 +583,9 @@ class Controller:
         else:
             tags, err = self.dock_sens.latest(after=dr.started)
             p = dock40.plan(tags)
+            if p["ok"] and "corners" in tags[-1]:
+                import dock
+                p["pose"] = (dock.tag_view(tags[-1]) or ())[:3]      # distance, sideways, angle
             yaw = float(self.robot.state.imu_state.rpy[2])
             velocity = self.robot.velocity()
             still = velocity is not None and math.hypot(*velocity[:2]) < 0.06 and abs(velocity[2]) < 0.12
@@ -595,11 +598,12 @@ class Controller:
             if isinstance(cmd, tuple) and dr.phase != "reposition":
                 requested = cmd
                 station_check = None
-                if (fresh and dr.phase == "approach" and cam_snap is not None and self.cam_obs
+                q = dr.filter_p if dr.phase == "straight" and dr.filter_p else p
+                if (fresh and dr.phase in ("approach", "straight") and cam_snap is not None and self.cam_obs
                         and cam_snap.get("people") == 0 and obs.has_cam):
                     def station_check():
-                        return dock_space.station_corridor(view, pose, p, obs, dock40.TARGET_M)
-                cmd, notes = dock_filter(cmd, obs, p.get("dist"), station_check)
+                        return dock_space.station_corridor(view, pose, q, obs, dock40.TARGET_M)
+                cmd, notes = dock_filter(cmd, obs, q.get("dist"), station_check)
                 if any(n.startswith("Dock edge") for n in notes):
                     info = "Approaching · dock edge outside lane"
                     if not dr.edge_logged:
@@ -611,7 +615,9 @@ class Controller:
                 if dr.phase == "align" and abs(cmd[2]) < abs(requested[2]) - 1e-6:
                     cmd, act, info = dr.turn_limited(now, p)
                     dr.blocked_since = None
-                elif max(map(abs, cmd)) < 0.001 or (requested[2] and not cmd[2] and requested[0]):
+                elif (max(map(abs, cmd)) < 0.001 or (requested[2] and not cmd[2] and requested[0])
+                      or abs(cmd[1]) < 0.7 * abs(requested[1])          # too slow a sidestep does not move it
+                      or (dr.phase == "square" and abs(cmd[2]) < 0.7 * abs(requested[2]))):
                     cmd, info = "stop", "Path blocked"
                     if dr.blocked_since is None:
                         dr.blocked_since = now

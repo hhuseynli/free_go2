@@ -25,6 +25,7 @@ def plan(m=0.40, deg=0.0):
 class RunTest(unittest.TestCase):
     def setUp(self):
         self.run40 = d.DockRun(0, log=lambda msg: None)
+        self.run40.SQUARE_UP = False       # centring only; lining up is tested in test_dock_line.py
 
     def tick(self, now, p, yaw=0, charging=False, **kw):
         return self.run40.step(now, p, yaw, charging, **kw)
@@ -99,7 +100,7 @@ class RunTest(unittest.TestCase):
         self.tick(0, plan())
         self.tick(.2, plan())
         self.assertEqual(self.tick(1.6, plan())[1], "standdown")
-        self.assertEqual(self.tick(17, None)[:2], ("stop", None))
+        self.assertEqual(self.tick(32, None)[:2], ("stop", None))
         self.assertEqual(self.run40.phase, "failed")
 
     def test_wrong_range_angle_latest_outlier(self):
@@ -125,6 +126,7 @@ class RunTest(unittest.TestCase):
             tx, ty = 2 * math.cos(bearing), 2 * math.sin(bearing)
             samples = []
             run = d.DockRun(0, log=Mock())
+            run.SQUARE_UP = False
             down = []
             for i in range(500):
                 t = i * .1
@@ -192,7 +194,7 @@ class ControllerTest(unittest.TestCase):
 
     def test_obstacle_blocks_motion(self):
         self.r.lidar_points_base.return_value = np.array([[.44, 0., 0.]])
-        self.ctl.dock_sens.latest.return_value = ([tag(1)] * 3, "")
+        self.ctl.dock_sens.latest.return_value = ([tag(1.5)] * 3, "")
         with patch.object(dock, "tag_view", return_value=None):
             self.start()
         self.r.move.assert_not_called()
@@ -222,6 +224,7 @@ class ControllerTest(unittest.TestCase):
 
     def test_posture_failure(self):
         self.start()
+        self.ctl.dockrun.SQUARE_UP = False
         self.ctl.dock_sens.latest.return_value = ([tag()] * 3, "")
         self.r.action.return_value = -1
         with patch.object(dock, "tag_view", return_value=None):
