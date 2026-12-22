@@ -145,3 +145,10 @@ cd ~/free_go2/go2_brain
 - The introduction is `intro*.wav` in `sounds/` (about 15 s, at most 25 s). It plays after the card was taken.
 - Nobody gets two cards: strangers are told apart by the colours they wear, for 20 minutes, in memory only.
 - Faces: `faces.py --get-models`, then `--enroll NAME --consent`. Only with written consent. Stored in `go2_brain/faces/` on the Jetson, not in git.
+
+## Speaking to Neo
+
+- On the PC with the RTX card: `pip install faster-whisper`, `python3 stt_server.py`. Start Neo with `--stt http://<pc>:9000`.
+- Hold to talk in the app: sends the recording to `/api/talk`; the name "Neo" is not needed there.
+- A microphone on the robot (any USB one): `python3 ears.py --stt http://<pc>:9000 --device plughw:2,0`. Here the name is needed.
+- Without the PC or Wi-Fi, buttons and typed commands still work, and so does everything on the robot.

@@ -41,6 +41,7 @@ import random
 import signal
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
@@ -1124,10 +1125,30 @@ class Controller:
         if pick:
             self.audio.play(random.choice(pick))
 
-    def voice(self, text, bearing=None):
+    def talk(self, audio, ctype):
+        """A recording from the "hold to talk" button: always meant for Neo, the name is not needed."""
+        url = getattr(self.args, "stt", "")
+        if not url:
+            return {"ok": False, "error": "No speech server set (--stt)"}
+        try:
+            req = urllib.request.Request(url.rstrip("/") + "/stt", data=audio, headers={"Content-Type": ctype})
+            with urllib.request.urlopen(req, timeout=8.0) as r:
+                text = str(json.loads(r.read()).get("text", "")).strip()
+        except (OSError, ValueError) as e:
+            self.log("Speech server: {}".format(e))
+            return {"ok": False, "error": "The speech server does not answer. Use the buttons or type it."}
+        if not text:
+            return {"ok": False, "error": "I did not hear anything"}
+        res = self.voice(text, called=True)
+        res["text"] = text
+        if res["ok"] and res["command"] is None:
+            res.update(ok=False, error="I do not know that: " + text[:60])
+        return res
+
+    def voice(self, text, bearing=None, called=False):
         """Words from the speech-to-text program. -> what it understood; error if it cannot do it now."""
         now = time.monotonic()
-        cmd, to_me = neo.parse(text, now < self.called_until)
+        cmd, to_me = neo.parse(text, called or now < self.called_until)
         out = {"ok": True, "command": cmd, "to_me": to_me}
         if not to_me:
             return out
@@ -1680,6 +1701,18 @@ def serve(ctl, port):
 
         def do_POST(self):
             n = int(self.headers.get("Content-Length", 0) or 0)
+            ctype = self.headers.get("Content-Type", "")
+            if not 0 <= n <= (4_000_000 if self.path == "/api/talk" else 100_000):
+                self.close_connection = True
+                self.send_error(413)
+                return
+            if self.path == "/api/talk":
+                self._send(200, "application/json", json.dumps(ctl.talk(self.rfile.read(n), ctype)).encode())
+                return
+            if self.path == "/api/status_short":          # for ears.py: not a panel, so no heartbeat
+                st = ctl.audio.status() if ctl.audio is not None else {}
+                self._send(200, "application/json", json.dumps({"playing": bool(st.get("playing") or st.get("megaphone"))}).encode())
+                return
             try:
                 body = json.loads(self.rfile.read(n) or b"{}")
                 if not isinstance(body, dict):
@@ -1731,6 +1764,7 @@ def main():
                     help="LiDAR off while charging. It loses its place on the map then and may not dare to back off the pad")
     ap.add_argument("--greet", action="store_true",
                     help="while wandering: greet people, give a card to who raises a hand (off by default)")
+    ap.add_argument("--stt", default="", help="address of stt_server.py, for example http://192.168.1.20:9000")
     ap.add_argument("--card-for-new", action="store_true", help="with --greet: new people get a card without raising a hand")
     ap.add_argument("--faces", action="store_true", help="with --greet: recognise people stored with faces.py")
     ap.add_argument("--moods", action="store_true", help="sleepy / excited / curious: changes speed and sounds")
