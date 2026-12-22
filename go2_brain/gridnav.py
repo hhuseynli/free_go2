@@ -82,6 +82,10 @@ def fp_outline():
 
 
 FP_PTS = fp_samples(0.05)        # xəritədə gövdəni işarələmək
+# Whole box around the legs. Between front and back legs the body is narrower: specks there are never seen again
+# (LiDAR blind spot) and blocked every move, though nothing solid can stand between the legs.
+_hx, _hy = np.meshgrid(np.arange(-0.39, 0.331, 0.04), np.linspace(-HALF_W, HALF_W, 9))
+FP_BOX = np.stack([_hx.ravel(), _hy.ravel()], 1).astype(np.float32)
 # Planlaşdırma üçün seyrək (8 sm) nöqtələr kifayətdir: yoxlama məsafə sahəsi ilə (d < ehtiyat + 2.5 sm) aparılır,
 # nöqtələr arası boşluq ən çox ~4 sm-dir. Son yoxlama (check_cmd, ehtiyat 0) üçün sıx 4 sm-lik dəst.
 FP_PLAN = fp_samples(0.08)
@@ -265,8 +269,8 @@ class GridMap:
 
     def _mark_body(self, x, y, yaw):
         c, s = math.cos(yaw), math.sin(yaw)
-        wx = x + c * FP_PTS[:, 0] - s * FP_PTS[:, 1]
-        wy = y + s * FP_PTS[:, 0] + c * FP_PTS[:, 1]
+        wx = x + c * FP_BOX[:, 0] - s * FP_BOX[:, 1]
+        wy = y + s * FP_BOX[:, 0] + c * FP_BOX[:, 1]
         ix = ((wx - self.ox) / RES).astype(np.int32)
         iy = ((wy - self.oy) / RES).astype(np.int32)
         ok = (ix >= 0) & (ix < self.n) & (iy >= 0) & (iy < self.n)
@@ -452,6 +456,7 @@ class GridWanderer:
     TURN_FREE = 1.0      # s
     GOAL_MIN, GOAL_MAX = 1.2, 3.2
     REV_V = 0.12
+    MIN_V, MIN_W = 0.14, 0.45     # the Go2 stands still on anything weaker (0.28 rad/s: 20 s without turning)
 
     def __init__(self, grid):
         self.grid = grid
@@ -470,6 +475,9 @@ class GridWanderer:
         self.spin_dir = 0
         self.spin_until = 0.0
         self.stuck_acc = 0.0
+        self.turn_acc = 0.0       # s: turning was asked for, but it does not turn
+        self.no_turn = (0, 0.0)   # (direction, until)
+        self.free_t = 0.0
         self.last_v = 0.0
         self.last_t = None
         self.arc = []
@@ -604,6 +612,15 @@ class GridWanderer:
             self.goal = None
             self.msg = "qabaqda görünməyən maneə - başqa yol"
 
+        # the same for turning on the spot (the safety check may have cut it): try something else for a while
+        if vel is not None and abs(self.last_v) < 0.02 and abs(self.last_w) > 0.05 and abs(vel[2]) < 0.08:
+            self.turn_acc += dt
+        else:
+            self.turn_acc = 0.0
+        if self.turn_acc > 1.5:
+            self.turn_acc, self.spin_until = 0.0, 0.0
+            self.no_turn = (int(np.sign(self.last_w)), now + 4.0)
+
         # hədəf
         if self.fixed is not None:
             if self.goal is None or math.hypot(self.goal[0] - self.fixed[0], self.goal[1] - self.fixed[1]) > 0.3:
@@ -672,7 +689,9 @@ class GridWanderer:
         fwd = V > 0.02
         ok = np.where(fwd, (ttc == np.inf) | (travel >= brake + 0.1),
                       np.where(rev, ttc == np.inf, ttc >= self.TURN_FREE))
-        ok &= ~((np.abs(V) < 0.02) & (np.abs(W) < 0.05))
+        ok &= ~((np.abs(V) < min(self.MIN_V, 0.9 * speed)) & (np.abs(W) < self.MIN_W))
+        if now < self.no_turn[1]:
+            ok &= ~((np.abs(V) < 0.02) & (np.sign(W) == self.no_turn[0]))
         if self.spin_dir and now < self.spin_until:
             same = ok & ((V > 0.02) | (np.sign(W) == self.spin_dir) | rev)
             if same.any():
@@ -722,6 +741,15 @@ class GridWanderer:
         score = (1.2 * prog + 0.5 * head + 0.3 * np.minimum(dmin, 0.4) / 0.4
                  + 0.1 * np.abs(V) / max(speed, 0.1) - 0.05 * np.abs(W) / wz_max - 0.4 * flip - rev_pen)
         score[~ok] = -1e9
+        if not ok.any() and now - self.free_t > 2.0:
+            # tight place (doorway): nothing is free for the whole look-ahead. Creep the way that stays free longest;
+            # check_cmd still stops it before it touches anything.
+            slow = (np.abs(V) <= 0.26) & ((np.abs(V) >= 0.14) | (np.abs(W) >= self.MIN_W)) & (ttc >= 1.0)
+            if slow.any():
+                ok = slow
+                score = np.where(slow, np.minimum(ttc, horizon) + 0.5 * prog + np.minimum(dmin, 0.2) - 0.2 * rev, -1e9)
+        elif ok.any():
+            self.free_t = now
         if not ok.any():
             self.msg = "sıxışmışam - yol yoxdur (pultla çıxarın)"
             self.last_v, self.arc = 0.0, []
@@ -731,7 +759,7 @@ class GridWanderer:
             # (divara yaxın olanda yox: robot əmrdən ~0.3 s sonra da dönməyə davam edir, arxa dizlər divara dəyir)
             # yerində dönmə: proporsional yavaşlama dönməni uzadır - icazəli ən sürətli dönmə, amma hədəfi keçmədən
             err = abs(wrap(math.atan2(la[1] - y, la[0] - x) - yaw))
-            cap = min(max(1.0 * err, 0.35), 0.8)   # ~0.3 s gecikmə: çox sürətli dönmə hədəfi keçir
+            cap = min(max(1.0 * err, 0.5), 0.8)   # ~0.3 s gecikmə: çox sürətli dönmə hədəfi keçir
             alt = ok & (np.abs(V) < 0.02) & (np.sign(W) == np.sign(W[i])) & (np.abs(W) <= cap + 1e-3)
             if alt.any():
                 i = int(np.argmax(np.where(alt, np.abs(W), -1.0)))

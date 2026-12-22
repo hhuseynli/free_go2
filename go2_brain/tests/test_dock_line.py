@@ -54,12 +54,12 @@ def world(x, y, yaw, extra=()):
     return nav.Obstacles(np.vstack((floor, b))), gridnav.LocalView(ox, oy, occ, np.ones_like(occ))
 
 
-def simulate(x, y, deg, px=0.1, drop=0.1, extra=(), secs=200, rock=0.03, seed=1):
+def simulate(x, y, deg, px=0.1, drop=0.1, extra=(), secs=420, rock=0.03, seed=1, no_charge=0):
     """Runs a dock at 10 Hz. Returns the run and what happened.
     px: corner noise; the robot showed 0.1-0.2 deg of angle noise standing 0.9-1.1 m away."""
     rng = np.random.default_rng(seed)
     yaw, tags, run = math.radians(deg), [], d.DockRun(0, log=Mock())
-    out = dict(cmds=[], down=None, pad_turn=0.0)
+    out = dict(cmds=[], down=None, pad_turn=0.0, downs=0, acts=[])
     was = False
     for i in range(int(secs * 10)):
         t = i * .1
@@ -73,16 +73,24 @@ def simulate(x, y, deg, px=0.1, drop=0.1, extra=(), secs=200, rock=0.03, seed=1)
         pose = (x, y, yaw, "lidar")
         obs, view = world(x, y, yaw, extra)
         still = not out["cmds"] or out["cmds"][-1] == "stop"
-        cmd, act, _ = run.step(t, p, yaw, bool(out["down"]) and t - out["down"][0] > 3, still=still,
+        charge = bool(out["down"]) and t - out["down"][0] > 3 and out["downs"] > no_charge
+        cmd, act, _ = run.step(t, p, yaw, charge, still=still,
                                view=view, pose=pose, obs=obs)
         if act:
+            out["acts"].append(act)
+        if act == "standdown":
             out["down"] = (t, x, y, math.degrees(yaw))
+            out["downs"] += 1
+        elif act == "standup":
+            out["down"] = None
         if isinstance(cmd, tuple) and run.phase != "reposition":
             q = run.filter_p if run.phase == "straight" and run.filter_p else p
             want = cmd
             cmd, _ = nav.dock_filter(cmd, obs, q.get("dist"), side_mapped=True)
             cmd, _ = gridnav.check_cmd(view, pose, cmd, obs.xy)
-            if max(map(abs, cmd)) < 1e-3 or abs(cmd[1]) < .7 * abs(want[1]):
+            if run.phase == "search" and abs(cmd[2]) < .35:
+                cmd = "stop"                                 # too weak to turn the robot
+            if cmd == "stop" or max(map(abs, cmd)) < 1e-3 or abs(cmd[1]) < .7 * abs(want[1]):
                 cmd = "stop"
                 out["blocked"] = out.get("blocked", 0) + 1
         out["cmds"].append(cmd)
@@ -99,7 +107,7 @@ def simulate(x, y, deg, px=0.1, drop=0.1, extra=(), secs=200, rock=0.03, seed=1)
             was = False
         if not run.active():
             break
-    out["end"] = (WALL - x - CAM, -y, math.degrees(yaw))
+    out["end"] = (WALL - x - CAM, -y, math.degrees(dl.wrap(yaw)))
     return run, out
 
 
@@ -134,12 +142,38 @@ class LineTest(unittest.TestCase):
             run, out = simulate(0.4, -.7, 0.)
         self.assertGreater(abs(out["end"][2]), 10.0)                         # the reported problem
 
-    def test_started_at_the_pad_at_an_angle_never_turns_there(self):
-        run, out = simulate(WALL - CAM - .6, -.25, 20.)
+    def docked(self, out, run):
+        self.assertEqual(run.phase, "docked", (run.result, out["end"], [c.args[0] if hasattr(c, "args") else c[0][0] for c in run.log.call_args_list][-12:]))
+        self.assertTrue(dl.ok_on_pad(out["end"][1], out["end"][2]), out["end"])
+
+    def test_started_at_the_pad_at_an_angle_backs_up_and_lines_up(self):
+        for x, y, deg in ((WALL - CAM - .6, -.25, 20.), (WALL - CAM - .85, .45, -31.), (WALL - CAM - .4, .25, -13.)):
+            run, out = simulate(x, y, deg)                                    # 22:12: 51 cm off and 31 deg turned
+            self.docked(out, run)
+            self.assertLess(min(c[0] for c in out["cmds"] if c != "stop"), -.2)
+            self.assertGreater(run.recoveries, 0)
+
+    def test_searches_to_the_right_when_left_is_blocked(self):
+        side = [(.10, .33, z) for z in (0., .1)] + [(.05, .34, z) for z in (0., .1)] + [(.15, .34, z) for z in (0., .1)]
+        run, out = simulate(0., 0., 75., extra=[(.0, .0, 9.)][:0] + [(-q[1], q[0] + .0, q[2]) for q in side])
+        self.docked(out, run)
+        self.assertIn((0., 0., -d.TURN), out["cmds"])
+
+    def test_no_charge_stands_up_and_docks_again(self):
+        run, out = simulate(0.3, 0., 0., no_charge=1)
+        self.docked(out, run)
+        self.assertEqual(out["acts"], ["standdown", "standup", "balancestand", "standdown"])
+
+    def test_gives_up_in_the_end(self):
+        run, out = simulate(0.3, 0., 0., no_charge=99, secs=600)
         self.assertEqual(run.phase, "failed")
-        self.assertIn("Too close to line up", run.result)
-        self.assertEqual([c for c in out["cmds"] if isinstance(c, tuple)], [])
-        self.assertIsNone(out["down"])
+        self.assertLessEqual(run.recoveries, run.RECOVERIES)
+
+    def test_backing_up_stops_for_things_behind(self):
+        wall = [(WALL - CAM - 1.25, wy, h) for wy in np.arange(-1., 1., .04) for h in (.0, .2)]
+        run, out = simulate(WALL - CAM - .5, -.3, 10., extra=wall, secs=60)
+        x = [c for c in out["cmds"] if c != "stop"]
+        self.assertGreater(WALL - out["end"][0] - CAM - .39, WALL - CAM - 1.25)      # never into it
 
     def test_no_room_to_sidestep(self):
         box = [(x, y, 0.) for x in np.arange(.6, 1.6, .04) for y in (-.2, -.16)]

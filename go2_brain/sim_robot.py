@@ -57,6 +57,7 @@ LIDAR_KEEP = 0.3        # L1 təkrarlanmayan skan: hər kadrda nöqtələrin yal
 LIDAR_NOISE = 0.02      # m
 LIDAR_OUTLIERS = 0.004  # küy: nöqtələrin bu payı havada təsadüfi "xəyali" nöqtələrdir
 BODY_HALF_LEN, BODY_HALF_W = 0.35, 0.165  # yalnız köhnə statistika üçün; toqquşma gridnav.FOOTPRINT ilədir
+DEAD_V, DEAD_W = 0.12, 0.35  # weaker commands do nothing, as on the real Go2 (measured 2026-12-22)
 VEL_TAU = 0.3           # s: Go2 sürət əmrinə ~0.3 s gecikmə ilə çatır
 GROUND_Z = -0.32        # LiDAR/gövdə mərkəzinə görə döşəmə
 
@@ -145,6 +146,8 @@ class SimRobot:
             if dt == 0.0:
                 return
             cmd = self.cmd if now - self.cmd_t < 1.0 else (0.0, 0.0, 0.0)
+            if max(abs(cmd[0]), abs(cmd[1])) < DEAD_V and abs(cmd[2]) < DEAD_W:
+                cmd = (0.0, 0.0, 0.0)
             if BUILTIN_AVOID is not None and cmd[0] > 0 and self._front_gap() < BUILTIN_AVOID:
                 cmd = (0.0, cmd[1], cmd[2])          # Go2 özü irəli getməkdən imtina edir
             a = min(1.0, dt / VEL_TAU)

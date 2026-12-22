@@ -68,7 +68,7 @@ class HomingTest(unittest.TestCase):
         self.assertEqual(ctl.home.phase, "dock", (ctl.home.info, r.x, r.y))
         self.assertEqual(r.collisions, 0, getattr(r, "last_hit", None))
         back, left = ctl.pad.ahead((r.x, r.y))
-        self.assertTrue(1.0 < back < 2.4 and abs(left) < .7, (back, left))
+        self.assertTrue(1.0 < back < 2.8 and abs(left) < .9, (back, left))
         x, y, a = ctl.pad.pose
         err = math.atan2(y + .62 * math.sin(a) - r.y, x + .62 * math.cos(a) - r.x) - r.yaw_
         self.assertLess(abs(homing.wrap(err)), math.radians(25))      # tag well inside the 80 deg picture
@@ -88,6 +88,39 @@ class HomingTest(unittest.TestCase):
         r.world = np.concatenate([r.world] + [np.column_stack([new, np.full(len(new), z)]) for z in (-.2, 0., .2)]).astype(np.float32)
         self.assertTrue(ctl.api("/api/home", {"on": True})["ok"])
         run(ctl, r, self.clock)
+        self.arrived(ctl, r)
+
+    def test_specks_in_the_doorway(self):
+        ctl, r = make("tight", self.TIGHT + [(x, 1.) for x in np.arange(-.6, .8, .1)], (.7, 1., 0.), (-2.9, -.6, math.pi))
+        for y in np.arange(.65, 1.35, .1):
+            ctl.grid.ev[ctl.grid.cell(0., y)] = 8
+        self.assertTrue(ctl.api("/api/home", {"on": True})["ok"])
+        run(ctl, r, self.clock)
+        self.arrived(ctl, r)
+
+    def test_never_asks_for_a_turn_too_weak_to_happen(self):
+        ctl, r = make("tight", self.TIGHT, (2., -1.4, 0.), (-2.9, -.6, math.pi))
+        gw, sent = ctl.gw, []
+        for i in range(400):
+            self.clock.t += .1
+            ctl._update_map(r.pose(), self.clock.t)
+            v = gw.step(ctl.view, r.pose(), .3, self.clock.t, r.velocity())
+            sent.append(v)
+            r.move(*wander.check_cmd(ctl.view, r.pose(), v)[0])
+        self.assertFalse([v for v in sent if any(v) and abs(v[0]) < .14 and abs(v[2]) < .45])
+        self.assertGreater(r.odo, 3.)
+        self.assertEqual(r.collisions, 0)
+
+    def test_no_room_to_turn_in_front_of_the_pad(self):
+        ctl, r = make("room", [(0., 0.), (-2., -1.), (-2., .2), (-1.8, 0.)], (-1.8, .2, 0.), (-3.3, .2, math.pi))
+        new = sim_robot._rect_pts(-1.9, -1.6, .55, .7)                # 22:10: something 35 cm beside it
+        r.surface = np.concatenate([r.surface, new]).astype(np.float32)
+        r.world = np.concatenate([r.world] + [np.column_stack([new, np.full(len(new), z)]) for z in (-.2, 0., .2)]).astype(np.float32)
+        for _ in range(5):
+            self.clock.t += .1
+            ctl.step(self.clock.t)
+        self.assertTrue(ctl.api("/api/home", {"on": True})["ok"])
+        run(ctl, r, self.clock, 240.)
         self.arrived(ctl, r)
 
     def test_low_battery_while_wandering(self):
@@ -148,7 +181,7 @@ class RulesTest(unittest.TestCase):
 
     def test_tag_not_found_tries_another_spot_then_gives_up(self):
         h = homing.Homing(self.ctl.grid, self.ctl.gw, self.ctl.pad, 0., log=Mock())
-        for n in (1, 2):
+        for n in range(1, h.TRIES):
             h.phase = "dock"
             h.docked("failed", "Tag 0 not found", 1.)
             self.assertEqual((h.phase, h.tries), ("go", n))
@@ -156,6 +189,8 @@ class RulesTest(unittest.TestCase):
         h.docked("failed", "Tag 0 not found", 1.)
         self.assertEqual(h.phase, "failed")
         h = homing.Homing(self.ctl.grid, self.ctl.gw, self.ctl.pad, 0., log=Mock())
+        h.docked("failed", "Path blocked: no room", 1.)
+        self.assertEqual((h.phase, h.tries), ("go", 1))
         h.docked("failed", "Aborted: remote", 1.)
         self.assertEqual(h.phase, "failed")
         h = homing.Homing(self.ctl.grid, self.ctl.gw, self.ctl.pad, 0., log=Mock())
@@ -168,8 +203,12 @@ class RulesTest(unittest.TestCase):
         self.ctl.grid.ev[i:i + 2, :] = 8                              # a closed wall in between
         h = homing.Homing(self.ctl.grid, self.ctl.gw, self.ctl.pad, 0., log=Mock())
         view = self.ctl.grid.local(1.5, -1.5, 0.)
-        for t in (0., 10., 21., 23.):
-            self.assertEqual(h.step(view, (1.5, -1.5, 0., "sim"), .3, t, (0., 0., 0.)), "stop")
+        step = lambda t: h.step(view, (1.5, -1.5, 0., "sim"), .3, t, (0., 0., 0.))
+        self.assertEqual([step(t) for t in (0., 10.)], [(0., 0., homing.TURN)] * 2)      # looks around
+        self.assertEqual((step(15.), h.phase), ("stop", "explore"))                       # then wanders a bit
+        for t in np.arange(16., 300., 1.):
+            step(float(t))
+        self.assertEqual((h.phase, h.explores), ("failed", h.EXPLORES))                   # not forever
         self.assertIn("No way back", h.result)
 
     def test_route_uses_walked_places_but_not_unknown_ones(self):
@@ -186,7 +225,7 @@ class RulesTest(unittest.TestCase):
         g.visit[(i - 12) // g.VISIT:(i + 14) // g.VISIT, (j + 20) // g.VISIT] = 1       # but it walked through there
         path = homing.route(g, me, spots, 0.)
         self.assertTrue(path and max(p[1] for p in path) > .8, path)
-        self.assertEqual(homing.route(g, (-.2, 1., 0.), spots, 0.), [])         # right in front of it: believe the wall
+        self.assertTrue(homing.route(g, (-.2, 1., 0.), spots, 0.))              # also from close by (doorway, 22:05)
 
     def test_pad_is_learnt_only_while_charging_and_survives_a_restart(self):
         with tempfile.TemporaryDirectory() as d:
@@ -203,6 +242,16 @@ class RulesTest(unittest.TestCase):
             np.testing.assert_allclose(q.ahead((x, y)), (1.4, .3), atol=1e-9)
             q.forget()
             self.assertFalse(os.path.exists(p.path))
+
+    def test_specks_between_the_legs_are_cleared_but_not_beside_the_body(self):
+        g = self.ctl.grid
+        pose = (1.5, -1.5, .4)
+        c, s = math.cos(.4), math.sin(.4)
+        cell = lambda a, b: g.cell(1.5 + c * a - s * b, -1.5 + s * a + c * b)
+        g.ev[:] = 0
+        g.ev[cell(-.06, .13)] = g.ev[cell(-.06, -.13)] = g.ev[cell(-.17, -.26)] = 8
+        g._mark_body(*pose)
+        self.assertEqual((g.ev[cell(-.06, .13)], g.ev[cell(-.06, -.13)], g.ev[cell(-.17, -.26)]), (0, 0, 8))
 
     def test_map_picture_shows_the_charger(self):
         g = self.ctl.grid

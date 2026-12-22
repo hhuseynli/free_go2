@@ -128,7 +128,9 @@ class Controller:
         self.pad = homing.Pad(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "dock.json"), self.log)
         self.home = None                   # homing.Homing while going back to the charger
         self.low_since = None
-        self.home_blind = None
+        self.block_log_t = 0.0
+        self.dock_alone = False            # docking started by its own button, not on the way home
+        self.home_blind = self.dock_blind = None
         self.events = []
         if not getattr(args, "sim", False) and not getattr(args, "fresh_map", False) and os.path.exists(MAP_FILE):
             try:
@@ -216,7 +218,8 @@ class Controller:
         if remote:
             self.last_remote = now
         sport_mode = self._sport_mode()
-        lying = sport_mode in LYING_MODES
+        st = self.robot.state                 # sport_mode always reads 0 on our Go2: go by the height too
+        lying = sport_mode in LYING_MODES or (st is not None and st.body_height < 0.2)
 
         with self.lock:
             gen = self.gen
@@ -235,6 +238,10 @@ class Controller:
         if pose is not None and view is not None and not self.map_pending and pose[3] == self.grid.src:
             self.pad.learn(charging, pose, now)
         self._check_low_battery(auto, charging, now)
+        if self.dock_alone and self.dockrun is not None and not self.dockrun.active():
+            self.dock_alone = False            # could not dock from where it was started: go to the charger on the map
+            if self.dockrun.phase == "failed" and self.dockrun.result.startswith(homing.Homing.RETRY):
+                self.log("Docking from here failed: " + (self._go_home() or "going to the charger on the map"))
         home = self.home
         if home is not None and home.active() and (remote or joy_on or busy):
             self._home_cancel("remote" if remote else "joystick" if joy_on else "panel action")
@@ -663,14 +670,17 @@ class Controller:
         now = time.monotonic()
         charging = self.robot.charging()
         notes = []
-        if dr.phase == "lie":
-            cmd, act, info = dr.step(now, None, None, charging)
+        if dr.phase in ("lie", "getup"):
+            cmd, act, info = dr.step(now, None, None, charging, pose=pose, view=view)
         elif not obs.has_lidar or self.robot.age(self.robot._cloud_t) > 0.5:
-            cmd, act, info = dr.fail("LiDAR unavailable")
+            if self.dock_blind is None:
+                self.dock_blind = now
+            cmd, act, info = ("stop", None, "Waiting for LiDAR") if now - self.dock_blind < 5.0 else dr.fail("LiDAR unavailable")
         elif (self.robot.state is None or self.robot.age(self.robot.state_t) > 0.5
               or not self.robot.state.body_height >= 0.2 or self._sport_mode() in LYING_MODES):
             cmd, act, info = dr.fail("Standing pose unavailable")
         else:
+            self.dock_blind = None
             tags, err = self.dock_sens.latest(after=dr.started)
             p = dock40.plan(tags)
             if p["ok"] and "corners" in tags[-1]:
@@ -708,27 +718,36 @@ class Controller:
                     dr.blocked_since = None
                 elif (max(map(abs, cmd)) < 0.001 or (requested[2] and not cmd[2] and requested[0])
                       or abs(cmd[1]) < 0.7 * abs(requested[1])          # too slow a sidestep does not move it
-                      or (dr.phase == "square" and abs(cmd[2]) < 0.7 * abs(requested[2]))):
+                      or (dr.phase == "move" and abs(cmd[0]) < 0.7 * abs(requested[0]))
+                      or (dr.phase in ("square", "search") and abs(cmd[2]) < 0.7 * abs(requested[2]))):
                     cmd, info = "stop", "Path blocked"
                     if dr.blocked_since is None:
                         dr.blocked_since = now
                         dr.block_reason = " · ".join(notes) or "No clear route"
-                        self.log("[dock40] blocked: %s, tag=%s m, requested=%s" %
-                                 (dr.block_reason, p.get("dist"), requested))
+                        if now - self.block_log_t > 2.0:
+                            self.block_log_t = now
+                            self.log("[dock40] blocked: %s, tag=%s m, requested=%s" %
+                                     (dr.block_reason, p.get("dist"), requested))
                 else:
                     dr.blocked_since = None
             else:
                 dr.blocked_since = None
-            if act == "standdown":
+        if act in ("standup", "balancestand") and not self.args.dry_run and not self.robot.remote_active():
+            if act == "standup":
                 self._send_stop(force=True)
-                if self.robot.remote_active() or obs.clear(0.0) < 0.20:
-                    cmd, _, info = dr.fail("Remote active or obstacle near pad")
-                elif self.args.dry_run:
-                    cmd, _, info = dr.fail("Dry run complete · would lie down")
-                else:
-                    code = self.robot.action("standdown")
-                    if code != 0:
-                        cmd, _, info = dr.fail("StandDown failed (%s)" % code)
+            code = self.robot.action("recovery" if act == "standup" else act)
+            if code != 0:
+                cmd, _, info = dr.fail("Could not stand up (%s)" % code)
+        if act == "standdown":
+            self._send_stop(force=True)
+            if self.robot.remote_active() or obs.clear(0.0) < 0.20:
+                cmd, _, info = dr.fail("Remote active or obstacle near pad")
+            elif self.args.dry_run:
+                cmd, _, info = dr.fail("Dry run complete · would lie down")
+            else:
+                code = self.robot.action("standdown")
+                if code != 0:
+                    cmd, _, info = dr.fail("StandDown failed (%s)" % code)
         if not dr.active():
             self._dock_release()
         return cmd, info, notes
@@ -848,6 +867,7 @@ class Controller:
                 err = self._start_dock()
                 if err:
                     return {"ok": False, "error": err}
+                self.dock_alone = True
             else:
                 self._home_cancel("panel")
                 self._dock_abort("panel")

@@ -22,6 +22,21 @@ def plan(m=0.40, deg=0.0):
     return d.plan([tag(m, deg)] * 3)
 
 
+
+_no_recovery = [patch.object(d.DockRun, k, 0) for k in ("RECOVERIES", "SHIFTS")]
+
+
+def setUpModule():
+    """Here every fault must end the attempt; helping itself afterwards is tested in test_dock_line."""
+    for q in _no_recovery:
+        q.start()
+
+
+def tearDownModule():
+    for q in _no_recovery:
+        q.stop()
+
+
 class RunTest(unittest.TestCase):
     def setUp(self):
         self.run40 = d.DockRun(0, log=lambda msg: None)
@@ -52,7 +67,8 @@ class RunTest(unittest.TestCase):
     def test_camera_failure_never_commands_search(self):
         self.assertEqual(self.tick(1, d.plan([]), camera_ok=False)[0], "stop")
         self.assertEqual(self.tick(3, d.plan([]), camera_ok=False)[0], "stop")
-        self.tick(5.1, d.plan([]), camera_ok=False)
+        self.assertEqual(self.tick(7, d.plan([]), camera_ok=False)[0], "stop")
+        self.tick(9.1, d.plan([]), camera_ok=False)
         self.assertFalse(self.run40.active())
 
     def test_camera_numpy_to_panel_json(self):
@@ -223,9 +239,38 @@ class ControllerTest(unittest.TestCase):
     def test_lidar_required(self):
         self.start()
         self.r.lidar_points_base.return_value = None
+        moves = self.r.move.call_count
+        self.ctl.step(time.monotonic())
+        self.assertEqual(self.r.move.call_count, moves)       # stands still while it waits
+        self.r.stop.assert_called()
+        self.ctl.dock_blind -= 6
         self.ctl.step(time.monotonic())
         self.assertFalse(self.ctl.dockrun.active())
-        self.r.stop.assert_called()
+
+    def test_stands_up_again_when_there_is_no_charge(self):
+        self.start()
+        run = self.ctl.dockrun
+        with patch.object(d.DockRun, "RECOVERIES", 2):
+            run.phase, run.since = "lie", time.monotonic() - 31
+            self.ctl.step(time.monotonic())
+            self.assertEqual((run.phase, self.r.action.call_args[0]), ("getup", ("recovery",)))
+            run.since -= 3.5
+            self.ctl.step(time.monotonic())
+            self.assertEqual(self.r.action.call_args[0], ("balancestand",))
+            n = self.r.action.call_count
+            self.r.remote_active.return_value = True              # someone takes over: nothing more is sent
+            self.ctl.step(time.monotonic())
+            self.assertFalse(run.active())
+            self.assertEqual(self.r.action.call_count, n)
+
+    def test_goes_to_the_charger_on_the_map_when_the_tag_is_not_here(self):
+        for result, expect in (("Tag 0 not found", 1), ("Aborted: STOP", 0)):
+            self.start()
+            with patch.object(self.ctl, "_go_home", return_value=None) as go:
+                self.ctl.dockrun.fail(result)
+                self.ctl.step(time.monotonic())
+                self.ctl.step(time.monotonic())
+                self.assertEqual(go.call_count, expect)
 
     def test_posture_failure(self):
         self.start()

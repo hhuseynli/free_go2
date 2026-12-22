@@ -67,8 +67,9 @@ class Line:
         return math.cos(self.heading) * pose[0] + math.sin(self.heading) * pose[1]
 
 
-def ok_to_go(l, yaw):
-    return abs(l - LINE_L) <= GO_L and abs(yaw) <= GO_YAW
+def ok_to_go(l, yaw, fixes=0):
+    """Steps under ~6 cm hardly move the robot: after each correction accept a little more, still inside the pad limits."""
+    return abs(l - LINE_L) <= min(GO_L + 0.01 * fixes, 0.08) and abs(yaw) <= min(GO_YAW + 0.5 * fixes, 6.0)
 
 
 def ok_on_pad(l, yaw):

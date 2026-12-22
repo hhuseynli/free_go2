@@ -75,9 +75,9 @@ class Pad:
 
 def route(grid, pose, spots, now):
     """Path over the whole map from the robot to the first reachable spot with room to turn: [(x, y), ...] or [].
-    Only over floor it has seen. The map also holds false walls, some right across places the robot walked: where it
-    walked before and is not near now, it may plan through them (at a high price). They are cleared, or prove real,
-    when the LiDAR sees that place again; the local planner and check_cmd never drive into them."""
+    Only over floor it has seen. The map also holds false specks, often in doorways the robot walked through: where it
+    walked before it may plan through them (at a high price). They are cleared, or prove real, when the LiDAR sees
+    that place again; the local planner and check_cmd never drive into them."""
     occ = grid.occupied()
     ks, js = np.where(grid.known.any(1))[0], np.where(grid.known.any(0))[0]
     if grid.ox is None or not len(ks):
@@ -101,7 +101,7 @@ def route(grid, pose, spots, now):
     ii, jj = np.ogrid[:d.shape[0], :d.shape[1]]
     r2 = (ii - r[0]) ** 2 + (jj - r[1]) ** 2
     vi, vj = (i0 + ii * k) // grid.VISIT, (j0 + jj * k) // grid.VISIT
-    walked = (grid.visit[vi, vj] > 0) & (r2 > 20 ** 2)                # 2 m: nearer, the current picture counts
+    walked = grid.visit[vi, vj] > 0
     clear = known & (d >= R_PASS)
     trav = clear | walked | (r2 <= 9)                                 # the robot stands here, so it can leave
     cost = (1.0 + 4.0 * np.clip((0.65 - d) / (0.65 - R_PASS), 0, 1) ** 2 + 6.0 * (~clear & walked)).astype(np.float32)
@@ -127,19 +127,25 @@ def length(path):
 
 
 class Homing:
-    TRIES = 3
-    BACK = (1.4, 1.9, 1.4)       # m behind the pad pose, per try
-    SIDE = (0.0, 0.0, 0.5)
+    TRIES = 5
+    BACK = (1.4, 1.9, 1.4, 1.4, 2.3)       # m behind the pad pose, per try
+    SIDE = (0.0, 0.0, 0.5, -0.5, 0.0)
+    EXPLORE_S, EXPLORES = 12.0, 6          # no way back / stuck: wander a bit, which also refreshes the map, then retry
     CARROT = 2.2                 # m along the route handed to the local planner (its window is 3.5 m)
     REPLAN_S = 2.0
-    NO_ROUTE_S = 20.0
-    STALL_S = 45.0
-    RETRY = ("Tag 0 not found", "Tag lost", "Unstable tag")
+    NO_ROUTE_S = 14.0            # one full turn on the spot
+    STALL_S = 25.0
+    RETRY = ("Tag 0 not found", "Tag lost", "Unstable tag", "Path blocked", "No room to turn", "Cannot move that way",
+             "Cannot measure", "Turn stalled", "Sidestep stalled", "Could not line up", "No progress", "Too close",
+             "Drifted", "On the pad but", "Cannot stop", "Could not confirm", "Turn ", "Reposition", "No clear path", "Turning path")
+    FACE_STALL_S = 4.0
 
     def __init__(self, grid, gw, pad, now, log=print):
         self.grid, self.gw, self.pad, self.log = grid, gw, pad, log
         self.phase, self.result, self.info = "go", "", "Going back to the charger"
-        self.tries = 0
+        self.tries, self.tried, self.at = 0, [], None
+        self.explores = 0
+        self.face_dir = 0
         self.fresh = True            # the planner is reset by the control loop, not by the thread that asked
         self._enter("go", now)
 
@@ -151,7 +157,7 @@ class Homing:
         if phase == "go":
             self.path, self.plan_t = [], -1e9
             self.routed = self.moved = now
-            self.best = float("inf")
+        self.best = float("inf")     # way left (go) or angle left (face)
         self.log("[home] " + phase)
 
     def fail(self, why):
@@ -162,32 +168,60 @@ class Homing:
         return "stop"
 
     def _spots(self):
+        """Places in front of the pad, best first; not where it already failed."""
         b, s = self.BACK[self.tries], self.SIDE[self.tries]
-        return [self.pad.spot(b + db, s + ds) for db, ds in ((0, 0), (0, .3), (0, -.3), (.3, 0), (-.2, 0), (.3, .5), (.3, -.5))]
+        c = sorted(((k * .15, m * .15) for k in range(8, 17) for m in range(-5, 6)),      # 1.2-2.4 m back, 0.75 m aside
+                   key=lambda p: abs(p[0] - b) + abs(p[1] - s))
+        return [p for p in (self.pad.spot(*q) for q in c)
+                if all(math.hypot(p[0] - t[0], p[1] - t[1]) > 0.4 for t in self.tried)]
 
-    def _in_front(self, pose):
+    def _explore(self, why, now):
+        if self.explores >= self.EXPLORES:
+            return self.fail(why)
+        self.explores += 1
+        self.log("[home] %s - wandering a bit, then trying again (%d/%d)" % (why, self.explores, self.EXPLORES))
+        self.gw.reset()
+        self._enter("explore", now)
+        return "stop"
+
+    def _next(self, why, now):
+        if self.tries + 1 >= self.TRIES:
+            return self.fail(why)
+        self.tries += 1
+        if self.at is not None:
+            self.tried.append(self.at)
+        self.log("[home] %s - trying from another spot (%d/%d)" % (why, self.tries + 1, self.TRIES))
+        self._enter("go", now)
+        return "stop"
+
+    def _in_front(self, view, pose):
         back, left = self.pad.ahead(pose)
-        if self.tries == 0 and 1.1 <= back <= 2.3 and abs(left) < 0.4:
+        room = float(view.dist_at(np.array(pose[0]), np.array(pose[1])))
+        if self.tries == 0 and 1.1 <= back <= 2.3 and abs(left) < 0.4 and room >= R_TURN + 0.03:
             return True
-        return bool(self.path) and math.hypot(self.path[-1][0] - pose[0], self.path[-1][1] - pose[1]) < 0.3
+        return bool(self.path) and math.hypot(self.path[-1][0] - pose[0], self.path[-1][1] - pose[1]) < (
+            0.3 if room >= R_TURN + 0.03 else 0.12)
 
     def step(self, view, pose, speed, now, vel=None):
         """-> (vx, vy, wz) or "stop". phase "dock" means: standing in front of the pad, start docking now."""
         if self.fresh:
             self.fresh = False
             self.gw.reset()
+        self.at = pose[:2]
         if self.phase == "go":
             if now - self.plan_t >= self.REPLAN_S:
                 self.plan_t = now
                 self.path = route(self.grid, pose, self._spots(), now)
-            if self._in_front(pose):
+            if self._in_front(view, pose):
                 self.gw.reset()
                 self._enter("face", now)
                 return "stop"
             if not self.path:
                 self.gw.fixed = None
-                self.info = "Looking for a way back to the charger"
-                return self.fail("No way back to the charger on the map") if now - self.routed > self.NO_ROUTE_S else "stop"
+                self.info = "Looking around for a way back to the charger"
+                if now - self.routed > self.NO_ROUTE_S:
+                    return self._explore("No way back to the charger on the map", now)
+                return 0.0, 0.0, TURN            # the LiDAR is blind behind: turning clears old specks there
             self.routed = now
             near = min(range(len(self.path)), key=lambda i: math.hypot(self.path[i][0] - pose[0], self.path[i][1] - pose[1]))
             rest = self.path[near:]
@@ -195,7 +229,7 @@ class Homing:
             if left < self.best - 0.2:
                 self.best, self.moved = left, now
             if now - self.moved > self.STALL_S:
-                return self.fail("Stuck on the way to the charger")
+                return self._explore("Stuck on the way to the charger", now)
             acc, self.gw.fixed = 0.0, rest[-1]
             for a, b in zip(rest, rest[1:]):
                 acc += math.hypot(b[0] - a[0], b[1] - a[1])
@@ -204,13 +238,29 @@ class Homing:
                     break
             self.info = "Going back to the charger · %.1f m" % left
             return self.gw.step(view, pose, speed, now, vel)
+        if self.phase == "explore":
+            self.info = "Finding another way back to the charger"
+            if now - self.since > self.EXPLORE_S:
+                self.gw.reset()
+                self._enter("go", now)
+                return "stop"
+            return self.gw.step(view, pose, speed, now, vel)
         if self.phase in ("face", "settle"):
             x, y, a = self.pad.pose
             err = wrap(math.atan2(y + TAG_AHEAD * math.sin(a) - pose[1], x + TAG_AHEAD * math.cos(a) - pose[0]) - pose[2])
             self.info = "Facing the charger"
             if self.phase == "face":
-                if abs(err) > math.radians(12) and now - self.since < 15.0:
-                    return 0.0, 0.0, math.copysign(TURN, err)
+                if abs(err) > math.radians(12):
+                    if self.best == float("inf"):
+                        self.face_dir, self.best, self.flipped = math.copysign(1.0, err), pose[2], False
+                    if abs(wrap(pose[2] - self.best)) > 0.09:
+                        self.best, self.moved = pose[2], now
+                    if now - self.moved > self.FACE_STALL_S / 2:      # blocked on this side: the long way round
+                        if self.flipped:
+                            return self._next("No room to turn here", now)
+                        self.flipped, self.face_dir, self.moved = True, -self.face_dir, now
+                    if now - self.since < 30.0:
+                        return 0.0, 0.0, self.face_dir * TURN
                 self._enter("settle", now)
             elif now - self.since >= 1.0:
                 self._enter("dock", now)
@@ -220,9 +270,7 @@ class Homing:
         """The docking run ended."""
         if dock_phase == "docked":
             self.phase, self.result, self.info = "home", "On the charger", "On the charger"
-        elif dock_result in self.RETRY and self.tries + 1 < self.TRIES:
-            self.tries += 1
-            self.log("[home] %s - trying from another spot (%d/%d)" % (dock_result, self.tries + 1, self.TRIES))
-            self._enter("go", now)
+        elif dock_result.startswith(self.RETRY):
+            self._next(dock_result, now)
         else:
             self.fail(dock_result or "Docking failed")

@@ -28,6 +28,21 @@ def blocked_grid():
     return gridnav.LocalView(-2., -2., occ, np.ones_like(occ))
 
 
+
+_no_recovery = [patch.object(dock40.DockRun, k, 0) for k in ("RECOVERIES", "SHIFTS")]
+
+
+def setUpModule():
+    """Here every fault must end the attempt; helping itself afterwards is tested in test_dock_line."""
+    for q in _no_recovery:
+        q.start()
+
+
+def tearDownModule():
+    for q in _no_recovery:
+        q.stop()
+
+
 class SpaceTest(unittest.TestCase):
     def setUp(self):
         self.run = dock40.DockRun(0, log=Mock())
