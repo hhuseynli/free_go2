@@ -71,6 +71,8 @@ class CameraWorker:
         self.error = ""
         self.tracking = False
         self._reset_req = False
+        self.watch_t = -1e9       # the app shows the people around: the detector runs, five times a second is enough
+        self._watched = 0.0
         self.seek, self._near_box = False, None      # "come here": the nearest person, hand raised or not
         self.snap = None
         self.viewers = 0
@@ -111,6 +113,9 @@ class CameraWorker:
         with self.lock:
             if self.seek != on:
                 self.seek, self._near_box = on, None
+
+    def watch(self, seconds=3.0):
+        self.watch_t = time.monotonic() + seconds
 
     def _nearest(self, people):
         """The biggest person in the picture; once chosen, stay with that one."""
@@ -214,8 +219,11 @@ class CameraWorker:
             reset, self._reset_req = self._reset_req, False
         if reset:
             self.tracker.reset()
-        people, target = [], None
-        if self.detector is not None and (tracking or viewing or seek):
+        people, target, looked = [], None, False
+        mono = time.monotonic()
+        watch = mono < self.watch_t and mono - self._watched >= 0.18
+        if self.detector is not None and (tracking or viewing or seek or watch):
+            self._watched, looked = mono, True
             t1 = time.time()
             people = self.detector(color)
             self.det_ms = 0.8 * self.det_ms + 0.2 * (time.time() - t1) * 1000
@@ -232,6 +240,12 @@ class CameraWorker:
             from perception import hands_up
             persons = [(-math.atan2((p["box"][0] + p["box"][2]) / 2 - cam.cx, cam.fx), cam.depth_at_box(depth, p["box"]),
                         hands_up(p["kp"], p["box"])) for p in people]
+        seen = None                    # for the app only (scene.py). Everything that moves the robot reads "persons", "near", "people"
+        if looked:
+            from perception import hands_up
+            seen = [(-math.atan2((p["box"][0] + p["box"][2]) / 2 - cam.cx, cam.fx), cam.depth_at_box(depth, p["box"]), hands_up(p["kp"], p["box"]) > 0) for p in people]
+        if watch and not (tracking or viewing or seek):
+            people = []                # as before: without a reason to look, it knows of nobody
         ang = dist = search = None
         if target is not None:
             cx = (target["box"][0] + target["box"][2]) / 2
@@ -243,7 +257,7 @@ class CameraWorker:
         keep = (pts[:, 2] > OBS_MIN_H) & (pts[:, 2] < OBS_MAX_H) & \
                ~((np.abs(pts[:, 0]) < ROBOT_HALF_LEN) & (np.abs(pts[:, 1]) < ROBOT_HALF_W))
         snap = {"t": t, "pts": pts, "obs_xy": pts[keep, :2], "n_obs": int(keep.sum()),
-                "ang": ang, "dist": dist, "search": search, "near": near, "colours": colours, "persons": persons, "people": len(people),
+                "ang": ang, "dist": dist, "search": search, "near": near, "colours": colours, "persons": persons, "seen": seen, "people": len(people),
                 "state": self.tracker.state if tracking else "", "msg": self.tracker.msg if tracking else ""}
         with self.lock:
             self.snap = snap

@@ -177,8 +177,13 @@ cd ~/free_go2/go2_brain
 
 - Open `http://<jetson-ip>:8080` on the phone, then "Add to home screen". The old panel is at `/classic`.
 - Home (what he does, his battery in the O), Talk, Give card, Map, More, and full-screen driving behind GO: two joysticks, four pictures (tap the small one to swap), STOP always in reach.
-- The map is his own LiDAR map in 3D (`/api/map.json`, `phone/map3d.js`): drag turns it, two fingers zoom. It shows the place he is in; rays that went out through gaps or glass are left out of the picture, not of the navigation.
-- Pictures of Neo: `phone/neo-*.webp`, chosen in `PICS` at the top of `app.js`. `neo-asleep.webp` is a stand-in, not a real Go2.
+- **Around him** (Map and driving): one 3D scene instead of sensor pictures. `scene.py` puts the sensors together: walls and furniture from the LiDAR map, four thin posts in a
+  rectangle = legs of a chair or table, people from the depth camera (the LiDAR keeps their place when he turns away), names from an object model. For the picture only: nothing here
+  moves the robot, and the planner does not read it. Drag turns, two fingers zoom, the button at the top right shows the whole room. The LiDAR and depth pictures are still at `/classic`.
+- Neo in the app is Unitree's own Go2 model (`phone/go2.bin`, BSD-3) moved by his real joint angles (`rt/lf/lowstate`). 3D engine: three.js, served by the robot, no internet needed.
+- **Names for things** (optional): put `yolov8n.onnx` into `go2_brain/models/`. Faster, on the Jetson:
+  `/usr/src/tensorrt/bin/trtexec --onnx=models/yolov8n.onnx --saveEngine=models/yolov8n.engine --fp16`. It runs once a second, only while somebody looks at the scene.
+  A humanoid robot counts as a person for these models. YOLOv8 is AGPL-3.0: check that before selling this.
 - STOP repeats until the robot confirms it. Without an answer it says so: then use the remote.
 - **HTTPS** (hold to talk, push messages, full install on Android): `--tls-cert fullchain.pem --tls-key privkey.pem`, then `https://<name>:8443`.
   With Tailscale: `tailscale cert <machine>.<tailnet>.ts.net` makes both files. Keep them outside this folder.
