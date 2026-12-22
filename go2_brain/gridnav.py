@@ -341,7 +341,7 @@ class GridMap:
             return 0.0
         return float(occ[ix[ok], iy[ok]].mean())
 
-    def render(self, path=None, goal=None, max_px=900):
+    def render(self, path=None, goal=None, max_px=900, charger=None):
         """Bütün bilinən xəritənin PNG şəkli: boş - boz, maneə - ağ, getdiyi yer - mavi çalar, yol, hədəf, robot."""
         if self.ox is None or not self.known.any():
             img = np.full((120, 240, 3), 30, np.uint8)
@@ -373,6 +373,15 @@ class GridMap:
             cv2.polylines(img, [np.array([P(a, b) for a, b in self.trail[-1500:]], np.int32)], False, (200, 160, 60), 1)
         if path is not None and len(path) > 1:
             cv2.polylines(img, [np.array([P(a, b) for a, b in path], np.int32)], False, (238, 211, 34), 2)
+        if charger is not None:                                        # charger: green box, line towards the tag
+            x, y, a = charger
+            c, s = math.cos(a), math.sin(a)
+            box = np.array([P(x + c * u - s * v, y + s * u + c * v)
+                            for u, v in ((-.4, -.25), (.4, -.25), (.4, .25), (-.4, .25))], np.int32)
+            cv2.polylines(img, [box], True, (94, 197, 34), max(2, k))
+            cv2.line(img, P(x, y), P(x + .4 * c, y + .4 * s), (94, 197, 34), max(2, k))
+            cv2.putText(img, "charger", (int(box[:, 0].min()), max(12, int(box[:, 1].min()) - 5)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (94, 197, 34), 1, cv2.LINE_AA)
         if goal is not None:
             cv2.circle(img, P(*goal), max(4, 2 * k), (94, 197, 34), -1)
         if self.pose is not None:
@@ -451,6 +460,7 @@ class GridWanderer:
 
     def reset(self):
         self.goal = None
+        self.fixed = None         # goal given from outside (homing.py) instead of a random one
         self.goal_t = 0.0
         self.field = None         # hədəfə qalan yol (naviqasiya funksiyası), lokal görünüşdə
         self.field_view = None
@@ -595,11 +605,14 @@ class GridWanderer:
             self.msg = "qabaqda görünməyən maneə - başqa yol"
 
         # hədəf
-        if self.goal is not None:
+        if self.fixed is not None:
+            if self.goal is None or math.hypot(self.goal[0] - self.fixed[0], self.goal[1] - self.fixed[1]) > 0.3:
+                self.goal, self.goal_t, self.field = self.fixed, now, None
+        elif self.goal is not None:
             # hədəfə yaxınlaşanda (yol < 0.9 m) növbəti hədəf seçilir - robot dayanmadan, səlis davam edir
             if self._here(view, x, y) < 0.9 or now - self.goal_t > 30.0:
                 self.goal = None
-        if self.goal is None:
+        if self.goal is None and self.fixed is None:
             if now - self.no_goal_t > 1.0 or self.no_goal_t == 0.0:
                 if not self._pick_goal(view, x, y, yaw, now):
                     self.no_goal_t = now

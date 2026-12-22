@@ -105,7 +105,7 @@
     <div class="card">
       <h2>Map · <span id="maplabel" class="hint"></span></h2>
       <img id="mapimg" alt="map" style="width:100%;display:block;background:#14181e;border-radius:10px;image-rendering:pixelated">
-      <div class="hint">White: obstacle · grey: seen free · dark: unknown · blue line: planned path · yellow: robot</div>
+      <div class="hint">White: obstacle · grey: seen free · dark: unknown · blue line: planned path · green box: charger · yellow: robot</div>
       <div class="acts" style="margin-top:8px"><button id="mapReset">Clear map</button></div>
     </div>
     <details class="more">
@@ -147,7 +147,10 @@
     </div>
     <div class="card dock">
       <h2>Auto dock · 40 cm</h2>
-      <p class="hint">Stand still near the pad. Keep this panel open and the turning area clear. The robot finds tag 0, stops about 1.2 m away, turns square and sidesteps onto the pad line, then walks straight in and lies down. Start it at least 1.5 m from the tag.</p>
+      <p class="hint">Stand still near the pad. Keep the turning area clear. It carries on if you close this panel; the remote stops it at once. The robot finds tag 0, stops about 1.2 m away, turns square and sidesteps onto the pad line, then walks straight in and lies down. Start it at least 1.5 m from the tag.</p>
+      <button id="homeGo" disabled>Go back and charge</button>
+      <p class="hint">Walks to the charger from anywhere on the map, then docks by the tag. While wandering it does this by itself at 25%.</p>
+      <div class="row"><span>Charger on the map</span><span id="d-home">—</span></div>
       <button id="dockGo" disabled>Start auto dock</button>
       <div class="row"><span>Stage</span><span id="d-run" role="status">Idle</span></div>
       <div class="row"><span>Front camera</span><span id="d-st">—</span></div>
@@ -220,7 +223,7 @@ function toast(msg) {
 // ------------------------------------------------------------------ status
 async function poll() {
   try {
-    const r = await fetch(document.hidden ? "/api/status" : "/api/status?panel=1", { cache:"no-store" });
+    const r = await fetch("/api/status", { cache:"no-store" });
     const j = await r.json();
     failCount = 0; $("conn").style.display = "none";
     render(j.status);
@@ -248,6 +251,12 @@ function render(s) {
   dg.classList.toggle("on", running);
   dg.disabled = !running && (dk.target_cm !== 40 || s.charging !== false || !!s.sim);
   dg.textContent = running ? "Abort docking" : s.charging ? "Charging" : "Start auto dock";
+  const hm = s.home || {}, hg = $("homeGo");
+  hg.classList.toggle("on", !!hm.active);
+  hg.disabled = !hm.active && (!hm.known || running || s.charging !== false);
+  hg.textContent = hm.active ? "Cancel going back" : "Go back and charge";
+  $("d-home").textContent = !hm.known ? "not yet · dock once" : hm.info || "yes";
+  if (hm.active) dg.disabled = true;
   const message = !run ? "Idle" : running ? run.info : run.phase === "docked"
     ? (s.charging === true ? "Charging confirmed" : "Docked · check charge") : run.result;
   $("d-run").textContent = message;
@@ -546,9 +555,14 @@ function refreshMap(s) {
 $("mapReset").onclick = () => { if (confirm("Clear the map?")) post("/api/map/reset"); };
 $("cardBtn").onclick = () => post("/api/card", {});
 $("dockBtn").onclick = () => post("/api/dock_shadow", {on: !$("dockBtn").classList.contains("on")});
+$("homeGo").onclick = () => {
+  const on = $("homeGo").classList.contains("on");
+  if (!on && !confirm("Go back to the charger and dock? The robot walks there by itself. STOP, the joystick or the remote cancels.")) return;
+  post("/api/home", {on: !on});
+};
 $("dockGo").onclick = () => {
   const running = $("dockGo").classList.contains("on");
-  if (!running && !confirm("Start auto dock? The robot may rotate a full turn and move forward up to 25 cm to make room before aligning with tag 0. At about 1.2 m it turns square and sidesteps up to 90 cm, then walks straight in and lies down at about 40 cm. Keep the area clear and the panel open. STOP, the joystick or remote cancels.")) return;
+  if (!running && !confirm("Start auto dock? The robot may rotate a full turn and move forward up to 25 cm to make room before aligning with tag 0. At about 1.2 m it turns square and sidesteps up to 90 cm, then walks straight in and lies down at about 40 cm. Keep the area clear. It carries on if this panel closes. STOP, the joystick or remote cancels.")) return;
   post("/api/dock", {on: !running, target_cm: 40}).then(j => {
     if (!j) toast("No response. Check the robot and use the remote if needed.");
   });

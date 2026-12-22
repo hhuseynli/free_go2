@@ -45,6 +45,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 
 import dock40
+import homing
 import dock_space
 
 from nav import Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
@@ -112,7 +113,6 @@ class Controller:
         self.joy = (0.0, 0.0, 0.0)
         self.joy_t = 0.0
         self.heartbeat = 0.0
-        self.dock_heartbeat = 0.0
         self.busy_until = 0.0
         self.busy_name = ""
 
@@ -125,17 +125,22 @@ class Controller:
         self.view, self.pose = None, None
         self.map_pending = False            # diskdən yüklənmiş xəritə hələ yoxlanılmayıb
         self.map_saved_t = now
+        self.pad = homing.Pad(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "dock.json"), self.log)
+        self.home = None                   # homing.Homing while going back to the charger
+        self.low_since = None
+        self.home_blind = None
+        self.events = []
         if not getattr(args, "sim", False) and not getattr(args, "fresh_map", False) and os.path.exists(MAP_FILE):
             try:
                 self.grid.load(MAP_FILE)
                 self.map_pending = True
+                self.pad.load()            # same coordinates as the map: valid only if the map still matches
             except Exception as e:  # noqa: BLE001
                 print("xəritə yüklənmədi:", e, flush=True)
         self.pause_until = 0.0
         self.next_pause = now + random.uniform(20, 45)
         self.moving = False
         self.state = ""
-        self.events = []
         self.status = {}
         self.motion_mode = "?"
         self.charging_last = None
@@ -226,6 +231,14 @@ class Controller:
             self.last_manual = now
         resume_at = max(self.last_manual, self.last_remote, self.busy_until) + a.resume_after
 
+        charging = self.robot.charging()
+        if pose is not None and view is not None and not self.map_pending and pose[3] == self.grid.src:
+            self.pad.learn(charging, pose, now)
+        self._check_low_battery(auto, charging, now)
+        home = self.home
+        if home is not None and home.active() and (remote or joy_on or busy):
+            self._home_cancel("remote" if remote else "joystick" if joy_on else "panel action")
+
         cmd = None          # None -> heç nə göndərmə, "stop" -> StopMove, tuple -> Move
         notes, info = [], ""
         dr = self.dockrun
@@ -256,6 +269,9 @@ class Controller:
                 if self.gen == gen and dr is self.dockrun and dr.active():
                     cmd, info, notes = self._dock_step(dr, obs, view, pose, cam_snap)
                     self.dock_info = info
+        elif home is not None and home.active():
+            state = "HOME"
+            cmd, info, notes = self._home_step(home, dr, obs, view, pose, lying, auto_speed, now)
         elif track and now >= resume_at:
             if lying or (a.need_panel and not panel_ok) or cam_snap is None:
                 state, cmd = "GÖZLƏYİR", "stop"
@@ -379,6 +395,7 @@ class Controller:
             except OSError:
                 pass
             self.grid.clear()
+            self.pad.forget()
             self.log("Köhnə xəritə bu yerə uyğun deyil ({:.0f}%) - arxivə, təzə xəritə".format(score * 100))
 
     def _save_map(self):
@@ -390,7 +407,9 @@ class Controller:
 
     def map_png(self):
         g = self.gw
-        return self.grid.render(g.path if g.goal is not None else None, g.goal)
+        h = self.home
+        path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None else None
+        return self.grid.render(path, g.goal, charger=self.pad.pose)
 
     def reset_map(self):
         self.grid.clear()
@@ -470,6 +489,8 @@ class Controller:
                 "audio": self.audio.status() if self.audio is not None else None,
                 "card": self.disp.status() if self.disp is not None else None,
                 "dock": dock_st,
+                "home": {"known": self.pad.pose is not None, "active": self.home is not None and self.home.active(),
+                         "info": self.home.info if self.home is not None else ""},
                 "motion_mode": self.motion_mode, "sport_mode": sport_mode,
                 "lidar": obs.n_lidar, "front": round(obs.clear(0.0), 2) if obs.has_lidar else None,
                 "cmd": [round(c, 2) for c in cmd], "loop_ms": round(self.loop_ms),
@@ -544,9 +565,80 @@ class Controller:
             if self.disp is not None:
                 self.disp.set_light(0, 0, 0)
             self.dock_info = "Starting"
-            self.dock_heartbeat = time.monotonic()
-            self.dockrun = dock40.DockRun(self.dock_heartbeat, log=self.log)
+            self.dockrun = dock40.DockRun(time.monotonic(), log=self.log)
             self.log("DOCK 40 cm started" + (" [dry-run]" if self.args.dry_run else ""))
+
+    def _go_home(self):
+        """Return to the charger from anywhere on the map, then dock. Returns an error text or None."""
+        if self.home is not None and self.home.active() or self.dockrun is not None and self.dockrun.active():
+            return "Already on its way"
+        charging = self.robot.charging()
+        if charging is not False:
+            return "Already charging" if charging else "No battery data"
+        if self.pad.pose is None:
+            return "Charger not on the map yet. Dock once, then it knows the place."
+        if self.view is None or self.pose is None or self.map_pending or self.pose[3] != self.pad.src:
+            return "No map position yet"
+        if self.robot.remote_active() or time.monotonic() < self.busy_until:
+            return "Stop other movement first"
+        st = self.robot.state
+        if st is not None and (not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES):
+            return "Stand the robot up first"
+        with self.cmd_lock:
+            with self.lock:
+                self.auto = self.track = False
+                self.gen += 1
+            self._send_stop()
+            self.home = homing.Homing(self.grid, self.gw, self.pad, time.monotonic(), log=self.log)
+        self.log("Going back to the charger")
+        return None
+
+    def _home_cancel(self, why):
+        with self.cmd_lock:
+            if self.home is None or not self.home.active():
+                return
+            with self.lock:
+                self.gen += 1
+            self.home.fail("Aborted: " + why)
+            if why != "remote":
+                self._send_stop(force=True)
+
+    def _check_low_battery(self, auto, charging, now):
+        soc = getattr(self.robot, "battery", None)
+        if not auto or charging is not False or soc is None or soc > homing.LOW_SOC:
+            self.low_since = None
+            return
+        if self.low_since is None:
+            self.low_since = now
+        if now - self.low_since >= 10.0:
+            self.low_since = now + 50.0        # ask again in a minute if it could not start
+            err = self._go_home()
+            self.log("Battery %d%%: " % soc + (err or "going back to the charger by itself"))
+
+    def _home_step(self, home, dr, obs, view, pose, lying, speed, now):
+        if home.phase == "dock":
+            if dr is not None and dr.started >= home.since:            # our docking run has ended
+                home.docked(dr.phase, dr.result, now)
+                return "stop", home.info, []
+            err = self._start_dock()
+            if err and now - home.since > 5.0:
+                home.fail(err)
+            return "stop", err or "Docking", []
+        fresh = (view is not None and pose is not None and pose[3] == self.pad.src and not lying and obs.has_lidar
+                 and (self.args.sim or self.robot.age(self.robot.lidar_pose_t) < 0.5))
+        if not fresh:
+            if self.home_blind is None:
+                self.home_blind = now
+            if now - self.home_blind > 3.0:
+                home.fail("Lost the LiDAR or the map position")
+            return "stop", "Waiting for LiDAR", []
+        self.home_blind = None
+        with self.cmd_lock:                    # STOP resets the planner: not in the middle of a step
+            raw = home.step(view, pose, speed, now, self.robot.velocity()) if home.active() else "stop"
+        if raw == "stop":
+            return raw, home.info, []
+        cmd, notes = check_cmd(view, pose, raw, obs.xy)
+        return cmd, home.info, notes
 
     def _dock_release(self):
         if not self.dock_on:
@@ -573,8 +665,6 @@ class Controller:
         notes = []
         if dr.phase == "lie":
             cmd, act, info = dr.step(now, None, None, charging)
-        elif now - self.dock_heartbeat >= PANEL_TIMEOUT:
-            cmd, act, info = dr.fail("Panel disconnected")
         elif not obs.has_lidar or self.robot.age(self.robot._cloud_t) > 0.5:
             cmd, act, info = dr.fail("LiDAR unavailable")
         elif (self.robot.state is None or self.robot.age(self.robot.state_t) > 0.5
@@ -684,7 +774,7 @@ class Controller:
         now = time.monotonic()
         self.heartbeat = now
         if (path in ("/api/auto", "/api/track") and body.get("on")) or path == "/api/action":
-            if self.dockrun is not None and self.dockrun.active():
+            if (self.dockrun is not None and self.dockrun.active()) or (self.home is not None and self.home.active()):
                 return {"ok": False, "error": "Abort docking first"}
         if path == "/api/joy":
             try:
@@ -730,6 +820,7 @@ class Controller:
                 self.gen += 1
             with self.cmd_lock:
                 self._send_stop(force=True)
+            self._home_cancel("STOP")
             self._dock_abort("STOP")
             self.log("STOP - gəzinti bağlandı")
         elif path == "/api/speed":
@@ -758,6 +849,15 @@ class Controller:
                 if err:
                     return {"ok": False, "error": err}
             else:
+                self._home_cancel("panel")
+                self._dock_abort("panel")
+        elif path == "/api/home":
+            if body.get("on") is True:
+                err = self._go_home()
+                if err:
+                    return {"ok": False, "error": err}
+            else:
+                self._home_cancel("panel")
                 self._dock_abort("panel")
         elif path == "/api/dock_shadow":
             err = self._set_dock_shadow(bool(body.get("on")))
@@ -857,10 +957,7 @@ def serve(ctl, port):
             if self.path in ("/", "/index.html"):
                 with open(page_path, "rb") as f:
                     self._send(200, "text/html; charset=utf-8", f.read())
-            elif self.path in ("/api/status", "/api/status?panel=1"):
-                # Diagnostic loggers poll /api/status even when the operator closes the panel.
-                if self.path.endswith("?panel=1"):
-                    ctl.dock_heartbeat = time.monotonic()
+            elif self.path in ("/api/status", "/api/status?panel=1"):      # ?panel=1: panels opened before 2026-12-22
                 self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
             elif self.path.startswith("/api/map.png"):
                 self._send(200, "image/png", ctl.map_png())
@@ -971,6 +1068,11 @@ def main():
     if not args.sim and not args.dry_run and not args.keep_builtin_avoid and hasattr(robot, "set_builtin_avoid"):
         avoid_prev = robot.set_builtin_avoid(False)
         ctl.log("Go2 daxili maneə qaçması söndürüldü" + (" (əvvəl açıq idi)" if avoid_prev else ""))
+    if not args.sim and not args.dry_run:
+        from lidar_switch import LidarSwitch
+        ctl.lidar_sw = LidarSwitch()
+        time.sleep(1.5)                   # a message sent before the robot listens is lost (seen 21:48)
+        ctl._dock_action("lidar_on")      # a restart on the pad must not leave it off: nobody would switch it on
     ctl.log("Hazır. Gəzinti: " + ("AÇIQ" if args.auto else "BAĞLI")
             + (" [DRY-RUN: robot hərəkət etməyəcək]" if args.dry_run else "")
             + (" [SİMULYASİYA]" if args.sim else ""))

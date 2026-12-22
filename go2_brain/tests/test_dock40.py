@@ -206,13 +206,12 @@ class ControllerTest(unittest.TestCase):
         self.r.move.assert_not_called()
         self.assertEqual(self.ctl.dock_info, "Path blocked")
 
-    def test_disconnected_panel(self):
+    def test_docking_carries_on_without_the_panel(self):
         self.start()
-        self.ctl.dock_heartbeat -= 4
-        self.ctl.api("/api/status", {})
+        self.ctl.heartbeat -= 60
         self.ctl.step(time.monotonic())
-        self.assertFalse(self.ctl.dockrun.active())
-        self.r.stop.assert_called()
+        self.assertTrue(self.ctl.dockrun.active())
+        self.assertEqual(self.r.move.call_count, 2)
 
     def test_remote_override(self):
         self.start()

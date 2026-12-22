@@ -122,7 +122,7 @@ class SpaceTest(unittest.TestCase):
         ctl.dock_sens = Mock()
         ctl.dock_sens.latest.return_value = ([visual()] * 3, "")
         ctl.grid = SimpleNamespace(src="lidar")
-        ctl.map_pending, ctl.dock_heartbeat = False, .0
+        ctl.map_pending = False
         ctl.dock_on, ctl.disp = False, None
         run = dock40.DockRun(0, log=Mock())
         with patch.object(wander.time, "monotonic", side_effect=[.05, .55]):
