@@ -136,6 +136,7 @@ class Controller:
         self.motion_mode = "?"
         self.charging_last = None
         self.audio = None                  # AudioPlayer (Go2 speaker), set in main()
+        self.disp = None                   # Dispenser (card dispenser over Wi-Fi), set in main()
         self.loop_ms = 0.0
         self.follower = Follower(getattr(args, "follow_dist", 1.5))
         self.cam = None
@@ -439,6 +440,7 @@ class Controller:
                 "remote": remote, "battery": getattr(self.robot, "battery", None),
                 "battery_ma": getattr(self.robot, "battery_ma", None), "charging": charging,
                 "audio": self.audio.status() if self.audio is not None else None,
+                "card": self.disp.status() if self.disp is not None else None,
                 "motion_mode": self.motion_mode, "sport_mode": sport_mode,
                 "lidar": obs.n_lidar, "front": round(obs.clear(0.0), 2) if obs.has_lidar else None,
                 "cmd": [round(c, 2) for c in cmd], "loop_ms": round(self.loop_ms),
@@ -516,6 +518,12 @@ class Controller:
                 return {"ok": False, "error": "Səs yoxdur (--no-audio)"}
             if not self.audio.play(name):
                 return {"ok": False, "error": "Səs çalınmadı: " + name}
+        elif path == "/api/card":
+            if self.disp is None:
+                return {"ok": False, "error": "Kart verici qoşulmayıb (--no-dispenser)"}
+            if not self.disp.give_card("panel"):
+                return {"ok": False, "error": "Kart verici məşğuldur"}
+            self.log("Kart istəndi (veb panel)")
         elif path == "/api/action":
             err = self.action(str(body.get("name", "")))
             if err:
@@ -671,6 +679,8 @@ def main():
     ap.add_argument("--volume", type=int, default=None,
                     help="Go2 dinamik səsi 0-10, yalnız başlanğıcda (dəyişəndə robot siqnal çalır); verilməsə toxunulmur")
     ap.add_argument("--no-audio", action="store_true", help="Go2 dinamikini istifadə etmə")
+    ap.add_argument("--dispenser-host", default="carddispenser.local", help="kart verici (ESP32) ünvanı")
+    ap.add_argument("--no-dispenser", action="store_true", help="kart vericini istifadə etmə")
     args = ap.parse_args()
 
     if args.sim:
@@ -686,6 +696,10 @@ def main():
         from audio_player import AudioPlayer
         ctl.audio = AudioPlayer(args.iface, os.path.join(HERE, "sounds"), args.volume,
                                 log=ctl.log, dry_run=args.sim).start()
+    if not args.no_dispenser and not args.sim:
+        # Wi-Fi only, own thread; --dry-run blocks robot motion, NOT the dispenser
+        from dispenser import Dispenser
+        ctl.disp = Dispenser(args.dispenser_host, log=ctl.log).start()
     # pkill/systemd SIGTERM göndərir: onu KeyboardInterrupt-a çeviririk ki, finally-də StopMove getsin
     # (əks halda robot son Move əmri ilə qalır)
     def _on_term(*_):

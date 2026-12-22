@@ -147,6 +147,8 @@
         <button data-act="stretch">Gərnəş</button>
       </div>
       <div class="acts" id="sounds"></div>
+      <div class="acts"><button id="cardBtn">🎴 Kart ver</button></div>
+      <div class="row"><span>Kart verici</span><span id="c-card">-</span></div>
     </div>
     <div class="card">
       <h2>Kamera</h2>
@@ -218,6 +220,15 @@ function render(s) {
     sb.dataset.names = names.join("|"); sb.innerHTML = "";
     names.forEach(n => { const b = document.createElement("button"); b.textContent = "🔊 " + n;
       b.onclick = () => post("/api/sound", { name: n }); sb.appendChild(b); });
+  }
+  const cd = s.card, cb = $("cardBtn");
+  if (!cd) { $("c-card").textContent = "yoxdur"; cb.disabled = true; }
+  else {
+    const dv = cd.device || {}, ph = {idle: "hazır", queued: "növbədə", dispensing: "verilir", waiting_take: "götürülməsini gözləyir"}[cd.phase] || cd.phase;
+    const last = cd.last ? " · son: " + cd.last.result + (cd.last.taken === true ? " (götürüldü)" : cd.last.taken === false ? " (götürülmədi)" : "") : "";
+    $("c-card").textContent = (cd.online === false ? "ƏLAQƏ YOXDUR" : cd.online ? "onlayn" : "?")
+      + (cd.online ? " · " + ph + (dv.cards_available === false ? " · KARTLAR BİTİB" : "") : "") + last;
+    cb.disabled = !cd.online || cd.phase !== "idle";
   }
   const bat = $("p-bat"); bat.querySelector("b").textContent = s.battery == null ? "-" : s.battery + "%" + (s.charging ? " ⚡" : "");
   bat.title = s.battery_ma == null ? "" : (s.battery_ma / 1000).toFixed(1) + " A";
@@ -482,6 +493,7 @@ function refreshMap(s) {
   $("maplabel").textContent = n.goal ? "hədəf (" + n.goal.join(", ") + ")" : "";
 }
 $("mapReset").onclick = () => { if (confirm("Xəritə silinsin?")) post("/api/map/reset"); };
+$("cardBtn").onclick = () => post("/api/card", {});
 document.querySelectorAll("[data-act]").forEach(b => b.onclick = () => post("/api/action", { name: b.dataset.act }));
 syncStream();
 poll();
