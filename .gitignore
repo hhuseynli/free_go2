@@ -12,3 +12,4 @@ venv/
 logs/
 go2_brain/*.log
 go2_brain/maps/
+go2_brain/dock/

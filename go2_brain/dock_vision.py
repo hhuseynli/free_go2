@@ -69,7 +69,9 @@ class TagFinder:
         h, w = gray.shape
         best = None
         for d in self.det.detect(gray):
-            if d["id"] != self.tag_id or d["hamming"] > 0:
+            # 1 corrected bit is safe (tag36h11 codes differ in >= 11 bits) and needed: a light
+            # reflection on one black cell was seen to flip it at the docked spot
+            if d["id"] != self.tag_id or d["hamming"] > 1:
                 continue
             if best is None or d["margin"] > best["margin"]:
                 best = d
