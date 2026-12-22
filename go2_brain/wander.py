@@ -753,7 +753,7 @@ class Controller:
             snap = self.robot.visitor()
         pose = self.scene.look(now, self.grid, pts, snap, getattr(self.args, "cam_x", 0.3), self.spotter.last if self.spotter is not None else None)
         out, h, g, pad = self.scene.json(have), self.home, self.gw, self.pad.pose
-        path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None else None
+        path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None and self.state in ("WANDER", "LIFE") else None      # an old way is no way
         out.update(pose=None if pose is None else [round(float(v), 3) for v in pose[:3]], q=q, state=self.state,
                    charger=None if pad is None else [round(float(v), 2) for v in pad[:3]],
                    path=[[round(float(a), 2), round(float(b), 2)] for a, b in (path or [])[::3]],

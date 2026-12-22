@@ -68,7 +68,28 @@ class RoomTest(unittest.TestCase):
         self.assertAlmostEqual(t["x"], 4.2, delta=.06)
         self.assertAlmostEqual(max(t["l"], t["w"]), 1.46, delta=.1)
         self.assertEqual(kinds(scene.room(world(posts=chair[:3]), (1.0, 1.0, 0.0))), ["chair"])          # the fourth leg is hidden
-        self.assertEqual(kinds(scene.room(world(posts=table[:3]), (1.0, 1.0, 0.0))), ["post"] * 3)       # not enough for a table
+        g = world(posts=table[:3])
+        self.assertEqual(kinds(scene.room(g, g.pose)), ["post"] * 3)                                     # nothing where the fourth should be
+        i, j = g.cell(4.9, 1.8)
+        g.known[i - 3:i + 3, j - 3:j + 3] = False
+        self.assertEqual(kinds(scene.room(g, g.pose)), ["table"])                                        # not seen yet
+
+    def test_a_sofa_against_the_wall_is_not_the_wall(self):
+        g = world([(2.0, 4.0, 3.0, 3.9)])
+        g.known[g.cell(2.2, 3.2)[0]:g.cell(3.8, 3.2)[0], g.cell(2.2, 3.2)[1]:g.cell(2.2, 3.95)[1]] = False
+        r = scene.room(g, g.pose)
+        self.assertEqual(kinds(r), ["object"])
+        t = r["things"][0]
+        self.assertTrue(abs(t["x"] - 3) < .1 and abs(t["l"] - 2) < .25 and t["w"] > .6, t)
+        for P in r["walls"]:
+            self.assertFalse(any(2.3 < x < 3.7 and y < 3.6 and y > .5 for x, y in P), P)
+        n = scene.Names()
+        for k in (0.0, 1.0):
+            n.add(k, "chair", 3.0, 3.2, 1.6)                           # the model says chair, the size says sofa
+        t = n.onto(r["things"], r["walls"])[0]
+        self.assertEqual(t["k"], "sofa")
+        self.assertAlmostEqual(math.sin(t["a"] - math.atan2(0, -1)), 0, delta=.1)
+        self.assertLess(math.cos(t["a"]), 0)                           # its back to the wall at the top
 
     def test_nothing_yet(self):
         self.assertIsNone(scene.room(GridMap(), None))
@@ -116,11 +137,32 @@ class PeopleTest(unittest.TestCase):
         self.assertEqual(len({q["id"] for q in p.show()}), 2)
 
 
+class SceneTest(unittest.TestCase):
+    def test_people_are_not_furniture_and_not_in_the_wall(self):
+        s, g, hit = scene.Scene(), world([(3.0, 3.3, 1.8, 2.1)], pose=(1.0, 2.0, 0.0)), [[2.0, 0.0], [2.0, .05]]
+        for k in range(3):
+            self.assertEqual(s.json(0).get("room", dict(things=[]))["things"], [])       # a trace is not a thing yet
+            s.look(-3.0 + k, g, hit)
+        self.assertEqual([t["k"] for t in s.json(0)["room"]["things"]], ["object"])
+        for k in range(1, 9):
+            s.look(k * .2, g, hit, dict(t=k, seen=[(0.0, 1.8, False), (0.0, 5.6, False)]))
+        d = s.json(0)
+        self.assertEqual(([p["x"] for p in d["people"]], d["room"]["things"]), ([3.1], []))
+
+
+    def test_a_table_stays_a_table(self):
+        L, s = [(2.5, 1), (3.9, 1), (2.5, 1.8), (3.9, 1.8)], scene.Scene()
+        hit = [(x - 1, y - 1) for x, y in L]
+        for k, n in enumerate((4, 4, 4, 2, 1, 1, 1)):
+            s.look(2.0 * k, world(posts=L[:n]), hit)
+            self.assertEqual([t["k"] for t in s.json(0)["room"]["things"]], [[], [], ["table"], ["table"], [], ["post"], ["post"]][k], k)
+
+
 class NamesTest(unittest.TestCase):
     def test_a_name_goes_onto_the_shape(self):
         n = scene.Names()
         box = [dict(k="object", x=2.0, y=1.0, a=0.0, l=.5, w=1.2)]
-        n.add(0.0, "sofa", 2.1, 1.1)
+        n.add(0.0, "sofa", 2.1, 1.1, .9)
         self.assertEqual(n.onto(box)[0]["k"], "object")                   # once is not enough
         n.add(1.0, "sofa", 2.0, 1.0)
         n.add(1.0, "plant", 5.0, 1.0)

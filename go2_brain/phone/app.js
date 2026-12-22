@@ -55,6 +55,8 @@ function sentence(s) {
   if (s.state === "WAITING" && s.listening) return "Listening";
   if (s.dock && s.dock.run && s.dock.run.phase === "docked") return "On the charger";
   if ((s.state === "REST" || s.state === "SHOW") && s.info) return s.info;
+  const q = window.twin && twin.d && twin.d.q;                        // his real knees: all four folded = he lies
+  if (q && ["STOPPED", "WAITING", "ACTION"].includes(s.state) && [2, 5, 8, 11].every(k => q[k] < -2.45)) return "Lying down";
   return SAY[s.state] || s.state;
 }
 const own = s => ["WANDER", "LIFE", "MANUAL"].includes(s.state) || s.charging || /^Wandering is off/.test(s.info || "") ? "" : s.info;      // how the planner walks is for the old panel

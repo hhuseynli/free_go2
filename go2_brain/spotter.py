@@ -60,7 +60,7 @@ class Spotter:
                 continue
             d = distance(depth, box)
             if d is not None:
-                res.append((kind, -math.atan2((box[0] + box[2]) / 2 - self.cam.cx, self.cam.fx), d))
+                res.append((kind, -math.atan2((box[0] + box[2]) / 2 - self.cam.cx, self.cam.fx), d, (box[2] - box[0]) * d / self.cam.fx))
         return res
 
     def _run(self, model):
