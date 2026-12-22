@@ -211,7 +211,7 @@
 <div id="conn">No connection to the Jetson...<br><small>The robot stops by itself when joystick signals stop.</small></div>
 <script>
 const $ = id => document.getElementById(id);
-const STATE_COLORS = { "DOCK":"#f59e0b", "FOLLOW":"#0d9488", "WANDER":"#16a34a", "MANUAL":"#9333ea", "REMOTE":"#2563eb", "WAITING":"#d97706", "STOPPED":"#4b5563", "ACTION":"#0891b2", "HOME":"#f59e0b", "COME":"#db2777", "MEASURE":"#64748b" };
+const STATE_COLORS = { "DOCK":"#f59e0b", "FOLLOW":"#0d9488", "WANDER":"#16a34a", "MANUAL":"#9333ea", "REMOTE":"#2563eb", "WAITING":"#d97706", "STOPPED":"#4b5563", "ACTION":"#0891b2", "HOME":"#f59e0b", "COME":"#db2777", "GREET":"#db2777", "MEASURE":"#64748b" };
 let st = null, failCount = 0;
 
 async function post(path, body) {

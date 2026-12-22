@@ -1,0 +1,85 @@
+"""Meeting people while wandering: stop, turn to them, look up, make a sound, give a card or wiggle. Computes only."""
+import math
+
+LOOK_UP = -0.30              # rad body pitch, nose up (about 17 deg)
+SEE_M, SEE_DEG = 2.5, 35     # somebody this close and in front is greeted
+HAND_M = 4.0                 # a raised hand counts from further away
+
+
+class Spot:
+    """Decides when to greet: a person in front for a moment, or one raised hand."""
+    SEEN_S, HAND_S = 0.8, 0.7
+    AGAIN_S, HAND_AGAIN_S = 60.0, 10.0       # after one meeting: nobody is greeted / a raised hand counts again
+
+    def __init__(self):
+        self.near_t = self.hand_t = None
+        self.last = -1e9
+
+    def met(self, now):
+        self.last, self.near_t, self.hand_t = now, None, None
+
+    def look(self, now, persons):
+        """persons: [(angle, distance or None, hands up 0/1/2)] -> None, "near" or "hand"."""
+        near = any(d is not None and d < SEE_M and abs(a) < math.radians(SEE_DEG) for a, d, _ in persons)
+        hand = any(up == 1 and (d is None or d < HAND_M) for _, d, up in persons)
+        self.near_t = (now if self.near_t is None else self.near_t) if near else None
+        self.hand_t = (now if self.hand_t is None else self.hand_t) if hand else None
+        if self.hand_t is not None and now - self.hand_t >= self.HAND_S and now - self.last > self.HAND_AGAIN_S:
+            return "hand"
+        if self.near_t is not None and now - self.near_t >= self.SEEN_S and now - self.last > self.AGAIN_S:
+            return "near"
+        return None
+
+
+class Greet:
+    """turn -> look -> (card -> wait) or wiggle -> level -> done.
+    step() returns (command, body pose or None, event or None). Events: "hi", "card", "happy", "sorry"."""
+    TURN_S, LOOK_S, WHO_S, CARD_S, WIGGLE_S = 8.0, 1.5, 3.5, 40.0, 2.0
+    TURN = 0.5
+
+    def __init__(self, now, why, want_card):
+        self.why, self.want_card = why, want_card
+        self.phase, self.since, self.began = "turn", now, now
+        self.info = "Hello there"
+        self.asked = False
+
+    def active(self):
+        return self.phase != "done"
+
+    def _go(self, phase, now):
+        self.phase, self.since = phase, now
+
+    def step(self, now, person, who=None, card=None):
+        """person: (angle, distance) or None. who: "wait" while the face is being recognised, else None.
+        card: None while the dispenser works, then True (given) or False."""
+        t = now - self.since
+        if self.phase == "turn":
+            if person is None or abs(person[0]) < math.radians(12) or t > self.TURN_S:
+                self._go("look", now)
+                return "stop", (0.0, LOOK_UP, 0.0), "hi"
+            return (0.0, 0.0, math.copysign(self.TURN, person[0])), None, None
+        if self.phase == "look":
+            if t < self.LOOK_S or who == "wait" and t < self.WHO_S:
+                return "stop", None, None
+            if self.want_card:
+                self._go("card", now)
+                self.info = "Giving a card"
+                return "stop", None, "card"
+            self._go("wiggle", now)
+            return "stop", None, "happy"
+        if self.phase == "card":
+            if card is None and t < self.CARD_S:
+                return "stop", None, None
+            if card:
+                self._go("wiggle", now)
+                return "stop", None, "happy"
+            self._go("level", now)
+            return "stop", (0.0, 0.0, 0.0), "sorry"
+        if self.phase == "wiggle":
+            if t < self.WIGGLE_S:
+                return "stop", (0.18 * math.copysign(1.0, math.sin(2 * math.pi * 1.5 * t + 0.01)), LOOK_UP / 2, 0.0), None
+            self._go("level", now)
+            return "stop", (0.0, 0.0, 0.0), None
+        if self.phase == "level" and t > 0.8:
+            self.phase = "done"
+        return "stop", None, None

@@ -271,6 +271,13 @@ class RobotIO:
         except Exception:  # noqa: BLE001
             return -1
 
+    def body(self, roll, pitch, yaw):
+        """Lean the standing body (rad). Only while no Move is sent."""
+        try:
+            return self.sport.Euler(float(roll), float(pitch), float(yaw))
+        except Exception:  # noqa: BLE001
+            return -1
+
     def action(self, name):
         fn = {
             "standup": self.sport.StandUp,

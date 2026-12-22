@@ -109,8 +109,8 @@ class CameraWorker:
 
     def set_seek(self, on):
         with self.lock:
-            self.seek = on
-            self._near_box = None
+            if self.seek != on:
+                self.seek, self._near_box = on, None
 
     def _nearest(self, people):
         """The biggest person in the picture; once chosen, stay with that one."""
@@ -224,6 +224,11 @@ class CameraWorker:
         near = self._nearest(people) if seek else None
         if near is not None:
             near = (-math.atan2((near["box"][0] + near["box"][2]) / 2 - cam.cx, cam.fx), cam.depth_at_box(depth, near["box"]))
+        persons = []
+        if seek:
+            from perception import hands_up
+            persons = [(-math.atan2((p["box"][0] + p["box"][2]) / 2 - cam.cx, cam.fx), cam.depth_at_box(depth, p["box"]),
+                        hands_up(p["kp"], p["box"])) for p in people]
         ang = dist = search = None
         if target is not None:
             cx = (target["box"][0] + target["box"][2]) / 2
@@ -235,7 +240,7 @@ class CameraWorker:
         keep = (pts[:, 2] > OBS_MIN_H) & (pts[:, 2] < OBS_MAX_H) & \
                ~((np.abs(pts[:, 0]) < ROBOT_HALF_LEN) & (np.abs(pts[:, 1]) < ROBOT_HALF_W))
         snap = {"t": t, "pts": pts, "obs_xy": pts[keep, :2], "n_obs": int(keep.sum()),
-                "ang": ang, "dist": dist, "search": search, "near": near, "people": len(people),
+                "ang": ang, "dist": dist, "search": search, "near": near, "persons": persons, "people": len(people),
                 "state": self.tracker.state if tracking else "", "msg": self.tracker.msg if tracking else ""}
         with self.lock:
             self.snap = snap

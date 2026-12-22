@@ -51,6 +51,7 @@ import homing
 import mapfind
 import measure
 import dock_space
+import greet
 import neo
 import undock
 
@@ -153,6 +154,11 @@ class Controller:
         self.leave_next = 0.0
         self.come = None                   # neo.Come while walking to the person who called
         self.come_gen = 0
+        self.spot = greet.Spot()
+        self.greet = None                  # greet.Greet while meeting somebody
+        self.greet_gen = 0
+        self.greet_card = None             # result of the card for this person: None while it is under way
+        self.body_t, self.body_on, self.body_want = 0.0, False, None
         self.hold_until = 0.0              # stand still and listen before going on
         self.called_until = 0.0
         self.heard = ""
@@ -298,6 +304,13 @@ class Controller:
         if home is not None and home.active() and (remote or joy_on or busy):
             self._home_cancel("remote" if remote else "joystick" if joy_on else "panel action")
 
+        gr = self.greet
+        if gr is not None and gr.active() and (remote or joy_on or busy or lying or not auto or gen != self.greet_gen
+                                               or now < self.hold_until):
+            self._greet_end(now, remote=remote)
+        meeting = getattr(a, "greet", False) and auto and not lying and not remote and not self.home_wanted
+        if self.cam is not None:
+            self.cam.set_seek(meeting or self.come is not None and self.come.active())
         cm = self.come
         if cm is not None and cm.active() and (remote or joy_on or busy or lying or gen != self.come_gen
                                                or self.home is not None and self.home.active()):
@@ -347,6 +360,11 @@ class Controller:
         elif cm is not None and cm.active():
             state = "COME"
             cmd, info, notes = self._come_step(cm, cam_snap, obs, view, pose, auto_speed, now)
+        elif gr is not None and gr.active():
+            state = "GREET"
+            cmd, info, notes = self._greet_step(gr, cam_snap, obs, view, pose, now)
+        elif meeting and now >= resume_at and view is not None and obs.has_lidar and self._meets(cam_snap, now):
+            state, cmd, info = "GREET", "stop", self.greet.info
         elif track and now >= resume_at:
             if lying or (a.need_panel and not panel_ok) or cam_snap is None:
                 state, cmd = "WAITING", "stop"
@@ -916,6 +934,66 @@ class Controller:
             dr.result += ". Next try in a minute"
             self.log(dr.result)
             self.dockrun = None
+
+    # ------------------------------------------------------------ meeting people
+    def _meets(self, cam_snap, now):
+        why = self.spot.look(now, cam_snap.get("persons") or []) if cam_snap is not None else None
+        if why is None:
+            return False
+        self.greet = greet.Greet(now, why, want_card=why == "hand" and self.disp is not None)
+        self.greet_gen, self.greet_card = self.gen, None
+        self.log("Meeting somebody" + (" with a raised hand" if why == "hand" else ""))
+        return True
+
+    def _greet_step(self, gr, cam_snap, obs, view, pose, now):
+        near = cam_snap.get("near") if cam_snap is not None else None
+        raw, lean, event = gr.step(now, near, card=self.greet_card)
+        if event == "hi":
+            self._bark("hi")
+        elif event == "happy":
+            self._bark("happy")
+        elif event == "sorry":
+            self._bark("no")
+        elif event == "card" and not self._ask_card(gr):
+            self.greet_card = False
+        self._lean(lean, now)
+        if not gr.active():
+            self._greet_end(now)
+        if raw == "stop" or view is None:
+            return "stop", gr.info, []
+        cmd, notes = check_cmd(view, pose, raw, obs.xy)
+        return cmd, gr.info, notes
+
+    def _lean(self, lean, now):
+        """Body pose. It waits until the robot really stands (a pose together with Move is lost)."""
+        if lean is not None:
+            self.body_want = lean
+        if self.body_want is None or self.moving or self.args.dry_run or now - self.body_t < 0.25:
+            return
+        lean, self.body_want = self.body_want, None
+        self.body_t, self.body_on = now, lean != (0.0, 0.0, 0.0)
+        self.robot.body(*lean)
+
+    def _level(self, remote=False):
+        """Before it walks again."""
+        if self.body_on and not remote and not self.args.dry_run:
+            self.robot.body(0.0, 0.0, 0.0)
+        self.body_on, self.body_want = False, None
+
+    def _ask_card(self, gr):
+        """The dispenser answers in its own thread; the result belongs to this person only."""
+        def done(out):
+            if self.greet is gr:
+                self.greet_card = out["result"] == "success" and out["taken"] is True
+            if out["result"] != "success":
+                self.log("No card given: " + out["result"])
+        self.disp.on_done = done
+        return self.disp.give_card("greet")
+
+    def _greet_end(self, now, remote=False):
+        self.greet.phase = "done"
+        self.spot.met(now)
+        self._level(remote)
 
     # ------------------------------------------------------------ Neo: voice commands
     def _bark(self, kind):
@@ -1526,6 +1604,8 @@ def main():
     ap.add_argument("--undock-soc", type=int, default=UNDOCK_SOC, help="leave the charger at this battery level, %%")
     ap.add_argument("--lidar-off-charging", action="store_true",
                     help="LiDAR off while charging. It loses its place on the map then and may not dare to back off the pad")
+    ap.add_argument("--greet", action="store_true",
+                    help="while wandering: greet people, give a card to who raises a hand (off by default)")
     ap.add_argument("--demo-gestures", action="store_true", help="allow the dance (needs free floor around the robot)")
     ap.add_argument("--no-audio", action="store_true", help="do not use the Go2 speaker")
     ap.add_argument("--dispenser-host", default="carddispenser.local", help="address of the card dispenser (ESP32)")

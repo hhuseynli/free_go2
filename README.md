@@ -120,3 +120,9 @@ cd ~/free_go2/go2_brain
 - Charged to 90% (`--undock-soc`): it stands up, backs off the pad and goes on wandering, if wandering was on before. STOP, Sit and "Wander OFF" cancel that.
 - The LiDAR now stays on while charging, because switching it off loses the place on the map. Old behaviour: `--lidar-off-charging`.
 - Below 25% it tries the way home again (with growing pauses) after a trip was interrupted, for example by the remote.
+
+## Meeting people (`--greet`, off by default)
+
+- While wandering: somebody within 2.5 m in front for 0.8 s -> it stops, turns to them, looks up (body pitch), makes a sound and wiggles. Then 60 s pause.
+- One raised hand (up to 4 m, 0.7 s) -> the same with a card. Happy only if the card was taken; "no" sound if the dispenser is empty or blocked.
+- Sounds: `hi*`, `happy*`, `no*` in `sounds/`. The remote, joystick, STOP and "Neo" end a meeting at once.
