@@ -845,7 +845,7 @@ class Controller:
             raw = home.step(view, pose, speed, now, self.robot.velocity()) if home.active() else "stop"
         if raw == "stop":
             return raw, home.info, []
-        cmd, notes = check_cmd(view, pose, raw, obs.xy)
+        cmd, notes = check_cmd(view, pose, raw, obs.xy, horizon=getattr(home.tight, "look", 0.8))       # slow in tight places
         return cmd, home.info, notes
 
     def _start_measure(self):

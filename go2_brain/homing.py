@@ -14,7 +14,8 @@ import os
 import cv2
 import numpy as np
 
-from gridnav import R_CIRC, R_PASS, R_TURN, RES, GridWanderer, wrap
+import tight
+from gridnav import HALF_W, R_CIRC, R_PASS, R_TURN, RES, GridWanderer, wrap
 
 TAG_AHEAD = 0.62                 # m, body centre on the pad -> tag
 LOW_SOC = 25                     # %, wandering robot goes back by itself (user decision)
@@ -151,6 +152,8 @@ class Homing:
     REPLAN_S = 2.0
     NO_ROUTE_S = 14.0            # one full turn on the spot
     STALL_S = 25.0
+    TIGHT_S, TIGHTS = 12.0, 4    # no closer for so long: a careful manoeuvre (tight.py), at most so many in a row
+    tight = None                 # the manoeuvre in progress
     GAP_S, SHUT_S = 45.0, 300.0  # no closer for so long, also with backing out: that gap is too tight, take another way
     RETRY = ("Tag 0 not found", "Tag lost", "Unstable tag", "Path blocked", "No room to turn", "Cannot move that way",
              "Cannot measure", "Turn stalled", "Sidestep stalled", "Could not line up", "No progress", "Too close",
@@ -166,6 +169,7 @@ class Homing:
         self.tries, self.tried, self.at = 0, [], None
         self.explores = 0
         self.rounds, self.began = 0, now
+        self.wedge = tight.Wedge()
         self.shut = []               # [(x, y, until)]: gaps it could not get through
         self.face_dir = 0
         self.fresh = True            # the planner is reset by the control loop, not by the thread that asked
@@ -180,6 +184,7 @@ class Homing:
             self.path, self.plan_t = [], -1e9
             self.routed = self.moved = now
             self.nearer, self.nearest = now, float("inf")
+            self.tight, self.tights, self.tight_t = None, 0, now
         self.best = float("inf")     # way left (go) or angle left (face)
         self.log("[home] " + phase)
 
@@ -244,12 +249,51 @@ class Homing:
         return bool(self.path) and math.hypot(self.path[-1][0] - pose[0], self.path[-1][1] - pose[1]) < (
             0.3 if room >= R_TURN + 0.03 else 0.12)
 
+    def _squeeze(self, view, pose, now):
+        """Through a tight place: plan with place and heading, then walk that plan."""
+        if isinstance(self.tight, list):
+            rest, goal = self.tight, None
+            self.tight = None
+            for p in rest:                                                    # as far as it sees, with room to turn there
+                d = math.hypot(p[0] - pose[0], p[1] - pose[1])
+                if d > 1.5:
+                    break
+                if d > 0.5 and float(view.dist_at(np.array(p[0]), np.array(p[1]))) >= HALF_W + 0.05:
+                    goal = p
+            path = tight.plan(view, pose, goal) if goal is not None else []
+            self.log("[home] tight place: %s" % ("careful manoeuvre, %d steps" % len(path) if path else "no way found"))
+            if not path:
+                return "stop"
+            self.tight = tight.Follow(path, now)
+        cmd = self.tight.step(view, pose, now)
+        self.info = "Careful manoeuvre through a tight place"
+        if isinstance(cmd, str):
+            self.log("[home] manoeuvre " + cmd)
+            self.tight, self.path, self.plan_t = None, [], -1e9
+            self.gw.reset()
+            self.tight_t = now if cmd == "done" else now - self.TIGHT_S + 2.0       # stuck: plan anew from here
+            self.nearer = self.moved = now
+            return "stop"
+        return cmd
+
     def step(self, view, pose, speed, now, vel=None):
         """-> (vx, vy, wz) or "stop". phase "dock" means: standing in front of the pad, start docking now."""
         if self.fresh:
             self.fresh = False
             self.gw.reset()
         self.at = pose[:2]
+        if self.phase in ("go", "explore"):
+            loose = self.wedge.step(pose, self.gw.sent, now)
+            if isinstance(loose, str):
+                self.log("[home] caught on something: " + ("loose again" if loose == "free" else "cannot get loose"))
+                self.tight, self.plan_t = None, -1e9
+                self.gw.reset()
+                return "stop"
+            if loose is not None:
+                self.info = "Caught on something - getting loose"
+                return loose
+        if self.phase == "go" and self.tight is not None:
+            return self._squeeze(view, pose, now)
         if self.phase == "go":
             if now - self.plan_t >= self.REPLAN_S:
                 self.plan_t = now
@@ -274,6 +318,11 @@ class Homing:
                 self.best, self.moved = left, now
             if left < self.nearest - 0.2:
                 self.nearest, self.nearer = left, now
+                self.tights, self.tight_t = 0, now
+            elif now - self.tight_t > self.TIGHT_S and self.tights < self.TIGHTS:
+                self.tight_t, self.tights = now, self.tights + 1
+                self.tight = rest                           # stand still first, plan in the next step
+                return "stop"
             if now - self.nearer > self.GAP_S:
                 q = [p for p in rest if 0.45 < math.hypot(p[0] - pose[0], p[1] - pose[1]) < 1.6] or rest[-1:]
                 d = view.dist_at(np.array([p[0] for p in q]), np.array([p[1] for p in q]))

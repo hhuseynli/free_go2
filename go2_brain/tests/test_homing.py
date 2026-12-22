@@ -231,7 +231,7 @@ class RulesTest(unittest.TestCase):
                 break
         self.assertGreater(h.rounds, 5)
         self.assertEqual(h.phase, "failed")                                               # not forever
-        self.assertTrue(3000. < t <= h.LIMIT_S + 60., t)
+        self.assertTrue(3000. < t <= h.LIMIT_S + 120., t)                                   # it finishes the try it is in
         self.assertIn("No way back", h.result)
 
     def test_waits_for_the_way_to_clear_then_starts_over(self):
