@@ -1,0 +1,75 @@
+"""Lines the robot must never cross: glass, a low car, a step. The LiDAR does not see them well. Kept with the map."""
+import json
+import math
+import os
+
+AHEAD_M, WIDE_M, STEP_M = 0.65, 1.2, 0.05      # the line is drawn this far in front of the body centre, this wide
+
+
+class Walls:
+    def __init__(self, path=None):
+        self.path, self.lines, self.old = path, [], []      # old: they belong to the map it is looking for (mapfind.py)
+        self.t = -1e9
+        try:
+            with open(path) as f:
+                d = json.load(f)
+            self.lines, self.old = ([tuple(float(v) for v in q) for q in d[k]] for k in ("lines", "old"))
+        except (OSError, TypeError, ValueError, KeyError):
+            pass
+
+    def save(self):
+        if self.path:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(self.path + ".tmp", "w") as f:
+                json.dump(dict(lines=self.lines, old=self.old), f)
+            os.replace(self.path + ".tmp", self.path)
+
+    def add(self, pose):
+        x, y, a = pose[:3]
+        cx, cy, s, c = x + AHEAD_M * math.cos(a), y + AHEAD_M * math.sin(a), math.sin(a), math.cos(a)
+        w = WIDE_M / 2
+        self.lines.append((cx + w * s, cy - w * c, cx - w * s, cy + w * c))
+        self._changed()
+
+    def undo(self):
+        gone = bool(self.lines)
+        self.lines = self.lines[:-1]
+        self._changed()
+        return gone
+
+    def clear(self):
+        self.lines, self.old = [], []
+        self._changed()
+
+    def _changed(self):
+        self.t = -1e9
+        self.save()
+
+    def lost(self):
+        """Another map from now on: these lines wait until the old one is found again."""
+        self.old, self.lines = self.old + self.lines, []
+        self._changed()
+
+    def move(self, T):
+        """The same places in other map numbers (T as in mapfind.apply)."""
+        import mapfind
+        self.lines = [mapfind.apply(T, (q[0], q[1], 0.0))[:2] + mapfind.apply(T, (q[2], q[3], 0.0))[:2] for q in self.lines]
+
+    def found(self):
+        self.lines, self.old = self.old + self.lines, []
+        self._changed()
+
+    def points(self):
+        out = []
+        for x0, y0, x1, y1 in self.lines:
+            n = max(int(math.hypot(x1 - x0, y1 - y0) / STEP_M), 1)
+            out += [(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n) for k in range(n + 1)]
+        return out
+
+    def refresh(self, grid, now):
+        """Put them on the map again before they expire there."""
+        if now - self.t < 20.0:
+            return
+        self.t = now
+        grid.virtual = [v for v in grid.virtual if len(v) < 4]
+        grid.virtual += [(x, y, now + 60.0, "wall") for x, y in self.points()]

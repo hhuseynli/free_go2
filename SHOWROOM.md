@@ -1,0 +1,64 @@
+# Neo in the showroom
+
+## Before the first start (Jetson)
+
+```bash
+cd ~/free_go2 && git fetch && git checkout agent/NEO-T-37-showroom      # contains all the modules
+cd go2_brain
+pip3 install --user pywebpush          # alerts with the app closed (needs internet)
+python3 faces.py --get-models          # known people (needs internet)
+python3 check.py                       # what is ready, what is missing
+```
+
+Sounds: WAV files in `go2_brain/sounds/`. The start of the name decides when it is played: `bark hi happy no yes intro party yawn bye`, also
+`curious idle sit` and `hello_<name>`. Several of a kind (`hi1.wav`, `hi2.wav`) are mixed. A changed sound needs a new file name.
+
+Speech: on the PC with the RTX card `pip install faster-whisper`, then `python3 stt_server.py`. Its address goes into `showroom.env`:
+
+```
+STT=http://192.168.1.20:9000
+```
+
+## Test in this order, remote in hand. Do not go on if a step fails
+
+| # | What | How | Good when |
+|---|---|---|---|
+| 1 | STOP | app, drive slowly with the joystick, press STOP while holding it | stops, stays stopped |
+| 2 | Lost Wi-Fi | hold the joystick, switch the phone's Wi-Fi off | stops within about half a second |
+| 3 | Lying down and sitting | app: Lie down, Stand up. Then `--life` for a few minutes | the dispenser stays level and firm |
+| 4 | Docking, 3 times | "Go charge" | charging each time |
+| 5 | Leaving the charger | `./run_showroom.sh --undock-soc <now + 2>` | gets up, backs out, walks on |
+| 6 | Commands | type `stretch`, `hello`, `heart`, `come here` | does it; note "did not accept" |
+| 7 | Meeting people | walk up to it; raise one hand | looks **up**, card, introduction |
+| 8 | Party | app: Party (dance only with `--demo-gestures`) | ends by itself, STOP works in the middle |
+| 9 | Speech | hold to talk (https), all three languages | right command most times |
+| 10 | Faces | enroll 2 people, `faces.py --watch` | no wrong names |
+| 11 | Three hours with everything on | somebody stays near | no rescue, no collision |
+
+## Setting up the room
+
+1. Put the charger against a wall, 2 m free in front of it. Tag at its place, no lamp shining on it.
+2. `./run_showroom.sh --fresh-map`, dock once by hand ("Dock from here"), so it knows the charger.
+3. Drive once round the room with the joystick, or let it explore.
+4. **Glass, low cars, steps:** the LiDAR sees them badly. Drive up to each, about half a metre away, facing it, and press "Never go past here" on the
+   Map page. Then drive at it slowly and check that it stops. A strip of tape on glass at 20-40 cm height helps as well.
+   Stairs and edges need a real barrier too: do not rely on a line alone.
+5. Children and pets: somebody stays near.
+6. At the entrance, a sign that a robot with cameras is walking here. Only people with written consent are stored by name.
+
+## Every day
+
+- Start: `./run_showroom.sh`, look at the app: Connected, LiDAR, cards. Switch "Let it live" on.
+- Fill the cards. In the evening: "Go charge", then `./run_showroom.sh stop`.
+- The remote is always within reach. STOP in the app needs Wi-Fi, the remote does not.
+
+## When something is wrong
+
+| What | Do |
+|---|---|
+| Stands still, "No LiDAR data" | `./run_showroom.sh stop`, start again |
+| Cannot find the charger | nobody in front of it? Else drive it there, "Dock from here" |
+| Does not know where it is | let it walk a few minutes. Else Clear map, dock once, draw the lines again |
+| Looks down at people instead of up | `LOOK_UP` in `greet.py`: other sign |
+| Too lazy, too busy | the tables at the top of `life.py` |
+| One module makes trouble | start without its option (see `run_showroom.sh`), the rest goes on |

@@ -100,7 +100,7 @@ def route(grid, pose, spots, now, shut=()):
     j0 = max(min([js[0]] + [c[1] for c in cells]) - m, 0)
     j1 = min(max([js[-1]] + [c[1] for c in cells]) + m, grid.n)
     occ = occ[i0:i1, j0:j1].copy()
-    for vx, vy, until in grid.virtual:
+    for vx, vy, until, *_ in grid.virtual:
         a, b = grid.cell(vx, vy)
         if until > now and i0 <= a < i1 and j0 <= b < j1:
             occ[a - i0, b - j0] = True

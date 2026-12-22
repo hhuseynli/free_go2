@@ -20,3 +20,6 @@ go2_brain/models/
 
 # keys and phone addresses for push messages
 go2_brain/push/
+
+# settings of one place
+go2_brain/showroom.env

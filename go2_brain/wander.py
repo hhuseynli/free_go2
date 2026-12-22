@@ -58,6 +58,7 @@ import dock_space
 import greet
 import neo
 import undock
+import walls
 
 from nav import ROBOT_HALF_LEN, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
 from gridnav import FP_OUTLINE, GridMap, GridWanderer, MapLock, check_cmd
@@ -149,6 +150,7 @@ class Controller:
         self.map_pending = False            # the map loaded from the disk has not been checked yet
         self.map_saved_t = now
         self.pad = homing.Pad(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "dock.json"), self.log)
+        self.walls = walls.Walls(None if getattr(args, "sim", False) or getattr(args, "fresh_map", False) else os.path.join(MAP_DIR, "walls.json"))
         self.home = None                   # homing.Homing while going back to the charger
         self.low_since = None
         self.low_tries = 0
@@ -538,6 +540,8 @@ class Controller:
                 pose = lk.pose(raw)
         if not clouds:
             self.grid.update(None, pose, now)
+        if not self.map_pending:
+            self.walls.refresh(self.grid, now)
         self.view, self.pose = self.grid.local(pose[0], pose[1], now), pose
         if not getattr(self.args, "sim", False) and now - self.map_saved_t > MAP_SAVE_SEC and not self.map_pending:
             self.map_saved_t = now
@@ -558,6 +562,7 @@ class Controller:
         else:
             old = copy.copy(self.grid)                 # clear() gives the grid new arrays, these stay
             self._set_aside(old)
+            self.walls.lost()
             self.grid.clear()
             self.lock_map.reset()
             self.pad.forget()
@@ -638,6 +643,7 @@ class Controller:
         self.lock_map.reset()
         self.gw.reset()
         self.pad.forget()
+        self.walls.lost()
         self.trust = mapfind.Trust()
         if going:
             with self.lock:
@@ -645,6 +651,7 @@ class Controller:
 
     def _take_apart(self, now):
         j = self.joined
+        self.walls.lost()                                             # all of them wait: which belong here is not known
         self._swap_map(j["new"], mapfind.inverse(j["T"]))
         self.pad.forget()
         self.joined, self.finder = None, j["finder"]
@@ -669,6 +676,7 @@ class Controller:
         new, old, charged = copy.copy(self.grid), copy.deepcopy(f.grid), self.pad.pose is not None
         mapfind.merge(old, new, T)
         self._swap_map(old, T)
+        self.walls.found()
         self.pad.move(mapfind.apply(T, self.pad.pose) if self.pad.pose is not None else f.pad, pose[3])
         self.log("Found my place on the old map" + (": the charger is known again" if self.pad.pose is not None else ""))
         self.finder = None
@@ -686,6 +694,7 @@ class Controller:
         fix = mapfind.apply(T, self.lock_map.fix)
         self.lock_map.reset()
         self.lock_map.fix = self.grid.fix = fix
+        self.walls.move(T)
         self.gw.reset()
 
     def _check_joined(self, charging, now):
@@ -720,6 +729,7 @@ class Controller:
         self._drop_aside()
         self.trust, self.home_wanted = mapfind.Trust(), False
         self.grid.clear()
+        self.walls.clear()
         self.lock_map.reset()
         self.gw.reset()
         try:
@@ -808,7 +818,7 @@ class Controller:
                 "nav": self.gw.debug() if self.view is not None else self.wanderer.debug(),
                 "grid": self._viz(self.view, self.pose) if self.view is not None else None,
                 "map_v": self.grid.version,
-                "alerts": self.alerts.list(), "links": self.links.state if self.links is not None else None,
+                "walls": len(self.walls.lines), "alerts": self.alerts.list(), "links": self.links.state if self.links is not None else None,
                 "push_key": self.alerts.push.key if self.alerts.push is not None else "",
                 "mood": self.mood.name if getattr(self.args, "moods", False) else "",
                 "demo_gestures": getattr(self.args, "demo_gestures", False), "heard": self.heard, "listening": now < self.called_until,
@@ -1670,6 +1680,16 @@ class Controller:
             with self.lock:
                 self.guard = bool(body.get("on"))
             self.log("Obstacle guard for manual driving " + ("ON" if self.guard else "OFF"))
+        elif path == "/api/wall":
+            if body.get("undo"):
+                if not self.walls.undo():
+                    return {"ok": False, "error": "There is no line"}
+                self.log("Last line removed")
+            else:
+                if self.view is None or self.pose is None or self.pose[3] != self.grid.src or self.map_pending or self.finder is not None:
+                    return {"ok": False, "error": "Neo does not know where it is yet"}
+                self.walls.add(self.pose)
+                self.log("A line it never crosses, right in front of it")
         elif path == "/api/map/reset":
             self.reset_map()
         elif path == "/api/sound":
