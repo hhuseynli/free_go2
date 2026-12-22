@@ -142,7 +142,14 @@
         <button data-act="sit">Sit</button>
         <button data-act="hello">Hello</button>
         <button data-act="stretch">Stretch</button>
+        <button data-act="heart">Heart</button>
+        <button data-act="dance" id="danceBtn" style="display:none">Dance</button>
       </div>
+      <form id="say" style="display:flex;gap:8px;margin-top:8px">
+        <input id="sayText" placeholder="Neo, stretch" aria-label="Voice command as text" autocomplete="off" style="flex:1;min-width:0;padding:10px;border-radius:8px;border:1px solid var(--line);background:#14181e;color:var(--fg);font-size:16px">
+        <button style="padding:10px 16px;border-radius:8px;border:1px solid var(--line);background:#232a33;color:var(--fg)">Say</button>
+      </form>
+      <div class="hint" id="heard"></div>
       <div class="acts" id="sounds" style="margin-top:8px"></div>
       <div class="acts" style="margin-top:8px"><button id="cardBtn">🎴 Give card</button></div>
       <div class="row"><span>Dispenser</span><span id="c-card">-</span></div>
@@ -204,7 +211,7 @@
 <div id="conn">No connection to the Jetson...<br><small>The robot stops by itself when joystick signals stop.</small></div>
 <script>
 const $ = id => document.getElementById(id);
-const STATE_COLORS = { "DOCK":"#f59e0b", "FOLLOW":"#0d9488", "WANDER":"#16a34a", "MANUAL":"#9333ea", "REMOTE":"#2563eb", "WAITING":"#d97706", "STOPPED":"#4b5563", "ACTION":"#0891b2", "HOME":"#f59e0b", "MEASURE":"#64748b" };
+const STATE_COLORS = { "DOCK":"#f59e0b", "FOLLOW":"#0d9488", "WANDER":"#16a34a", "MANUAL":"#9333ea", "REMOTE":"#2563eb", "WAITING":"#d97706", "STOPPED":"#4b5563", "ACTION":"#0891b2", "HOME":"#f59e0b", "COME":"#db2777", "MEASURE":"#64748b" };
 let st = null, failCount = 0;
 
 async function post(path, body) {
@@ -240,6 +247,8 @@ function render(s) {
   const e = $("state"), sn = s.state; e.textContent = sn; e.style.background = STATE_COLORS[sn] || "#333";
   $("info").textContent = s.info || "";
   $("notes").textContent = (s.notes || []).join(" · ");
+  $("danceBtn").style.display = s.demo_gestures ? "" : "none";
+  $("heard").textContent = (s.listening ? "Listening... " : "") + (s.heard ? "Heard: " + s.heard : "");
   refreshMap(s);
   const names = (s.audio && s.audio.names) || [], sb = $("sounds");
   if (sb.dataset.names !== names.join("|")) {
@@ -524,6 +533,7 @@ setInterval(() => {
 // ------------------------------------------------------------------ buttons
 // After STOP a joystick that is still held counts again only when the finger was lifted
 function doStop() { keys.clear(); pads.forEach(release => release()); lastSentZero = true; post("/api/stop"); }
+$("say").onsubmit = ev => { ev.preventDefault(); const t = $("sayText").value.trim(); if (t) post("/api/voice", { text: t }); $("sayText").value = ""; };
 function toggleAuto() { post("/api/auto", { on: !(st && st.auto) }); }
 function toggleTrack() {
   const on = !(st && st.track);
