@@ -172,3 +172,12 @@ cd ~/free_go2/go2_brain
 - It naps only beside a wall or furniture (0.5-0.95 m), not in the middle, and not while people are near.
 - It gets up for somebody close, a raised hand, "Neo", a voice command (then does it), or when it has to charge. STOP: it stays down.
 - Sounds: `yawn*`, `sit*`, `idle*`, `curious*`. The rhythm is in the table at the top of `life.py`.
+
+## The phone app
+
+- Open `http://<jetson-ip>:8080` on the phone, then "Add to home screen". The old panel is at `/classic`.
+- Home, Map, More, and full-screen driving behind GO: two joysticks, four pictures (tap the small one to swap), STOP always in reach.
+- STOP repeats until the robot confirms it. Without an answer it says so: then use the remote.
+- **HTTPS** (hold to talk, push messages, full install on Android): `--tls-cert fullchain.pem --tls-key privkey.pem`, then `https://<name>:8443`.
+  With Tailscale: `tailscale cert <machine>.<tailnet>.ts.net` makes both files. Keep them outside this folder.
+- There is no login: whoever is on the Wi-Fi can drive. Keep the robot off the guest network.
