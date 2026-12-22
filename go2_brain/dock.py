@@ -285,6 +285,7 @@ class DockSensors:
         self.lock = threading.Lock()
         self.enabled = threading.Event()
         self.recent = []                  # [(t, tag)]
+        self.frame_t = 0.0
         self.err = ""
         self._cam = self._finder = None
         self.viewers = 0
@@ -295,13 +296,22 @@ class DockSensors:
     def set_enabled(self, on):
         (self.enabled.set if on else self.enabled.clear)()
 
-    def latest(self, now=None):
-        """(recent tags newest last - empty if none in TAG_STALE, error text)."""
+    def latest(self, now=None, after=0.0):
+        """A fresh empty frame means search. A stale camera must never trigger a turn."""
         now = time.monotonic() if now is None else now
         with self.lock:
-            if not self.recent or now - self.recent[-1][0] > TAG_STALE:
-                return [], self.err
-            return [t for ts, t in self.recent if now - ts < SMOOTH_S], self.err
+            if self.err or self.frame_t <= after or now - self.frame_t > 0.40:
+                return [], self.err or "No fresh front frame"
+            return [t for ts, t in self.recent if ts > after], ""
+
+    def _record(self, captured, tag, error=""):
+        with self.lock:
+            self.frame_t, self.err = captured, error
+            if tag is None or error:
+                self.recent = []
+            else:
+                self.recent = [(ts, t) for ts, t in self.recent if captured - ts < SMOOTH_S]
+                self.recent.append((captured, tag))
 
     def frames(self):
         """MJPEG generator for the panel: annotated front-camera JPEGs as they come."""
@@ -347,17 +357,12 @@ class DockSensors:
                     self._cam, self._finder = FrontCamera(), TagFinder()
                 img = self._cam.grab()
                 tag = self._finder.find(img) if img is not None else None
+                # Timestamp the request, not the end of a potentially slow video RPC.
+                self._record(t0, tag, "" if img is not None else "No front frame")
                 if viewing and img is not None:
                     self._publish(img, tag)
-                now = time.monotonic()
-                with self.lock:
-                    if tag is not None:
-                        self.recent = [(ts, t) for ts, t in self.recent if now - ts < SMOOTH_S] + [(now, tag)]
-                    self.err = "" if img is not None else "kamera kadrı gəlmir"
-            except Exception as e:  # noqa: BLE001  never let the thread die
-                with self.lock:
-                    if self.err != str(e):
-                        self.log("[dok] sensor xətası: %r" % e)
-                    self.err = str(e)
+            except Exception as e:
+                self._record(t0, None, str(e) or "Camera error")
+                self.log("[dok] sensor xətası: %r" % e)
                 time.sleep(1.0)
             time.sleep(max(0.0, self.period - (time.monotonic() - t0)))

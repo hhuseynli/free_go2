@@ -44,6 +44,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 
+import dock40
+import dock_space
+
 from nav import Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
 from gridnav import FP_OUTLINE, GridMap, GridWanderer, check_cmd
 
@@ -109,6 +112,7 @@ class Controller:
         self.joy = (0.0, 0.0, 0.0)
         self.joy_t = 0.0
         self.heartbeat = 0.0
+        self.dock_heartbeat = 0.0
         self.busy_until = 0.0
         self.busy_name = ""
 
@@ -137,11 +141,9 @@ class Controller:
         self.charging_last = None
         self.audio = None                  # AudioPlayer (Go2 speaker), set in main()
         self.disp = None                   # Dispenser (card dispenser over Wi-Fi), set in main()
-        self.dock_sens = None              # dock.DockSensors (front-camera tag + LiDAR wall), made on first use
+        self.dock_sens = None              # dock.DockSensors (front camera), made on first use
         self.dock_on = False               # shadow docking: computes and shows, NEVER sends motion
-        self.dock_teach = None
-        self.dock_at = None
-        self.dockrun = None                # dock.DockRun while docking (real motion), kept after for status
+        self.dockrun = None                # dock40.DockRun while docking (real motion), kept after for status
         self.dock_info = ""
         self.lidar_sw = None
         self.loop_ms = 0.0
@@ -184,6 +186,7 @@ class Controller:
             try:
                 self.step(t0)
             except Exception as e:  # noqa: BLE001
+                self._dock_abort("Controller error")
                 self.log("XƏTA: {!r} - dayandırıram".format(e))
                 self._send_stop(force=True)
                 time.sleep(0.5)
@@ -248,21 +251,11 @@ class Controller:
                 cmd, notes = manual_filter(raw, obs)
             info = "Joystik ilə idarə"
         elif dr is not None and dr.active():
-            import dock
             state = "DOCK"
-            tags, _ = self.dock_sens.latest(now)
-            p = dock.plan(tags, self.dock_teach)
-            cmd, act, info = dr.step(now, p, self.robot.charging(), lying, getattr(self.robot, "battery", None))
-            if act:
-                self._dock_action(act)
-            dr.blocked = False
-            if isinstance(cmd, tuple):
-                cmd, notes = dock_filter(cmd, obs, p.get("dist"))
-                dr.blocked = max(abs(c) for c in cmd) < 1e-3
-                if dr.blocked:
-                    info = "blocked - " + "; ".join(notes)
-            info = "Dock %d/%d: %s" % (dr.attempt, dr.MAX_ATTEMPTS, info)
-            self.dock_info = info
+            with self.cmd_lock:
+                if self.gen == gen and dr is self.dockrun and dr.active():
+                    cmd, info, notes = self._dock_step(dr, obs, view, pose, cam_snap)
+                    self.dock_info = info
         elif track and now >= resume_at:
             if lying or (a.need_panel and not panel_ok) or cam_snap is None:
                 state, cmd = "GÖZLƏYİR", "stop"
@@ -320,9 +313,9 @@ class Controller:
                 state, info = "DAYANIB", "Gəzinti bağlıdır - joystik və ya pultla idarə et"
 
         if dr is not None and dr.phase == "docked" and not remote:
-            _, act, self.dock_info = dr.step(now, None, self.robot.charging(), lying, getattr(self.robot, "battery", None))
-            if act:
-                self._dock_action(act)
+            with self.cmd_lock:
+                if dr is self.dockrun:
+                    self._monitor_charge(dr, now)
         if view is None and (state != "GƏZİNTİ" or now < self.pause_until):
             self.wanderer.observe(obs, pose, now)  # əllə idarədə də iz/yaddaş yığılsın (köhnə planlayıcı)
 
@@ -489,22 +482,23 @@ class Controller:
 
     # ------------------------------------------------------------ dok (kölgə)
     def _dock_shadow(self, now):
-        """Shadow docking: what the robot WOULD do to reach the taught dock spot. Sends nothing."""
+        """Show the same visual plan as the controller, without sending commands."""
         dr = self.dockrun
-        run = None if dr is None else {"phase": dr.phase, "attempt": dr.attempt, "active": dr.active(),
-                                        "info": self.dock_info, "result": dr.result, "lidar_off": dr.lidar_off}
-        if not (self.dock_on or (dr is not None and dr.active())) or self.dock_sens is None:
-            return {"on": False, "run": run}
-        import dock
-        tags, err = self.dock_sens.latest(now)
-        tag = tags[-1] if tags else None
-        p = dock.plan(tags, self.dock_teach)
-        if p.get("ok") and p["at_dock"] != self.dock_at:
-            self.log("Dok (kölgə): " + ("YERİNDƏDİR - burada uzanardı" if p["at_dock"] else "yerindən çıxdı"))
-            self.dock_at = p["at_dock"]
-        return {"on": True, "run": run, "teach": self.dock_teach.get("time", ""), "plan": p, "err": err,
-                "tag": None if tag is None else dict({k: tag[k] for k in ("side", "off_x", "dist_m")},
-                                                    pose=[round(v, 3) for v in (dock.tag_view(tag) or ())[:3]])}
+        active = dr is not None and dr.active()
+        run = None if dr is None else {"phase": dr.phase, "active": active, "attempt": 1,
+                                       "info": self.dock_info, "result": dr.result, "lidar_off": dr.lidar_off}
+        out = {"on": self.dock_on or active, "shadow": self.dock_on, "run": run,
+               "target_cm": round(dock40.TARGET_M * 100), "tag_id": 0}
+        if not out["on"] or self.dock_sens is None:
+            return out
+        tags, err = self.dock_sens.latest(after=dr.started if active else 0.0)
+        tag = None
+        if tags:
+            import dock
+            tag = dict(tags[-1])
+            tag["pose"] = [round(x, 3) for x in (dock.tag_view(tag) or ())[:3]]
+        out.update(plan=dock40.plan(tags), err=err, tag=tag)
+        return out
 
     def front_frames(self):
         """Front camera with the dock tag drawn on it, for the panel (MJPEG). None in simulation."""
@@ -520,103 +514,161 @@ class Controller:
             return self.dock_sens
 
     def _start_dock(self):
-        """Real docking. The robot must be standing in view of the tag (within ~2 m)."""
-        if getattr(self.args, "sim", False):
+        """Start only from idle. Serialize admission with STOP and all posture commands."""
+        if self.args.sim:
             return "No docking in simulation"
-        if self.dockrun is not None and self.dockrun.active():
-            return "Already docking"
-        if self.robot.remote_active():
-            return "Remote in use"
-        st = getattr(self.robot, "state", None)
-        if st is None or st.body_height < 0.2:
-            return "Stand the robot up first"
-        import dock
-        try:
-            self.dock_teach = dock.load_teach()
-        except (OSError, ValueError) as e:
-            return "Dock not taught: %s" % e
-        self._set_track(False, None)
-        with self.lock:
-            self.auto = False
-            self.gen += 1
-        self._dock_sensors().set_enabled(True)
-        if self.disp is not None:
-            self.disp.set_light(0, 0, 0)
-        # standing up with the remote leaves the Go2 in idle stand, which ignores Move: BalanceStand ONCE.
-        # (Not repeatedly: sport mode reads 0 here even while walking, and each BalanceStand interrupts the gait.)
-        if not self.args.dry_run:
-            with self.cmd_lock:
+        sensors = self._dock_sensors()
+        with self.cmd_lock:
+            if self.dockrun is not None and self.dockrun.active():
+                return "Already docking"
+            if self.robot.remote_active() or self.auto or self.track or self.moving or time.monotonic() < self.busy_until:
+                return "Stop other movement first"
+            st = self.robot.state
+            if (st is None or self.robot.age(self.robot.state_t) > 0.5 or not st.body_height >= 0.2
+                    or self._sport_mode() in LYING_MODES):
+                return "Stand the robot up first"
+            if self.robot.charging() is not False:
+                return "Already charging or battery data unavailable"
+            if self.robot.age(self.robot._cloud_t) > 0.5:
+                return "No fresh LiDAR"
+            with self.lock:
+                self.gen += 1
+                gen = self.gen
+            if not self.args.dry_run:
                 code = self.robot.action("balancestand")
-            self.log("DOCK: BalanceStand (code %s)" % code)
-        self.dockrun = dock.DockRun(time.monotonic(), log=self.log)
-        self.log("DOCK started" + (" [dry-run: no motion]" if self.args.dry_run else ""))
-        return ""
+                if code != 0:
+                    return "BalanceStand failed (%s)" % code
+            if gen != self.gen or self.robot.remote_active():
+                return "Docking cancelled"
+            sensors.set_enabled(True)
+            if self.disp is not None:
+                self.disp.set_light(0, 0, 0)
+            self.dock_info = "Starting"
+            self.dock_heartbeat = time.monotonic()
+            self.dockrun = dock40.DockRun(self.dock_heartbeat, log=self.log)
+            self.log("DOCK 40 cm started" + (" [dry-run]" if self.args.dry_run else ""))
+
+    def _dock_release(self):
+        if not self.dock_on:
+            self.dock_sens.set_enabled(False)
+            if self.disp is not None:
+                self.disp.light_auto()
 
     def _dock_abort(self, why):
-        dr = self.dockrun
-        if dr is None or not dr.active():
-            return
-        dr.phase, dr.result = "failed", "aborted: " + why
         with self.cmd_lock:
-            self._send_stop(force=True)
-        if self.dock_sens is not None and not self.dock_on:
-            self.dock_sens.set_enabled(False)
-        if self.disp is not None and not self.dock_on:
-            self.disp.light_auto()
-        self.log("DOCK aborted: " + why)
+            dr = self.dockrun
+            if dr is None or not dr.active():
+                return
+            with self.lock:
+                self.gen += 1  # invalidate any velocity calculated before this abort
+            dr.fail("Aborted: " + why)
+            if why != "remote":
+                self._send_stop(force=True)
+            self._dock_release()
+
+    def _dock_step(self, dr, obs, view, pose, cam_snap=None):
+        """Called under cmd_lock. In particular, STOP cannot race a queued StandDown."""
+        now = time.monotonic()
+        charging = self.robot.charging()
+        notes = []
+        if dr.phase == "lie":
+            cmd, act, info = dr.step(now, None, None, charging)
+        elif now - self.dock_heartbeat >= PANEL_TIMEOUT:
+            cmd, act, info = dr.fail("Panel disconnected")
+        elif not obs.has_lidar or self.robot.age(self.robot._cloud_t) > 0.5:
+            cmd, act, info = dr.fail("LiDAR unavailable")
+        elif (self.robot.state is None or self.robot.age(self.robot.state_t) > 0.5
+              or not self.robot.state.body_height >= 0.2 or self._sport_mode() in LYING_MODES):
+            cmd, act, info = dr.fail("Standing pose unavailable")
+        else:
+            tags, err = self.dock_sens.latest(after=dr.started)
+            p = dock40.plan(tags)
+            yaw = float(self.robot.state.imu_state.rpy[2])
+            velocity = self.robot.velocity()
+            still = velocity is not None and math.hypot(*velocity[:2]) < 0.06 and abs(velocity[2]) < 0.12
+            # Reposition only with a recent pose in the same coordinate frame as the map.
+            fresh = (pose is not None and self.grid.src == "lidar" and not self.map_pending
+                     and self.robot.age(self.robot.lidar_pose_t) < 0.35)
+            cmd, act, info = dr.step(now, p, yaw, charging, camera_ok=not err, still=still,
+                                     view=view, pose=pose if fresh else None, obs=obs)
+            # Reposition has its own stricter forward filter (no dock-wall exception).
+            if isinstance(cmd, tuple) and dr.phase != "reposition":
+                requested = cmd
+                station_check = None
+                if (fresh and dr.phase == "approach" and cam_snap is not None and self.cam_obs
+                        and cam_snap.get("people") == 0 and obs.has_cam):
+                    def station_check():
+                        return dock_space.station_corridor(view, pose, p, obs, dock40.TARGET_M)
+                cmd, notes = dock_filter(cmd, obs, p.get("dist"), station_check)
+                if any(n.startswith("Dock edge") for n in notes):
+                    info = "Approaching · dock edge outside lane"
+                    if not dr.edge_logged:
+                        self.log("[dock40] " + notes[-1])
+                        dr.edge_logged = True
+                if view is not None:
+                    cmd, extra = check_cmd(view, pose, cmd, obs.xy)
+                    notes += extra
+                if dr.phase == "align" and abs(cmd[2]) < abs(requested[2]) - 1e-6:
+                    cmd, act, info = dr.turn_limited(now, p)
+                    dr.blocked_since = None
+                elif max(map(abs, cmd)) < 0.001 or (requested[2] and not cmd[2] and requested[0]):
+                    cmd, info = "stop", "Path blocked"
+                    if dr.blocked_since is None:
+                        dr.blocked_since = now
+                        dr.block_reason = " · ".join(notes) or "No clear route"
+                        self.log("[dock40] blocked: %s, tag=%s m, requested=%s" %
+                                 (dr.block_reason, p.get("dist"), requested))
+                else:
+                    dr.blocked_since = None
+            else:
+                dr.blocked_since = None
+            if act == "standdown":
+                self._send_stop(force=True)
+                if self.robot.remote_active() or obs.clear(0.0) < 0.20:
+                    cmd, _, info = dr.fail("Remote active or obstacle near pad")
+                elif self.args.dry_run:
+                    cmd, _, info = dr.fail("Dry run complete · would lie down")
+                else:
+                    code = self.robot.action("standdown")
+                    if code != 0:
+                        cmd, _, info = dr.fail("StandDown failed (%s)" % code)
+        if not dr.active():
+            self._dock_release()
+        return cmd, info, notes
+
+    def _monitor_charge(self, dr, now):
+        # Preserve LiDAR power management but never display success on stale BMS data.
+        charging = self.robot.charging()
+        soc = self.robot.battery
+        if charging is not True:
+            self.dock_info = "Charge stopped" if charging is False else "Charge unknown"
+        else:
+            self.dock_info = "Charging confirmed"
+        off = charging is True and now - dr.since > 10.0 and soc is not None and soc < 85
+        if off != dr.lidar_off:
+            self._dock_action("lidar_off" if off else "lidar_on")
+            dr.lidar_off = off
 
     def _dock_action(self, act):
-        """Executes what DockRun asks for. Motion actions respect --dry-run."""
-        if act in ("lidar_off", "lidar_on"):
-            if self.args.dry_run:
-                self.log("[dry-run] LiDAR would go " + act[6:])
-                return
-            if self.lidar_sw is None:
-                from lidar_switch import LidarSwitch
-                self.lidar_sw = LidarSwitch()
-            self.lidar_sw.set(act == "lidar_on")
-            self.log("LiDAR " + act[6:].upper())
-            if act == "lidar_off" and self.dock_sens is not None and not self.dock_on:
-                self.dock_sens.set_enabled(False)
-            if act == "lidar_off" and self.disp is not None and not self.dock_on:
-                self.disp.light_auto()
-            return
         if self.args.dry_run:
-            self.log("[dry-run] would " + act)
             return
-        with self.cmd_lock:
-            self._send_stop(force=True)
-            if act == "standdown":
-                code = self.robot.action("standdown")
-            else:
-                code = self.robot.action("recovery")
-        self.log("DOCK: %s -> code %s" % (act, code))
-        if act == "standup" and code == 0:
-            def _balance(g=self.gen):
-                time.sleep(2.5)
-                with self.cmd_lock:
-                    with self.lock:
-                        if self.gen != g:
-                            return
-                    self.robot.action("balancestand")
-            threading.Thread(target=_balance, daemon=True).start()
+        if self.lidar_sw is None:
+            from lidar_switch import LidarSwitch
+            self.lidar_sw = LidarSwitch()
+        self.lidar_sw.set(act == "lidar_on")
+        self.log("LiDAR " + act[6:].upper())
 
     def _set_dock_shadow(self, on):
         if on:
             if getattr(self.args, "sim", False):
                 return "Dok simulyasiyada yoxdur"
-            import dock
-            try:
-                self.dock_teach = dock.load_teach()     # read again each time: a new teach applies at once
-            except (OSError, ValueError) as e:
-                return "Dok öyrədilməyib: %s" % e
             self._dock_sensors()
         docking = self.dockrun is not None and self.dockrun.active()
         if self.dock_sens is not None and not docking:
             self.dock_sens.set_enabled(on)
         if self.disp is not None and not docking:       # dispenser LED reflects on the tag
             self.disp.set_light(0, 0, 0) if on else self.disp.light_auto()
-        self.dock_on, self.dock_at = on, None
+        self.dock_on = on
         self.log("Dok kölgə rejimi " + ("AÇIQ (hərəkət göndərilmir)" if on else "bağlı"))
         return ""
 
@@ -624,6 +676,9 @@ class Controller:
     def api(self, path, body):
         now = time.monotonic()
         self.heartbeat = now
+        if (path in ("/api/auto", "/api/track") and body.get("on")) or path == "/api/action":
+            if self.dockrun is not None and self.dockrun.active():
+                return {"ok": False, "error": "Abort docking first"}
         if path == "/api/joy":
             try:
                 j = tuple(clip(float(body.get(k, 0.0)), -1.0, 1.0) for k in ("vx", "vy", "wz"))
@@ -689,7 +744,9 @@ class Controller:
             if not self.audio.play(name):
                 return {"ok": False, "error": "Səs çalınmadı: " + name}
         elif path == "/api/dock":
-            if body.get("on"):
+            if body.get("on") is True:
+                if body.get("target_cm") != round(dock40.TARGET_M * 100):
+                    return {"ok": False, "error": "Reload the panel to use 40 cm docking"}
                 err = self._start_dock()
                 if err:
                     return {"ok": False, "error": err}
@@ -793,7 +850,10 @@ def serve(ctl, port):
             if self.path in ("/", "/index.html"):
                 with open(page_path, "rb") as f:
                     self._send(200, "text/html; charset=utf-8", f.read())
-            elif self.path == "/api/status":
+            elif self.path in ("/api/status", "/api/status?panel=1"):
+                # Diagnostic loggers poll /api/status even when the operator closes the panel.
+                if self.path.endswith("?panel=1"):
+                    ctl.dock_heartbeat = time.monotonic()
                 self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
             elif self.path.startswith("/api/map.png"):
                 self._send(200, "image/png", ctl.map_png())

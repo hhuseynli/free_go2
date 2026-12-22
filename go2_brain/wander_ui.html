@@ -73,6 +73,10 @@
   #dockBtn.on { border-color:#f59e0b; background:#33260f; color:#fde68a; }
   #dockGo { width:100%; padding:14px; font-size:17px; font-weight:700; border-radius:12px; border:2px solid var(--line);
             background:#232a33; color:var(--fg); cursor:pointer; margin-bottom:8px; }
+  #dockGo:disabled { opacity:.5; cursor:not-allowed; }
+  .dock .row span:last-child { text-align:right; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+  .dock .row span:first-child { flex-shrink:0; }
+  .dock .hint { line-height:1.45; margin:0 0 10px; }
   #dockGo.on { border-color:#f59e0b; background:#33260f; color:#fde68a; }
   #conn { position:fixed; inset:0; background:rgba(0,0,0,.75); display:none; align-items:center; justify-content:center; font-size:20px; z-index:9; text-align:center; padding:20px; }
 </style>
@@ -141,17 +145,18 @@
       <div class="acts" style="margin-top:8px"><button id="cardBtn">🎴 Give card</button></div>
       <div class="row"><span>Dispenser</span><span id="c-card">-</span></div>
     </div>
-    <div class="card">
-      <h2>Docking</h2>
-      <button id="dockGo">Dock now</button>
-      <div class="row"><span>Docking</span><span id="d-run">-</span></div>
-      <div class="row"><span>View</span><span id="d-st">-</span></div>
-      <div class="row"><span>Still to go</span><span id="d-err">-</span></div>
-      <details class="more"><summary>details</summary>
-        <button id="dockBtn">Docking shadow: off</button>
-        <div class="row"><span>Tag</span><span id="d-see">-</span></div>
-        <div class="row"><span>Would send vx / vy / wz</span><span id="d-cmd">-</span></div>
-        <div class="row"><span>Taught</span><span id="d-teach">-</span></div>
+    <div class="card dock">
+      <h2>Auto dock · 40 cm</h2>
+      <p class="hint">Stand still near the pad. Keep this panel open and the turning area clear. The robot searches for tag 0, centres it and lies down. If turning is blocked, it may move forward 15–25 cm first.</p>
+      <button id="dockGo" disabled>Start auto dock</button>
+      <div class="row"><span>Stage</span><span id="d-run" role="status">Idle</span></div>
+      <div class="row"><span>Front camera</span><span id="d-st">—</span></div>
+      <div class="row"><span>Tag range</span><span id="d-err">—</span></div>
+      <div class="row"><span>Battery</span><span id="d-power">—</span></div>
+      <details class="more"><summary>Preview &amp; diagnostics</summary>
+        <button id="dockBtn">Preview only · off</button>
+        <div class="row"><span>Tag 0 · 100 mm</span><span id="d-see">—</span></div>
+        <div class="row"><span>Visual plan vx / vy / wz</span><span id="d-cmd">—</span></div>
       </details>
     </div>
     <div class="card">
@@ -215,7 +220,7 @@ function toast(msg) {
 // ------------------------------------------------------------------ status
 async function poll() {
   try {
-    const r = await fetch("/api/status", { cache:"no-store" });
+    const r = await fetch(document.hidden ? "/api/status" : "/api/status?panel=1", { cache:"no-store" });
     const j = await r.json();
     failCount = 0; $("conn").style.display = "none";
     render(j.status);
@@ -240,20 +245,25 @@ function render(s) {
   }
   const dk = s.dock || {on:false}, db = $("dockBtn"), run = dk.run, dg = $("dockGo");
   const running = !!(run && run.active);
-  dg.classList.toggle("on", running); dg.textContent = running ? "Abort docking" : "Dock now";
-  $("d-run").textContent = !run ? "-" : run.active ? run.info : run.phase === "docked" ? "✅ " + (run.info || "docked") : run.result;
-  db.classList.toggle("on", !!dk.on); db.textContent = "Docking shadow: " + (dk.on ? "ON" : "off");
-  if (!dk.on) { ["d-st","d-see","d-err","d-cmd","d-teach"].forEach(i => $(i).textContent = "-"); }
-  else {
-    const p = dk.plan || {}, cm = v => (v * 100).toFixed(0) + " cm";
-    $("d-st").textContent = dk.err ? ("ERROR: " + dk.err) : !p.ok ? p.why : p.at_dock ? "✅ IN PLACE (would lie down here)" : "would drive to the dock";
-    $("d-see").textContent = dk.tag ? dk.tag.side.toFixed(0) + " px, ~" + dk.tag.dist_m.toFixed(2) + " m" + (p.far ? " (far: heading for it)" : "") : "no tag";
-    $("d-err").textContent = p.ok && p.dist != null ? ("tag " + (p.dist * 100).toFixed(0) + " cm (stop at 33) · "
-      + (Math.abs(p.e_b) < 6 ? "centred" : "turn " + (p.e_b > 0 ? "left " : "right ") + Math.abs(p.e_b).toFixed(1) + "°")) : p.ok ? ("fwd " + cm(p.e_d) + " · " + (p.e_l >= 0 ? "left " : "right ") + cm(Math.abs(p.e_l))
-      + " · turn " + (p.e_yaw >= 0 ? "left " : "right ") + Math.abs(p.e_yaw).toFixed(1) + "°") : "-";
-    $("d-cmd").textContent = p.ok ? p.cmd.map(v => v.toFixed(2)).join(" / ") : "-";
-    $("d-teach").textContent = dk.teach || "-";
-  }
+  dg.classList.toggle("on", running);
+  dg.disabled = !running && (dk.target_cm !== 40 || s.charging !== false || !!s.sim);
+  dg.textContent = running ? "Abort docking" : s.charging ? "Charging" : "Start auto dock";
+  const message = !run ? "Idle" : running ? run.info : run.phase === "docked"
+    ? (s.charging === true ? "Charging confirmed" : "Docked · check charge") : run.result;
+  $("d-run").textContent = message;
+  $("d-run").style.color = run && run.phase === "failed" ? "var(--bad)" : "";
+  $("d-power").textContent = (s.charging == null ? "No data" : s.charging ? "Charging" : "Not charging")
+    + (s.battery_ma == null ? "" : " · " + (s.battery_ma / 1000).toFixed(2) + " A");
+  db.disabled = running;
+  db.classList.toggle("on", !!dk.shadow);
+  db.textContent = running ? "Auto dock active" : "Preview only · " + (dk.shadow ? "on" : "off");
+  const p = dk.plan || {};
+  $("d-st").textContent = !dk.on ? "—" : dk.err || (!p.ok ? p.why : !p.locked ? "Confirming tag"
+    : p.too_close ? "Too close" : p.at_dock ? "In position" : p.centred ? "Centred"
+    : Math.abs(p.e_b).toFixed(1) + "° " + (p.e_b > 0 ? "left" : "right"));
+  $("d-err").textContent = p.ok ? "~" + (p.dist * 100).toFixed(1) + " cm / " + dk.target_cm + " cm" : "—";
+  $("d-see").textContent = dk.tag ? dk.tag.side.toFixed(0) + " px" : "—";
+  $("d-cmd").textContent = p.ok ? p.cmd.map(v => v.toFixed(2)).join(" / ") : "—";
   const cd = s.card, cb = $("cardBtn");
   if (!cd) { $("c-card").textContent = "not connected"; cb.disabled = true; }
   else {
@@ -538,9 +548,10 @@ $("cardBtn").onclick = () => post("/api/card", {});
 $("dockBtn").onclick = () => post("/api/dock_shadow", {on: !$("dockBtn").classList.contains("on")});
 $("dockGo").onclick = () => {
   const running = $("dockGo").classList.contains("on");
-  if (!running && !confirm("Dock: the robot will drive itself to the pad (slowly) and lie down.\n"
-      + "It must be standing within ~2 m, facing the tag. Remote, joystick or STOP abort it. Start?")) return;
-  post("/api/dock", {on: !running});
+  if (!running && !confirm("Start auto dock? The robot may rotate a full turn and move forward up to 25 cm to make room before aligning with tag 0. It will approach and lie down at about 40 cm. Keep the area clear and the panel open. STOP, the joystick or remote cancels.")) return;
+  post("/api/dock", {on: !running, target_cm: 40}).then(j => {
+    if (!j) toast("No response. Check the robot and use the remote if needed.");
+  });
 };
 document.querySelectorAll("[data-act]").forEach(b => b.onclick = () => post("/api/action", { name: b.dataset.act }));
 syncStream();

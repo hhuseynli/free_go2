@@ -114,6 +114,8 @@ class RobotIO:
         with self.lock:
             self.battery = int(m.bms_state.soc)
             self.battery_ma = cur
+            if now - self.low_t > LOW_STALE:
+                self._chg_since = None  # Missing samples cannot count towards CHARGE_HOLD.
             self.low_t = now
             if cur < CHARGE_MIN_MA:
                 self._chg_since = None

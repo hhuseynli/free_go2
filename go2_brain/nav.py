@@ -46,6 +46,10 @@ class Obstacles:
         body = (np.abs(pts[:, 0]) < ROBOT_HALF_LEN) & (np.abs(pts[:, 1]) < ROBOT_HALF_W)
         keep = (pts[:, 2] > OBS_MIN_H) & (pts[:, 2] < OBS_MAX_H) & ~body
         self.xy = pts[keep, :2]
+        # Sets are concatenated LiDAR first, then camera. Points added later
+        # must never be treated as station camera returns.
+        n_raw = len(lidar_pts) if self.has_lidar else 0
+        self.camera_rows = slice(int(np.count_nonzero(keep[:n_raw])), len(self.xy))
         # LiDAR örtüyü: hansı istiqamətlər ümumiyyətlə görünür (istənilən hündürlük, döşəmə də daxil).
         # Go2-nin L1 LiDAR-ı gövdənin arxasını demək olar görmür - görünməyən istiqamət "boş" sayılmamalıdır.
         self._cov_ang = np.zeros(0, np.float32)
@@ -203,7 +207,7 @@ def safety_filter(cmd, obs, keep_arc=False, rear_known=False):
     return (vx, vy, wz), notes
 
 
-def dock_filter(cmd, obs, tag_dist=None):
+def dock_filter(cmd, obs, tag_dist=None, station_clearance=None):
     """safety_filter for docking. The only exception: the wall carrying the tag may be approached without the
     usual slowing down (that would stall the robot before the pad). Forward is allowed while the space ahead
     matches the tag's distance; anything clearly nearer than the tag (a leg, a chair) or closer than STOP_DIST
@@ -215,8 +219,15 @@ def dock_filter(cmd, obs, tag_dist=None):
     if not obs.has_lidar and not obs.has_cam:
         return (0.0, 0.0, 0.0), notes
     c = min(obs.clear(0.0), obs.clear(wz * 0.6))
-    if c < max(STOP_DIST, 0.6 * tag_dist):          # measured at the pad: 0.29 m clear with the tag at 0.34 m
-        return (0.0, 0.0, 0.0), notes + ["something in front of the tag: %.2f m" % c]
+    limit = max(STOP_DIST, 0.6 * tag_dist)
+    if c < limit:
+        # Never relax the close stop. Only the final aligned approach may
+        # distinguish a station edge from an object in the actual travel lane.
+        if c >= STOP_DIST and station_clearance is not None and abs(wz) <= .065 and vy == 0:
+            lane = station_clearance()
+            if lane is not None and lane >= limit:
+                return (vx, vy, wz), notes + ["Dock edge outside lane (%.2f m)" % c]
+        return (0.0, 0.0, 0.0), notes + ["Obstacle %.2f m ahead (limit %.2f m)" % (c, limit)]
     return (vx, vy, wz), notes
 
 
