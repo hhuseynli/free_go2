@@ -31,14 +31,32 @@ class Spot:
         return None
 
 
+class Cards:
+    """Who had a card already. Strangers only by the colours they wear, in memory, for a while: no face is kept."""
+    STRANGER_S, KNOWN_S, SAME = 1200.0, 12 * 3600.0, 0.85
+
+    def __init__(self, like):
+        self.like, self.given = like, []        # like(a, b) -> 0..1; [(time, name or None, colours or None)]
+
+    def had(self, now, name=None, colours=None):
+        self.given = [g for g in self.given if now - g[0] < (self.STRANGER_S if g[1] is None else self.KNOWN_S)]
+        if name is not None:
+            return any(g[1] == name for g in self.given)
+        return colours is not None and any(g[1] is None and g[2] is not None and self.like(g[2], colours) > self.SAME for g in self.given)
+
+    def gave(self, now, name=None, colours=None):
+        self.given.append((now, name, colours))
+
+
 class Greet:
-    """turn -> look -> (card -> wait) or wiggle -> level -> done.
-    step() returns (command, body pose or None, event or None). Events: "hi", "card", "happy", "sorry"."""
-    TURN_S, LOOK_S, WHO_S, CARD_S, WIGGLE_S = 8.0, 1.5, 3.5, 40.0, 2.0
+    """turn -> look (-> card (-> intro)) -> wiggle -> level -> done.
+    step() returns (command, body pose or None, event or None). Events: "hi", "decide", "card", "intro", "happy", "sorry".
+    After "decide" the caller sets want_card and want_intro: by then it knows who it is."""
+    TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 1.5, 3.5, 40.0, 25.0, 2.0
     TURN = 0.5
 
-    def __init__(self, now, why, want_card):
-        self.why, self.want_card = why, want_card
+    def __init__(self, now, why, want_card=False):
+        self.why, self.want_card, self.want_intro, self.name = why, want_card, False, None
         self.phase, self.since, self.began = "turn", now, now
         self.info = "Hello there"
         self.asked = False
@@ -49,9 +67,9 @@ class Greet:
     def _go(self, phase, now):
         self.phase, self.since = phase, now
 
-    def step(self, now, person, who=None, card=None):
+    def step(self, now, person, who=None, card=None, talking=False):
         """person: (angle, distance) or None. who: "wait" while the face is being recognised, else None.
-        card: None while the dispenser works, then True (given) or False."""
+        card: None while the dispenser works, then True (given) or False. talking: a sound is playing."""
         t = now - self.since
         if self.phase == "turn":
             if person is None or abs(person[0]) < math.radians(12) or t > self.TURN_S:
@@ -61,6 +79,9 @@ class Greet:
         if self.phase == "look":
             if t < self.LOOK_S or who == "wait" and t < self.WHO_S:
                 return "stop", None, None
+            if not self.asked:
+                self.asked = True
+                return "stop", None, "decide"
             if self.want_card:
                 self._go("card", now)
                 self.info = "Giving a card"
@@ -70,11 +91,20 @@ class Greet:
         if self.phase == "card":
             if card is None and t < self.CARD_S:
                 return "stop", None, None
+            if card and self.want_intro:
+                self._go("intro", now)
+                self.info = "Telling about the company"
+                return "stop", None, "intro"
             if card:
                 self._go("wiggle", now)
                 return "stop", None, "happy"
             self._go("level", now)
             return "stop", (0.0, 0.0, 0.0), "sorry"
+        if self.phase == "intro":
+            if t < 1.5 or talking and t < self.INTRO_S:
+                return "stop", None, None
+            self._go("wiggle", now)
+            return "stop", None, "happy"
         if self.phase == "wiggle":
             if t < self.WIGGLE_S:
                 return "stop", (0.18 * math.copysign(1.0, math.sin(2 * math.pi * 1.5 * t + 0.01)), LOOK_UP / 2, 0.0), None

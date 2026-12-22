@@ -134,3 +134,14 @@ cd ~/free_go2/go2_brain
 - `--idle-habits`: every 45-100 s, when nobody was seen for 8 s and there is 0.8 m of room: look around, tilt the head, stretch or sit.
 - Party button / "Neo, party": hello, wiggle, stretch, heart; the dance too with `--demo-gestures`. Music: `party*.wav` in `sounds/`.
   A move the firmware does not know is skipped. STOP, joystick and remote end it.
+
+## New and known people
+
+| Who | Without a raised hand | With one raised hand |
+|---|---|---|
+| New, or the face is not clear | sound, wiggle; with `--card-for-new` a card and the introduction | card and the introduction |
+| Known (`--faces`) | greeting `hello_<name>*.wav`, else `happy*` | card, once a day |
+
+- The introduction is `intro*.wav` in `sounds/` (about 15 s, at most 25 s). It plays after the card was taken.
+- Nobody gets two cards: strangers are told apart by the colours they wear, for 20 minutes, in memory only.
+- Faces: `faces.py --get-models`, then `--enroll NAME --consent`. Only with written consent. Stored in `go2_brain/faces/` on the Jetson, not in git.

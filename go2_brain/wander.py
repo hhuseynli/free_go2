@@ -158,6 +158,9 @@ class Controller:
         self.spot = greet.Spot()
         self.greet = None                  # greet.Greet while meeting somebody
         self.greet_gen = 0
+        self.faces = None                  # faces.FaceID, set in main() with --faces
+        self.cards = greet.Cards(self._like)
+        self.colours = None                # what the person in front wears
         self.greet_card = None             # result of the card for this person: None while it is under way
         self.mood = moods.Mood()
         self.idle = moods.Idle(now)
@@ -1024,7 +1027,10 @@ class Controller:
         why = self.spot.look(now, cam_snap.get("persons") or []) if cam_snap is not None else None
         if why is None:
             return False
-        self.greet = greet.Greet(now, why, want_card=why == "hand" and self.disp is not None)
+        self.greet = greet.Greet(now, why)
+        self.colours = None
+        if self.faces is not None:
+            self.faces.ask()
         self.greet_gen, self.greet_card = self.gen, None
         self.mood.met(now)
         self.log("Meeting somebody" + (" with a raised hand" if why == "hand" else ""))
@@ -1032,13 +1038,22 @@ class Controller:
 
     def _greet_step(self, gr, cam_snap, obs, view, pose, now):
         near = cam_snap.get("near") if cam_snap is not None else None
-        raw, lean, event = gr.step(now, near, card=self.greet_card)
-        if event == "hi":
+        if cam_snap is not None and cam_snap.get("colours") is not None:
+            self.colours = cam_snap["colours"]
+        who = self.faces.answer() if self.faces is not None else None
+        talking = self.audio is not None and gr.phase == "intro" and self.audio.status().get("playing") is True
+        raw, lean, event = gr.step(now, near, who=who, card=self.greet_card, talking=talking)
+        if event == "decide":
+            self._decide(gr, who, now)
+        elif event == "intro":
+            self._bark("intro")
+        elif event == "hi":
             self._bark("hi")
         elif event == "happy":
             if gr.want_card:
                 self.mood.card_taken(now)
-            self._bark("happy")
+                self.cards.gave(now, gr.name, self.colours)
+            self._bark("hello_" + gr.name.lower() if gr.name else "happy")
         elif event == "sorry":
             self._bark("no")
         elif event == "card" and not self._ask_card(gr):
@@ -1050,6 +1065,20 @@ class Controller:
             return "stop", gr.info, []
         cmd, notes = check_cmd(view, pose, raw, obs.xy)
         return cmd, gr.info, notes
+
+    @staticmethod
+    def _like(a, b):
+        from perception import hist_sim
+        return hist_sim(a, b)
+
+    def _decide(self, gr, who, now):
+        """New: a card and the introduction. Known: a greeting by name; a card only for a raised hand, once a day."""
+        gr.name = who[1] if isinstance(who, tuple) else None
+        had = self.cards.had(now, gr.name, self.colours)
+        wants = gr.why == "hand" or gr.name is None and getattr(self.args, "card_for_new", False)
+        gr.want_card = wants and not had and self.disp is not None
+        gr.want_intro = gr.want_card and gr.name is None
+        self.log("Met " + (gr.name or "somebody new") + (" · had a card already" if wants and had else ""))
 
     def _lean(self, lean, now):
         """Body pose. It waits until the robot really stands (a pose together with Move is lost)."""
@@ -1087,9 +1116,11 @@ class Controller:
         """A sound from the bank whose name starts with `kind`, else any bark. No sound is no error."""
         names = self.audio.status().get("names", []) if self.audio is not None else []
         pick = ([n for n in names if getattr(self.args, "moods", False) and n.startswith(kind + "_" + self.mood.name)]
-                or [n for n in names if n.startswith(kind)] or [n for n in names if n.startswith("bark")])
-        if kind == "party" and not any(n.startswith("party") for n in names):
-            return                                       # no music: a bark in its place would be odd
+                or [n for n in names if n.lower().startswith(kind)] or [n for n in names if n.startswith("bark")])
+        if kind in ("party", "intro") and not any(n.startswith(kind) for n in names):
+            return                                       # no music, no introduction: a bark in its place would be odd
+        if kind.startswith("hello_") and not any(n.lower().startswith(kind) for n in names):
+            kind = "happy"
         if pick:
             self.audio.play(random.choice(pick))
 
@@ -1700,6 +1731,8 @@ def main():
                     help="LiDAR off while charging. It loses its place on the map then and may not dare to back off the pad")
     ap.add_argument("--greet", action="store_true",
                     help="while wandering: greet people, give a card to who raises a hand (off by default)")
+    ap.add_argument("--card-for-new", action="store_true", help="with --greet: new people get a card without raising a hand")
+    ap.add_argument("--faces", action="store_true", help="with --greet: recognise people stored with faces.py")
     ap.add_argument("--moods", action="store_true", help="sleepy / excited / curious: changes speed and sounds")
     ap.add_argument("--idle-habits", action="store_true", help="now and then stretch, look around or sit when nobody is near")
     ap.add_argument("--demo-gestures", action="store_true", help="allow the dance (needs free floor around the robot)")
@@ -1723,6 +1756,10 @@ def main():
         from audio_player import AudioPlayer
         ctl.audio = AudioPlayer(args.iface, os.path.join(HERE, "sounds"), args.volume,
                                 log=ctl.log, dry_run=args.sim).start()
+    if args.faces and not args.sim:
+        from faces import FaceID
+        ctl.faces = FaceID(ctl.log)
+        ctl.log("Faces: {} people known".format(len(ctl.faces.book.people)))
     if not args.no_dispenser and not args.sim:
         # Wi-Fi only, own thread; --dry-run blocks robot motion, NOT the dispenser
         from dispenser import Dispenser

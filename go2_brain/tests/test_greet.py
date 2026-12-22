@@ -25,7 +25,7 @@ class SpotTest(unittest.TestCase):
 
 
 class GreetTest(Base):
-    def meet(self, up, result="success", taken=True):
+    def meet(self, up, result="success", taken=True, prepare=None):
         ctl, r = self.world((0., 0., 0.))
         ctl.args.greet = ctl.auto = True
         r.body = Mock(return_value=0)
@@ -47,6 +47,8 @@ class GreetTest(Base):
             q = (a, 1.8)
             return dict(near=q, persons=[q + (up,)], pts=None, obs_xy=np.zeros((0, 2)), people=1, search=None, ang=None, dist=None, msg=""), 0.
         cam.latest = latest
+        if prepare is not None:
+            prepare(ctl)
         self.go(ctl, 10, lambda: ctl.state == "GREET")
         self.assertEqual(ctl.state, "GREET")
         return ctl, r
