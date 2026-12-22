@@ -18,6 +18,7 @@ gridnav - navigation on an occupancy grid, with the REAL body shape of the Go2.
 
 Coordinates: world - odometry (X, Y), body - X forward, Y left. Python 3.8 / numpy 1.17 / scipy 1.3 / cv2 4.1.
 """
+import base64
 import math
 import os
 import random
@@ -347,6 +348,31 @@ class GridMap:
         if ok.sum() < 100:
             return 0.0
         return float(occ[ix[ok], iy[ok]].mean())
+
+    def blocks(self, max_cells=170):
+        """The known map in coarser cells for the app: {"res", "w", "h", "x0", "y0", "cells": base64, row = y upwards, "pose"}."""
+        pose = None if self.pose is None else [round(float(v), 2) for v in self.pose]
+        if self.ox is None or not self.known.any():
+            return {"w": 0, "h": 0, "cells": "", "pose": pose, "v": self.version}
+        ks, js = np.where(self.known.any(1))[0], np.where(self.known.any(0))[0]
+        i0, j0, ni, nj = ks[0], js[0], ks[-1] - ks[0] + 1, js[-1] - js[0] + 1
+        k = max(2, int(math.ceil(max(ni, nj) / max_cells)))
+        w, h = -(-ni // k), -(-nj // k)
+        c = np.zeros((w * k, h * k), np.uint8)
+        kn = self.known[i0:i0 + ni, j0:j0 + nj]
+        c[:ni, :nj] = np.where(kn & (self.ev[i0:i0 + ni, j0:j0 + nj] >= self.OCC_T), 2, kn)
+        c = c.reshape(w, k, h, k).max((1, 3))
+        if pose is not None:                       # only the place Neo is in and its walls: rays through gaps and glass leave shreds outside
+            p = (int((pose[0] - self.ox) / RES - i0) // k, int((pose[1] - self.oy) / RES - j0) // k)
+            lab = cv2.connectedComponents((c == 1).astype(np.uint8), connectivity=4)[1]
+            if 0 <= p[0] < w and 0 <= p[1] < h and lab[p] > 0:
+                c[cv2.dilate((lab == lab[p]).astype(np.uint8), np.ones((5, 5), np.uint8)) == 0] = 0
+                c[(c == 1) & (lab != lab[p])] = 0
+                a, b = np.where(c.any(1))[0], np.where(c.any(0))[0]
+                c = np.ascontiguousarray(c[a[0]:a[-1] + 1, b[0]:b[-1] + 1])
+                i0, j0, (w, h) = i0 + a[0] * k, j0 + b[0] * k, c.shape
+        return {"res": round(k * RES, 3), "w": int(w), "h": int(h), "x0": round(float(self.ox + i0 * RES), 3), "y0": round(float(self.oy + j0 * RES), 3),
+                "cells": base64.b64encode(c.T.tobytes()).decode(), "pose": pose, "v": self.version}
 
     def render(self, path=None, goal=None, max_px=900, charger=None):
         """PNG picture of the whole known map: free - grey, obstacle - white, where it walked - bluish, path, goal, robot."""

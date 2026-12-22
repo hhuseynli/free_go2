@@ -1,5 +1,5 @@
 // Keeps the app's own files so it opens without network. Never touches commands, status or pictures from the robot.
-const NAME = "neo-app", FILES = ["/", "/app.css", "/app.js", "/radar.js", "/manifest.webmanifest", "/icon-192.png", "/logo.webp", "/go2.webp", "/font-latin.woff2"];
+const NAME = "neo-app", FILES = ["/", "/app.css", "/app.js", "/radar.js", "/map3d.js", "/manifest.webmanifest", "/icon-192.png", "/logo.webp", "/scene.webp", "/neo-asleep.webp", "/neo-stand.webp", "/font-latin.woff2"];
 self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(NAME).then(c => c.addAll(FILES))); });
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", e => {

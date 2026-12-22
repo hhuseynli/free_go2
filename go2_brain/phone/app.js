@@ -1,7 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id), body = document.body;
-// badge: Electronic = it does something by itself, Wave = a person drives, white = it waits
-const COLORS = Object.assign(Object.fromEntries("WANDER LIFE REST SHOW GREET COME FOLLOW DOCK HOME ACTION MEASURE".split(" ").map(s => [s, "#02FF02"])), { MANUAL: "#2AFFFF", REMOTE: "#2AFFFF" });
+// one picture for each way he lies or stands. Missing ones: use "stand"
+const PICS = { sleep: "/neo-asleep.webp", stand: "/neo-stand.webp" };
 const SAY = { WANDER: "Exploring the room", LIFE: "Out and about", REST: "Having a rest", SHOW: "Showing off", GREET: "Meeting somebody", COME: "Coming to you",
   FOLLOW: "Following somebody", DOCK: "Getting onto the charger", HOME: "Going back to the charger", MANUAL: "You are driving", REMOTE: "The remote is driving",
   ACTION: "Doing a trick", MEASURE: "Measuring", WAITING: "Waiting", STOPPED: "Standing still" };
@@ -35,14 +35,20 @@ async function poll() {
   if (!document.hidden) connection();
   setTimeout(poll, 200);
 }
+const T0 = performance.now();
 function connection() {
   const on = online();
   if (body.classList.contains("lost") === on) {
-    body.classList.toggle("lost", !on); $("conn").classList.toggle("on", on); text($("conn"), on ? "Connected" : "Disconnected");
+    body.classList.toggle("lost", !on);
     if (!on) release();
-    else if (page() === "control") views();
+    else { body.classList.remove("start"); if (page() === "control") views(); }
   }
-  if (!stopping) { $("lost").hidden = on; text($("lost"), "Disconnected. Use the remote to stop Neo."); }
+  if (!on && page() === "home") {
+    const start = body.classList.contains("start") && performance.now() - T0 < 4000;
+    text($("say"), start ? "Looking for Neo" : "I lost Neo"); $("say").classList.remove("long"); $("live").hidden = true;
+    text($("sub"), start ? "" : "Trying again. STOP can’t reach him from this phone now. Use the remote if you need to stop him.");
+  }
+  if (!stopping) { $("lost").hidden = on; $("lost").classList.remove("unsure"); text($("lost"), "Disconnected. Use the remote to stop Neo."); }
   sticksOff();
 }
 const page = () => body.dataset.page;
@@ -50,57 +56,72 @@ function sentence(s) {
   if (s.charging) return "Charging";
   if (s.state === "WAITING" && s.listening) return "Listening";
   if (s.dock && s.dock.run && s.dock.run.phase === "docked") return "On the charger";
+  if ((s.state === "REST" || s.state === "SHOW") && s.info) return s.info;
   return SAY[s.state] || s.state;
 }
+const own = s => ["WANDER", "LIFE", "MANUAL"].includes(s.state) || s.charging || /^Wandering is off/.test(s.info || "") ? "" : s.info;      // how the planner walks is for the old panel
 function render(s) {
   st = s;
-  const low = s.battery != null && s.battery <= 25 && !s.charging, bat = (s.battery == null ? "--" : s.battery + "%") + (s.charging ? " charging" : "");
-  for (const id of ["bat", "cBat"]) { text($(id), bat); $(id).classList.toggle("low", low); }
-  const busy = !!(s.home && s.home.active || s.dock && s.dock.run && s.dock.run.active);
-  if (page() === "home") {
-    text($("say"), sentence(s));
-    text($("sub"), (s.dry_run ? "Test mode, it does not move. " : "") + (s.sim ? "Simulation. " : "") + (s.lidar ? "" : "No LiDAR data. ") + (s.info || "") + (s.mood && s.mood !== "calm" ? " · " + s.mood : ""));
-    tile("tWander", s.auto || s.roam, s.auto ? "on" : s.roam ? "on, after charging" : "off", false);
-    tile("tHome", busy, busy ? "tap to cancel" : s.charging ? "charging" : s.home && s.home.known ? "" : "dock once first", !busy && (!s.home || !s.home.known || s.charging !== false));
-    const c = s.card, d = c && c.device || {};
-    tile("tCard", false, !c ? "not connected" : !c.online ? "offline" : d.cards_available === false ? "empty" : c.phase === "idle" ? "ready" : c.phase === "waiting_take" ? "take the card" : "working", !c || !c.online || c.phase !== "idle");
-    text($("heard"), s.heard ? "Heard: " + s.heard : "");
-    renderAlerts(s);
+  const low = s.battery != null && s.battery <= 25 && !s.charging, busy = !!(s.home && s.home.active || s.dock && s.dock.run && s.dock.run.active), say = sentence(s);
+  if (page() === "home" && online()) {
+    const h = $("home"), lying = s.charging || s.state === "REST" && s.info === "Taking a nap" || say === "On the charger", n = $("neo"), pic = lying ? "sleep" : "stand";
+    text($("say"), say); $("say").classList.toggle("long", say.length > 15);
+    const bits = [s.dry_run && "Test mode, he does not move", s.sim && "Simulation", !s.lidar && "No LiDAR data", low && "Battery is low", lying && !s.charging && "Wakes up when you say “Neo”", s.info !== say && own(s), s.mood && s.mood !== "calm" && "Feels " + s.mood].filter(Boolean);
+    text($("sub"), bits.slice(0, 2).join(". ") || (s.auto ? "Press GO to drive him yourself" : "")); $("live").hidden = !!(s.auto || s.roam || s.track || busy || s.remote);
+    h.classList.toggle("low", low); h.classList.toggle("charging", !!s.charging); h.style.setProperty("--soc", s.battery == null ? 0 : s.battery);
+    text($("bat"), s.battery == null ? "" : s.battery + "%"); $("bat").setAttribute("aria-label", "Battery " + (s.battery == null ? "unknown" : s.battery + "%"));
+    if (n.dataset.pic !== pic) { n.dataset.pic = pic; n.src = PICS[pic]; n.classList.toggle("stand", pic === "stand"); }
+    n.classList.toggle("sleep", lying); n.classList.toggle("busy", !lying && Math.hypot(...s.cmd) > .05);
+    $("tHome").classList.toggle("on", busy); text($("tHome").lastElementChild, busy ? "Cancel" : "Charge"); $("tHome").disabled = !busy && (!s.home || !s.home.known || s.charging !== false);
   }
+  if (page() === "card") renderCard(s);
   if (page() === "more") renderMore(s, busy);
   if (page() === "control") {
-    text($("cState"), s.state); $("cState").style.color = COLORS[s.state] || "#F1F3F4";
-    text($("cInfo"), (s.state === "MANUAL" ? Math.hypot(s.cmd[0], s.cmd[1]).toFixed(2) + " m/s " + (s.notes || []).join(" ") : s.info) || "");
+    text($("cState"), say); const v = Math.hypot(s.cmd[0], s.cmd[1]);
+    text($("cInfo"), [s.battery != null && s.battery + "%", s.state === "MANUAL" ? v.toFixed(1) + " m/s" : s.info !== say && own(s), s.state === "MANUAL" && (s.notes || []).join(" ")].filter(Boolean).join(", "));
     const back = (s.auto || s.track) && s.resume_in > 0 && (s.state === "WAITING" || s.state === "MANUAL");
     $("chip").hidden = !back; if (back) text($("chip").firstElementChild, "Goes on in " + Math.ceil(s.resume_in) + " s");
     $("noguard").hidden = s.guard;
     if (main === "lidar" || pip === "lidar") drawRadar(s, document.querySelector("#v-lidar canvas"));
-    maps(s);
   }
-  if (page() === "map") { maps(s); $("wUndo").disabled = !s.walls; text($("wUndo"), "Remove the last line" + (s.walls ? " (" + s.walls + " now)" : "")); $("mHome").disabled = !busy && (!s.home || !s.home.known || s.charging !== false); text($("mHome"), busy ? "Cancel going back" : "Go back and charge"); }
+  if (page() === "map") { text($("mSay"), say); $("wUndo").disabled = !s.walls; $("mHome").classList.toggle("on", busy); $("mHome").disabled = !busy && (!s.home || !s.home.known || s.charging !== false); text($("mHome").lastElementChild, busy ? "Cancel" : "Go charge"); }
+  maps();
   const last = (s.alerts || []).slice(-1)[0];
-  if (last && last.id !== seenAlert) { if (last.id > seenAlert) { toast(last.text); buzz([80, 60, 80]); } seenAlert = last.id; store("alert", seenAlert); }
+  if (last && last.id !== seenAlert) { if (last.id > seenAlert) { toast(last.text); buzz([80, 60, 80]); if (page() !== "more") news(true); } seenAlert = last.id; store("alert", seenAlert); }
   if (sheetFor) fillSheet();
 }
-function tile(id, on, sub, off) { const e = $(id); e.classList.toggle("on", !!on); e.disabled = !!off; text(e.lastElementChild, sub); }
+function news(on) { $("toMore").classList.toggle("news", on); $("toMore").setAttribute("aria-label", on ? "More, new alert" : "More"); }
+const FAIL = { empty: "The dispenser is empty", exit_blocked: "Something is in front of the slot", unreachable: "The dispenser does not answer", timeout: "The dispenser did not finish", busy: "The dispenser is busy" };
+function renderCard(s) {
+  const c = s.card, p = c && c.phase, d = c && c.device || {}, L = c && c.last, on = !!(c && c.online), empty = d.cards_available === false;
+  const [t, u, out] = !c ? ["No dispenser", "No card dispenser is connected", 105] : !on ? ["Dispenser is offline", "Is it switched on and in the Wi-Fi?", 105]
+    : p === "waiting_take" ? ["Take a card", "He waits until somebody takes it", 0] : p !== "idle" ? ["Here it comes", "One moment", 45]
+    : L && L.result && L.result !== "success" ? ["That did not work", FAIL[L.result] || String(L.result), 105] : empty ? ["No cards left", "Fill the dispenser", 105]
+    : L && L.taken === true ? ["Card taken", "Ready for the next one", 60] : L && L.taken === false ? ["Nobody took it", "The card may still be in the slot", 0] : ["Give a card", "Ready", 60];
+  text($("cSay"), t); $("cSay").classList.toggle("long", t.length > 15); text($("cSub"), u); $("card").classList.toggle("off", !on || empty); $("card").style.setProperty("--out", out + "%"); $("cMore").disabled = !on || p !== "idle" || empty;
+}
 function renderAlerts(s) {
-  const a = (s.alerts || []).slice(-5).reverse(), key = a.map(q => q.id).join() + (s.push_key ? 1 : 0), box = $("alerts");
-  if (box.dataset.key === key) return;
-  box.dataset.key = key; box.textContent = a.length ? "" : "Nothing to report";
-  for (const q of a) { const d = document.createElement("div"), t = document.createElement("time"); d.className = "alert" + (q.urgent ? " urgent" : ""); d.textContent = q.text + " ";
-    t.textContent = new Date(q.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); d.append(t); box.append(d); }
+  const a = (s.alerts || []).slice(-6).reverse(), key = a.map(q => q.id).join() + (s.push_key ? 1 : 0), box = $("alerts");
+  if (box.dataset.key !== key) {
+    box.dataset.key = key; box.textContent = "";
+    if (!a.length) { const p = document.createElement("p"); p.className = "mut"; p.textContent = "Nothing to report"; box.append(p); }
+    for (const q of a) { const d = document.createElement("div"), b = document.createElement("span"), t = document.createElement("time"); d.className = "alert" + (q.urgent ? " urgent" : ""); b.textContent = q.text;
+      t.textContent = new Date(q.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); d.append(b, t); box.append(d); }
+  }
   $("push").hidden = !(s.push_key && window.isSecureContext && "PushManager" in window) || store("push") === s.push_key;
 }
+const line = (id, name, sub) => { const t = $(id).querySelector(".tx"); text(t.firstElementChild, name); if (sub !== undefined) text(t.lastElementChild, sub); };
 let sliding = 0;
 function renderMore(s, busy) {
+  renderAlerts(s); $("sLive").checked = !!(s.auto || s.roam);
   if (performance.now() - sliding > 1500) for (const [r, v, k] of [["sAuto", "vAuto", "auto_speed"], ["sMan", "vMan", "manual_speed"]]) { $(r).max = s.max_speed; $(r).value = s[k]; text($(v), s[k].toFixed(2) + " m/s"); }
   $("guard").checked = s.guard; $("camobs").checked = s.cam_obs;
   const c = s.cam, run = s.dock && s.dock.run, docking = !!(run && run.active);
-  $("track").disabled = !(c && c.detector); $("track").classList.toggle("on", s.track); text($("track"), "Follow a person: " + (s.track ? "on" : "off") + (c && c.detector ? "" : " (no camera model)"));
+  $("track").disabled = !(c && c.detector); $("track").classList.toggle("on", s.track); line("track", s.track ? "Stop following" : "Follow a person", s.track ? "He walks after somebody now" : c && c.detector ? "Whoever raises a hand" : "Needs the depth camera and its model");
   text($("dockInfo"), (run ? docking ? run.info : run.result || run.phase : "Place Neo about 1.5 m in front of the tag, with room to turn.") + (s.battery_ma == null ? "" : " · " + (s.battery_ma / 1000).toFixed(1) + " A"));
-  $("dock").disabled = !docking && (busy || s.charging !== false || !!s.sim); text($("dock"), docking ? "Abort docking" : "Dock from here");
-  $("shadow").disabled = docking || !!s.sim; text($("shadow"), "Show the dock tag: " + (s.dock && s.dock.shadow ? "on" : "off"));
-  text($("measure"), s.measure && s.measure.active ? "Stop measuring: " + s.measure.text : "Measure how it moves (4 min)");
+  $("dock").disabled = !docking && (busy || s.charging !== false || !!s.sim); line("dock", docking ? "Abort docking" : "Dock from here");
+  $("shadow").disabled = docking || !!s.sim; line("shadow", s.dock && s.dock.shadow ? "Hide the dock tag" : "Show the dock tag");
+  line("measure", s.measure && s.measure.active ? "Stop measuring" : "Measure how he moves", s.measure && s.measure.active ? s.measure.text : "Takes about 4 minutes");
   const L = s.links || {}, yn = v => v == null ? "unknown" : v ? "yes" : "no";
   const rows = [["State", s.state], ["LiDAR points", s.lidar || "none"], ["Free ahead", s.front == null ? "unknown" : s.front + " m"], ["Depth camera", !c ? "none" : c.fps + " fps, " + (c.people || 0) + " people"],
     ["Internet", yn(L.internet)], ["Speech server", L.stt == null ? "not set up" : yn(L.stt)], ["Card dispenser", s.card ? (s.card.online ? "online" : "offline") : "none"], ["Command", s.cmd.map(v => v.toFixed(2)).join(" / ")],
@@ -112,9 +133,10 @@ function renderMore(s, busy) {
 
 // ---------------------------------------------------------------- pages and views
 function show(p) {
-  release(); closeSheet(); body.dataset.page = p; if (p !== "control") store("page", p);
-  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.p === p));
-  views(); keepAwake(); scrollTo(0, 0); if (st) render(st);
+  release(); talkEnd(); closeSheet(); body.dataset.page = p; $("control").style.display = "";
+  if (p === "more") { news(false); $("more").scrollTop = 0; }
+  if (p === "talk") talkPage();
+  views(); keepAwake(); if (st) render(st); connection();
 }
 let main = store("view") || "front", pip = store("pip") || "lidar";
 if (main === pip) pip = main === "lidar" ? "front" : "lidar";
@@ -144,19 +166,17 @@ function crop() {                                        // /stream is colour | 
 }
 document.querySelectorAll("#seg button").forEach(b => b.onclick = () => pick(b.dataset.v));
 document.querySelectorAll(".view").forEach(e => e.onclick = () => { if (e.classList.contains("pip")) pick(e.id.slice(2)); });
-let mapT = 0, mapBusy = false;
-function maps(s) {
-  const img = page() === "map" ? $("bigmap") : main === "map" || pip === "map" ? document.querySelector("#v-map img") : null, now = performance.now();
-  if (!img || mapBusy || now - mapT < 1000 || s.map_v == null) return;
-  mapBusy = true; mapT = now; img.onload = img.onerror = () => mapBusy = false; img.src = "/api/map.png?v=" + s.map_v + "-" + Math.round(now);
-}
-{ // pinch and drag on the big map
-  const w = document.querySelector(".mapwrap"), img = $("bigmap"), P = new Map(); let z = 1, x = 0, y = 0, d0 = 0;
-  const put = () => { const m = w.clientWidth * (z - 1) / 2; x = Math.max(-m, Math.min(m, x)); y = Math.max(-m, Math.min(m, y)); img.style.transform = `translate(${x}px,${y}px) scale(${z})`; };
-  w.onpointerdown = e => { P.set(e.pointerId, [e.clientX, e.clientY]); w.setPointerCapture(e.pointerId); d0 = 0; };
-  w.onpointermove = e => { const o = P.get(e.pointerId); if (!o) return; if (P.size === 1) { x += e.clientX - o[0]; y += e.clientY - o[1]; } P.set(e.pointerId, [e.clientX, e.clientY]);
-    if (P.size === 2) { const [a, b] = [...P.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (d0) z = Math.max(1, Math.min(6, z * d / d0)); d0 = d; } put(); };
-  w.onpointerup = w.onpointercancel = e => { P.delete(e.pointerId); d0 = 0; };
+const room = new Map3D($("room"), true), small = new Map3D(document.querySelector("#v-map canvas"), false); let mapT = 0, mapBusy = false;
+async function maps() {
+  const big = page() === "map", m3 = big ? room : page() === "control" && (main === "map" || pip === "map") ? small : null, now = performance.now();
+  if (!m3 || mapBusy || now - mapT < (big ? 500 : 1000)) return;
+  mapBusy = true; mapT = now;
+  const m = await call("/api/map.json", undefined, 3000); mapBusy = false;
+  if (!m) return;
+  m3.set(m);
+  if (!big) return;
+  $("nomap").hidden = !!m.w; const c = m.charger, d = c && m.pose ? Math.hypot(c[0] - m.pose[0], c[1] - m.pose[1]) : null;
+  text($("mSub"), d == null ? m.w ? "He has not found his charger yet" : "" : st && st.charging || d < .5 ? "At his charger" : d < 1.5 ? "About 1 metre from his charger" : Math.round(d) + " metres from his charger");
 }
 async function keepAwake() {
   try { if (page() === "control" && !document.hidden) { if (!wake && navigator.wakeLock) { wake = await navigator.wakeLock.request("screen"); wake.onrelease = () => wake = null; } } else if (wake) wake.release(); } catch (_) { }
@@ -168,6 +188,7 @@ function stick(el, turn) {
   const knob = el.firstElementChild; let id = null;
   const set = e => { const r = el.getBoundingClientRect(), R = r.width / 2 - 24; let dx = (e.clientX - r.left - r.width / 2) / R, dy = turn ? 0 : (e.clientY - r.top - r.height / 2) / R;
     const n = Math.hypot(dx, dy); if (n > 1) { dx /= n; dy /= n; } knob.style.transform = `translate(${dx * R}px,${dy * R}px)`;
+    el.style.setProperty("--dir", Math.atan2(dx, -dy) * 57.3 + "deg"); el.classList.toggle("go", Math.hypot(dx, dy) > .12);
     const z = v => Math.abs(v) < 0.12 ? 0 : v; if (turn) joy.t = z(dx); else { joy.x = z(dx); joy.y = z(-dy); } };
   const end = () => { id = null; el.classList.remove("on"); knob.style.transform = ""; if (turn) joy.t = 0; else joy.x = joy.y = 0; };
   el.onpointerdown = e => { e.preventDefault(); if (id !== null || el.classList.contains("off")) return; id = e.pointerId; el.setPointerCapture(id); el.classList.add("on"); set(e); };
@@ -195,7 +216,7 @@ async function stop() {
   for (let k = 0; k < 8; k++) {
     const j = await call("/api/stop", {}, 700);
     if (j && j.ok) { stopping = false; toast("Stopped"); if (j.status) render(j.status); return; }
-    $("lost").hidden = false; text($("lost"), "STOP not confirmed. Use the remote.");
+    $("lost").hidden = false; $("lost").classList.add("unsure"); text($("lost"), "STOP not confirmed. Use the remote.");
     await new Promise(r => setTimeout(r, 250));
   }
   setTimeout(() => stopping = false, 4000);
@@ -207,20 +228,22 @@ $("stop").onclick = e => { if (e.detail === 0) stop(); };          // keyboard a
 const busyNow = () => st && (st.home && st.home.active || st.dock && st.dock.run && st.dock.run.active);
 const act = n => () => post("/api/action", { name: n });
 const MENU = {
-  Mode: () => [["Drive yourself", () => post("/api/auto", { on: false }), !st.auto && !st.track], ["Let it live", () => post("/api/auto", { on: true }), st.auto],
-    ["Follow", follow, st.track, !(st.cam && st.cam.detector)], [busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), !busyNow() && (!st.home || !st.home.known)]],
-  Actions: () => [["Stand up", act("stand")], ["Lie down", act("sit")], ["Hello", act("hello")], ["Stretch", act("stretch")], ["Heart", act("heart")],
-    ...(st.demo_gestures ? [["Dance", () => confirm("Is there 1 m of free space all around Neo?") && act("dance")()]] : []), ["Party", party], ["Give card", card, false, !(st.card && st.card.online)],
-    ...((st.audio && st.audio.names) || []).map(n => ["Sound: " + n, () => post("/api/sound", { name: n })])] };
+  Neo: () => [["Tricks"], ["Hello", act("hello")], ["Stretch", act("stretch")], ["Heart", act("heart")], ...(st.demo_gestures ? [["Dance", () => confirm("Is there 1 m of free space all around Neo?") && act("dance")()]] : []), ["Party", party], ["Lie down", act("sit")], ["Stand up", act("stand")],
+    ["Give card", card, false, !(st.card && st.card.online)],
+    ["Who leads"], ["You drive", () => post("/api/auto", { on: false }), !st.auto && !st.track], ["Let him live", () => post("/api/auto", { on: true }), st.auto], ["Follow", follow, st.track, !(st.cam && st.cam.detector)],
+    [busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), !busyNow() && (!st.home || !st.home.known)],
+    ...(st.audio && st.audio.names && st.audio.names.length ? [["Sounds"]] : []), ...((st.audio && st.audio.names) || []).map(n => [n[0].toUpperCase() + n.slice(1).replace(/_/g, " "), () => post("/api/sound", { name: n })])] };
 function fillSheet() {
-  const items = MENU[sheetFor](), blocked = busyNow() && sheetFor === "Actions", key = sheetFor + blocked + JSON.stringify(items.map(i => [i[0], !!i[2], !!i[3]])), e = $("sheet");
+  const items = MENU[sheetFor](), blocked = busyNow(), key = sheetFor + blocked + JSON.stringify(items.map(i => [i[0], !!i[2], !!i[3]])), e = $("sheet");
   if (e.dataset.key === key) return;
-  e.dataset.key = key; e.textContent = ""; const h = document.createElement("h3"); h.textContent = blocked ? "Busy with the charger: cancel that first" : sheetFor; e.append(h);
-  for (const [n, f, on, off] of items) { const b = document.createElement("button"); b.textContent = n; b.className = on ? "on" : ""; b.disabled = !!off || blocked; b.onclick = () => { closeSheet(); f(); }; e.append(b); }
+  e.dataset.key = key; e.textContent = ""; let part = "";
+  for (const [n, f, on, off] of items) {
+    if (!f) { part = n; const h = document.createElement("h3"); h.textContent = n === "Tricks" && blocked ? "Busy with the charger: cancel that first" : n; e.append(h); continue; }
+    const b = document.createElement("button"); b.textContent = n; b.className = on ? "on" : ""; b.disabled = !!off || blocked && part === "Tricks"; b.onclick = () => { closeSheet(); f(); }; e.append(b); }
 }
 function openSheet(n) { if (!st) return; release(); sheetFor = n; $("sheet").dataset.key = ""; fillSheet(); $("sheet").hidden = $("shade").hidden = false; }
 function closeSheet() { sheetFor = null; $("sheet").hidden = $("shade").hidden = true; }
-$("shade").onclick = closeSheet; $("bMode").onclick = () => openSheet("Mode"); $("bAct").onclick = () => openSheet("Actions");
+$("shade").onclick = closeSheet; $("bAct").onclick = () => openSheet("Neo");
 
 // ---------------------------------------------------------------- buttons
 function goHome() {
@@ -229,11 +252,15 @@ function goHome() {
 }
 function follow() { const on = !st.track; if (!on || confirm("Follow: Neo walks after the person who raises a hand. STOP, the joystick or the remote ends it. Turn on?")) post("/api/track", { on }); }
 function party() { if (confirm("Party: hello, stretch, heart and more, about a minute. Is there 1 m of free space all around Neo?")) post("/api/party", { on: true }); }
-async function card() { buzz(40); const j = await post("/api/card"); if (j && j.ok) toast("Card is coming"); }
-$("tWander").onclick = () => post("/api/auto", { on: !(st && (st.auto || st.roam)) });
-$("tHome").onclick = $("mHome").onclick = goHome; $("tCard").onclick = card; $("tParty").onclick = party;
-$("go").onclick = () => show("control"); $("back").onclick = () => show("home");
-document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => show(b.dataset.p));
+async function card() { buzz(40); const j = await post("/api/card"); if (j && j.ok && page() !== "card") toast("Card is coming"); }
+$("live").onclick = () => post("/api/auto", { on: true });
+$("sLive").onchange = e => post("/api/auto", { on: e.target.checked });
+$("tHome").onclick = $("mHome").onclick = goHome; $("tParty").onclick = party; $("cMore").onclick = card;
+$("tCard").onclick = () => { show("card"); const c = st && st.card; if (c && c.online && c.phase === "idle" && (c.device || {}).cards_available !== false) card(); };
+$("tTalk").onclick = () => show("talk"); $("toMap").onclick = () => show("map"); $("toMore").onclick = () => show("more"); $("mView").onclick = () => room.reset();
+$("go").onclick = () => show("control"); $("again").onclick = () => { buzz(20); call("/api/status", undefined, 3000).then(j => { if (j && j.status && j.status.state) { okT = performance.now(); render(j.status); connection(); } else toast("Still no answer"); }); };
+document.querySelectorAll(".back").forEach(b => b.onclick = () => show("home"));
+$("qHello").onclick = $("cHello").onclick = act("hello"); $("qLie").onclick = act("sit"); $("qStretch").onclick = act("stretch"); $("qCome").onclick = () => voice("come here");
 $("chip").lastElementChild.onclick = () => post("/api/auto", { on: false }).then(() => st && st.track && post("/api/track", { on: false }));
 $("wAdd").onclick = async () => { const r = await post("/api/wall", {}); if (r && r.ok) toast("Neo will not go past here"); };
 $("wUndo").onclick = () => post("/api/wall", { undo: true });
@@ -247,28 +274,57 @@ $("dock").onclick = () => { const on = !(st.dock.run && st.dock.run.active);
 $("shadow").onclick = () => post("/api/dock_shadow", { on: !(st.dock && st.dock.shadow) });
 $("measure").onclick = () => { const on = !(st.measure && st.measure.active);
   if (!on || confirm("Walk Neo to about 1.6 m in front of the tag, facing it, with 60 cm free on both sides. It makes short moves for about 4 minutes. STOP or the remote ends it. Start?")) post("/api/measure", { on }); };
-$("type").onsubmit = async e => { e.preventDefault(); const t = $("typed").value.trim(); if (!t) return; $("typed").value = ""; $("typed").blur();
-  const j = await post("/api/voice", { text: /neo|нео/i.test(t) ? t : "Neo, " + t }); if (j && j.ok && !j.command) toast("Neo does not know that"); };
+async function voice(t) {
+  said(t); tell("One moment");
+  const j = await post("/api/voice", { text: /neo|нео/i.test(t) ? t : "Neo, " + t }); if (!j) return tell("No answer");
+  tell(j.ok ? j.command ? "On it" : "He doesn’t know that" : "That did not work", j.ok && !j.command ? "Try: stretch, come here, sit" : j.error || "");
+}
+$("type").onsubmit = e => { e.preventDefault(); const t = $("typed").value.trim(); if (!t) return; $("typed").value = ""; $("typed").blur(); voice(t); };
 
 // ---------------------------------------------------------------- hold to talk
-let rec = null, wantRec = false;
+const canTalk = () => !!(window.isSecureContext && navigator.mediaDevices && window.MediaRecorder);
+const said = t => text($("heard"), t ? "“" + t + "”" : ""), tell = (t, u) => { text($("tSay"), t); $("tSay").classList.toggle("long", t.length > 15); if (u !== undefined) text($("tSub"), u); };
+function typing(on) { $("type").hidden = !on; $("heard").hidden = on; }
+function talkPage() { said(""); typing(!canTalk()); $("mic").style.opacity = canTalk() ? "" : ".4"; tell("Talk to Neo", canTalk() ? "Hold the microphone and speak" : "Type it, or use the microphone on your keyboard"); wave(); }
+$("keys").onclick = () => { typing($("type").hidden); if (!$("type").hidden) $("typed").focus(); };
+let rec = null, wantRec = false, ear = null, level = 0;
 async function talkStart(b) {
-  if (!window.isSecureContext || !navigator.mediaDevices || !window.MediaRecorder) { if (page() === "control") show("home"); $("typed").focus(); toast("Talking needs the https address. Type it, or use the microphone on your keyboard."); return; }
-  wantRec = true; b.classList.add("rec"); buzz(30);
+  if (!canTalk()) { show("talk"); toast("Talking needs the https address"); return; }
+  const onPage = page() === "talk"; wantRec = true; b.classList.add("rec"); buzz(30); if (onPage) { typing(false); said(""); tell("Listening", ""); }
   try {
     const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     if (!wantRec) { s.getTracks().forEach(t => t.stop()); return; }
     const parts = []; rec = new MediaRecorder(s); const type = rec.mimeType, r = rec, t0 = performance.now();
+    try { const c = new (window.AudioContext || window.webkitAudioContext)(), a = c.createAnalyser(); a.fftSize = 512; c.createMediaStreamSource(s).connect(a); ear = { c, a, d: new Uint8Array(512) }; } catch (_) { ear = null; }
     r.ondataavailable = e => parts.push(e.data);
-    r.onstop = async () => { s.getTracks().forEach(t => t.stop()); if (performance.now() - t0 < 350) return toast("Hold the button while you talk");
+    r.onstop = async () => { s.getTracks().forEach(t => t.stop()); if (ear) { ear.c.close(); ear = null; } if (performance.now() - t0 < 350) { if (onPage) tell("Talk to Neo"); return toast("Hold the button while you talk"); }
+      if (onPage) tell("One moment");
       const c = new AbortController(), h = setTimeout(() => c.abort(), 12000);
-      try { const j = await (await fetch("/api/talk", { method: "POST", headers: { "Content-Type": type || "audio/webm" }, body: new Blob(parts), signal: c.signal })).json(); toast(j.ok ? "“" + j.text + "”" : j.error); }
-      catch (_) { toast("No answer from Neo"); } finally { clearTimeout(h); } };
+      try { const j = await (await fetch("/api/talk", { method: "POST", headers: { "Content-Type": type || "audio/webm" }, body: new Blob(parts), signal: c.signal })).json();
+        if (onPage) { said(j.text); tell(!j.ok ? "That did not work" : j.command ? "On it" : "He heard you", j.ok ? "" : j.error); } else toast(j.ok ? "“" + j.text + "”" : j.error); }
+      catch (_) { if (onPage) tell("No answer from Neo"); else toast("No answer from Neo"); } finally { clearTimeout(h); } };
     r.start(); setTimeout(() => r.state === "recording" && talkEnd(), 8000);
-  } catch (_) { toast("The microphone is not allowed"); talkEnd(); }
+  } catch (_) { toast("The microphone is not allowed"); if (onPage) tell("Talk to Neo"); talkEnd(); }
 }
 function talkEnd() { wantRec = false; document.querySelectorAll(".talk").forEach(b => b.classList.remove("rec")); if (rec && rec.state === "recording") rec.stop(); rec = null; }
 document.querySelectorAll(".talk").forEach(b => { b.onpointerdown = e => { e.preventDefault(); talkStart(b); }; b.onpointerup = b.onpointercancel = talkEnd; });
+let waveOn = false;
+function wave(t = 0) {                                    // the O moves with the voice
+  if (t === 0) { if (waveOn) return; waveOn = true; }
+  if (page() !== "talk" || document.hidden) { waveOn = false; return; }
+  const cv = $("voice"), g = cv.getContext("2d"), W = cv.clientWidth, k = Math.min(devicePixelRatio || 1, 2); if (cv.width !== Math.round(W * k)) cv.width = cv.height = Math.round(W * k);
+  let v = 0; if (ear) { ear.a.getByteTimeDomainData(ear.d); for (const q of ear.d) v += (q - 128) ** 2; v = Math.min(1, Math.sqrt(v / 512) / 28); }
+  level += (Math.max(v, wantRec ? .25 : .06) - level) * .18;
+  const still = matchMedia("(prefers-reduced-motion:reduce)").matches, T = still ? 0 : t / 1000; g.setTransform(W * k / 300, 0, 0, W * k / 300, 0, 0); g.clearRect(0, 0, 300, 300);
+  const c = g.createLinearGradient(30, 0, 270, 0); c.addColorStop(0, "#02FF02"); c.addColorStop(1, "#2AFFFF"); g.strokeStyle = c;
+  for (const [amp, ph, n, w, o, glow] of [[11, 1.9, 7, 1.6, .55, 0], [9, 3.1, 6, 1.6, .75, 0], [6, .4, 5, 5, 1, 22]]) {
+    g.beginPath();
+    for (let i = 0; i < 240; i++) { const a = i / 120 * Math.PI, C = Math.cos(a), S = Math.sin(a), e = .35 + .65 * Math.abs(Math.sin(a * 1.5 + ph + T * .6));
+      const r = 112 / Math.pow(Math.pow(Math.abs(C), 4.2) + Math.pow(Math.abs(S), 4.2), 1 / 4.2) + amp * 1.5 * level * e * (Math.sin(n * a + ph * 3 + T * 3) + .55 * Math.sin((n * 2 + 3) * a - ph * 2 - T * 4)); g.lineTo(150 + r * C, 150 + r * S); }
+    g.closePath(); g.globalAlpha = o; g.lineWidth = w; g.shadowColor = "#17ffa0"; g.shadowBlur = glow * k; g.stroke(); if (glow) g.stroke();
+  }
+  g.globalAlpha = 1; g.shadowBlur = 0; requestAnimationFrame(wave);
+}
 
 // ---------------------------------------------------------------- phone things
 $("push").onclick = async () => {
@@ -279,8 +335,8 @@ $("push").onclick = async () => {
     const j = await post("/api/push", sub.toJSON()); if (j && j.ok) { store("push", st.push_key); $("push").hidden = true; toast("This phone gets alerts now"); }
   } catch (_) { toast("Could not switch on alerts. Add the app to the home screen first."); }
 };
-document.addEventListener("visibilitychange", () => { release(); talkEnd(); views(); keepAwake(); if (!document.hidden) okT = 0; });
-addEventListener("blur", release); addEventListener("resize", () => { release(); crop(); }); addEventListener("contextmenu", e => { if (e.target.tagName !== "INPUT") e.preventDefault(); });
+document.addEventListener("visibilitychange", () => { release(); talkEnd(); views(); keepAwake(); if (!document.hidden) { okT = 0; if (page() === "talk") wave(); } });
+addEventListener("blur", release); addEventListener("resize", () => { release(); crop(); if (page() === "map") room.draw(); }); addEventListener("contextmenu", e => { if (e.target.tagName !== "INPUT") e.preventDefault(); });
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => { });
-show(["home", "map", "more"].includes(store("page")) ? store("page") : "home");
+show("home");
 poll();

@@ -725,6 +725,16 @@ class Controller:
         path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None else None
         return self.grid.render(path, g.goal, charger=self.pad.pose)
 
+    def map_json(self):
+        """The same map for the 3D picture in the app: cells (0 unknown, 1 free, 2 obstacle) and what lies on them, in map metres."""
+        h, g = self.home, self.gw
+        path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None else None
+        out = self.grid.blocks()
+        out.update(charger=None if self.pad.pose is None else [round(float(v), 2) for v in self.pad.pose[:3]],
+                   path=[[round(float(a), 2), round(float(b), 2)] for a, b in (path or [])[::3]],
+                   lines=[[round(float(v), 2) for v in q] for q in self.walls.lines])
+        return out
+
     def reset_map(self):
         self._drop_aside()
         self.trust, self.home_wanted = mapfind.Trust(), False
@@ -1835,7 +1845,8 @@ PHONE = {              # the phone app: only these files are served
     "/app.css": ("phone/app.css", "text/css; charset=utf-8"), "/app.js": ("phone/app.js", "text/javascript; charset=utf-8"),
     "/radar.js": ("phone/radar.js", "text/javascript; charset=utf-8"), "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("phone/manifest.webmanifest", "application/manifest+json"),
-    "/logo.webp": ("phone/logo.webp", "image/webp"), "/go2.webp": ("phone/go2.webp", "image/webp"),
+    "/map3d.js": ("phone/map3d.js", "text/javascript; charset=utf-8"),
+    **{"/%s.webp" % n: ("phone/%s.webp" % n, "image/webp") for n in ("logo", "scene", "neo-asleep", "neo-stand")},
     "/font-latin.woff2": ("phone/font-latin.woff2", "font/woff2"), "/font-latin-ext.woff2": ("phone/font-latin-ext.woff2", "font/woff2"),
     **{"/icon-%s.png" % n: ("phone/icon-%s.png" % n, "image/png") for n in ("180", "192", "512", "maskable")},
 }
@@ -1877,6 +1888,8 @@ def serve(ctl, port, tls=None):
                 self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
             elif self.path.startswith("/api/map.png"):
                 self._send(200, "image/png", ctl.map_png())
+            elif self.path.startswith("/api/map.json"):
+                self._send(200, "application/json", json.dumps(ctl.map_json()).encode())
             elif self.path.startswith("/front") and not getattr(ctl.args, "sim", False):
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
