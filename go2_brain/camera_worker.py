@@ -71,6 +71,7 @@ class CameraWorker:
         self.error = ""
         self.tracking = False
         self._reset_req = False
+        self.seek, self._near_box = False, None      # "come here": the nearest person, hand raised or not
         self.snap = None
         self.viewers = 0
         self.jpeg, self.jpeg_n = None, 0
@@ -105,6 +106,21 @@ class CameraWorker:
             if self.tracking != on:
                 self._reset_req = True      # the tracker is changed only in the camera thread
             self.tracking = on
+
+    def set_seek(self, on):
+        with self.lock:
+            self.seek = on
+            self._near_box = None
+
+    def _nearest(self, people):
+        """The biggest person in the picture; once chosen, stay with that one."""
+        from perception import iou
+        if not people:
+            return None
+        same = [p for p in people if self._near_box is not None and iou(p["box"], self._near_box) > 0.2]
+        p = max(same or people, key=lambda q: (q["box"][2] - q["box"][0]) * (q["box"][3] - q["box"][1]))
+        self._near_box = p["box"]
+        return p
 
     def latest(self):
         """(snapshot, age s) or None. snapshot: pts, ang, dist, search, people, state, msg."""
@@ -194,17 +210,20 @@ class CameraWorker:
         cam = self.cam
         pts = cam.points_ground(depth)
         with self.lock:
-            tracking, viewing = self.tracking, self.viewers > 0
+            tracking, viewing, seek = self.tracking, self.viewers > 0, self.seek
             reset, self._reset_req = self._reset_req, False
         if reset:
             self.tracker.reset()
         people, target = [], None
-        if self.detector is not None and (tracking or viewing):
+        if self.detector is not None and (tracking or viewing or seek):
             t1 = time.time()
             people = self.detector(color)
             self.det_ms = 0.8 * self.det_ms + 0.2 * (time.time() - t1) * 1000
             if tracking:
                 target = self.tracker.update(people, color, time.time())
+        near = self._nearest(people) if seek else None
+        if near is not None:
+            near = (-math.atan2((near["box"][0] + near["box"][2]) / 2 - cam.cx, cam.fx), cam.depth_at_box(depth, near["box"]))
         ang = dist = search = None
         if target is not None:
             cx = (target["box"][0] + target["box"][2]) / 2
@@ -216,7 +235,7 @@ class CameraWorker:
         keep = (pts[:, 2] > OBS_MIN_H) & (pts[:, 2] < OBS_MAX_H) & \
                ~((np.abs(pts[:, 0]) < ROBOT_HALF_LEN) & (np.abs(pts[:, 1]) < ROBOT_HALF_W))
         snap = {"t": t, "pts": pts, "obs_xy": pts[keep, :2], "n_obs": int(keep.sum()),
-                "ang": ang, "dist": dist, "search": search, "people": len(people),
+                "ang": ang, "dist": dist, "search": search, "near": near, "people": len(people),
                 "state": self.tracker.state if tracking else "", "msg": self.tracker.msg if tracking else ""}
         with self.lock:
             self.snap = snap
