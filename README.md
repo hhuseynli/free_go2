@@ -152,3 +152,15 @@ cd ~/free_go2/go2_brain
 - Hold to talk in the app: sends the recording to `/api/talk`; the name "Neo" is not needed there.
 - A microphone on the robot (any USB one): `python3 ears.py --stt http://<pc>:9000 --device plughw:2,0`. Here the name is needed.
 - Without the PC or Wi-Fi, buttons and typed commands still work, and so does everything on the robot.
+
+## Without network, and alerts
+
+| Gone | Goes on | Does not work |
+|---|---|---|
+| Internet | everything on the robot, the app and cards over the local Wi-Fi | push messages wait, after 15 minutes they are dropped |
+| Wi-Fi | wandering, charging, greeting, faces, sounds, the remote | cards ("no" sound), app, speech. **STOP in the app cannot reach the robot: keep the remote near** |
+| Speech PC | everything else | speech |
+
+- Alerts in the app: fell over, battery under 15%, cannot reach or leave the charger, no LiDAR, dispenser empty, jammed or offline, program error.
+- On phones with the app closed: `pip3 install --user pywebpush` on the Jetson and the app over HTTPS.
+- Neo cannot report that it is offline itself; an open app shows "Disconnected".

@@ -46,6 +46,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 
+import alerts
 import dock40
 import blackbox
 import homing
@@ -197,6 +198,9 @@ class Controller:
         self.motion_mode = "?"
         self.charging_last = None
         self.audio = None                  # AudioPlayer (Go2 speaker), set in main()
+        self.alerts = alerts.Alerts(background=False)      # with push messages in main()
+        self.links = None                  # alerts.Links, set in main()
+        self.alert_t, self.alert_since = 0.0, {}
         self.disp = None                   # Dispenser (card dispenser over Wi-Fi), set in main()
         self.dock_sens = None              # dock.DockSensors (front camera), made on first use
         self.dock_on = False               # shadow docking: computes and shows, NEVER sends motion
@@ -247,6 +251,7 @@ class Controller:
             except Exception as e:  # noqa: BLE001
                 self._dock_abort("Controller error")
                 self.log("ERROR: {!r} - stopping".format(e))
+                self.alerts.add("error", "Neo stopped because of a program error", urgent=True)
                 self._send_stop(force=True)
                 time.sleep(0.5)
             dt = time.monotonic() - t0
@@ -482,6 +487,9 @@ class Controller:
         shown = cmd if isinstance(cmd, tuple) else (0.0, 0.0, 0.0)
         if self.box is not None:
             self.box.put(blackbox.frame(self, raw_pose, pose, shown, state, charging, remote))
+        if now - self.alert_t >= 1.0:
+            self.alert_t = now
+            self._check_alerts(now, obs, charging, lying, st)
         self._update_status(now, state, info, notes, shown, obs, remote, sport_mode, resume_at, cam_snap)
 
     # ------------------------------------------------------------ map
@@ -785,6 +793,8 @@ class Controller:
                 "nav": self.gw.debug() if self.view is not None else self.wanderer.debug(),
                 "grid": self._viz(self.view, self.pose) if self.view is not None else None,
                 "map_v": self.grid.version,
+                "alerts": self.alerts.list(), "links": self.links.state if self.links is not None else None,
+                "push_key": self.alerts.push.key if self.alerts.push is not None else "",
                 "mood": self.mood.name if getattr(self.args, "moods", False) else "",
                 "demo_gestures": getattr(self.args, "demo_gestures", False), "heard": self.heard, "listening": now < self.called_until,
                 "roam": self.roam, "undock_soc": getattr(self.args, "undock_soc", UNDOCK_SOC),
@@ -961,6 +971,36 @@ class Controller:
             dr.result += ". Next try in a minute"
             self.log(dr.result)
             self.dockrun = None
+
+    # ------------------------------------------------------------ alerts
+    def _check_alerts(self, now, obs, charging, lying, st):
+        """Once a second: what a person has to do something about, after it lasted for a while."""
+        soc = getattr(self.robot, "battery", None)
+        soc = soc if isinstance(soc, (int, float)) else None
+        d = self.disp.status() if self.disp is not None else None
+        d = d if isinstance(d, dict) else {}
+        dev = d.get("device") or {}
+        rpy = getattr(getattr(st, "imu_state", None), "rpy", None)
+        try:
+            fell = rpy is not None and max(abs(float(rpy[0])), abs(float(rpy[1]))) > 1.0
+        except (TypeError, ValueError, IndexError):
+            fell = False
+        home = self.home
+        for kind, bad, secs, urgent, text in (
+                ("fell", fell, 2, True, "Neo fell over"),
+                ("battery", soc is not None and soc <= 15 and charging is False, 20, True, "Battery at %s%% and not charging" % soc),
+                ("home", home is not None and home.phase in ("wait", "failed") and charging is not True
+                 and not str(home.result).startswith("Aborted"), 60, True, "Neo cannot get to its charger"),
+                ("leaving", self.leaving and self.leave_next > now and self.dockrun is None, 1, True, "Neo cannot leave its charger: something is behind it"),
+                ("lidar", self.roam and not obs.has_lidar and not lying, 15, True, "No LiDAR data: Neo stands still"),
+                ("empty", dev.get("cards_available") is False, 5, False, "The card dispenser is empty"),
+                ("jam", (d.get("last") or {}).get("result") == "no_card_out", 1, False, "A card is stuck in the dispenser"),
+                ("cards", d.get("online") is False, 60, False, "The card dispenser is not reachable")):
+            if not bad:
+                if self.alert_since.pop(kind, None) is not None:
+                    self.alerts.over(kind)
+            elif now - self.alert_since.setdefault(kind, now) >= secs:
+                self.alerts.add(kind, text, urgent)
 
     # ------------------------------------------------------------ party mode and idle habits
     def _room(self):
@@ -1562,6 +1602,11 @@ class Controller:
             if not self.disp.give_card("panel"):
                 return {"ok": False, "error": "The card dispenser is busy"}
             self.log("Card requested (web panel)")
+        elif path == "/api/push":
+            if self.alerts.push is None or not self.alerts.push.key:
+                return {"ok": False, "error": "Push messages are not set up on the robot"}
+            if not self.alerts.push.add(body):
+                return {"ok": False, "error": "Not a push address"}
         elif path == "/api/party":
             err = self._start_party()
             if err:
@@ -1790,6 +1835,9 @@ def main():
         from audio_player import AudioPlayer
         ctl.audio = AudioPlayer(args.iface, os.path.join(HERE, "sounds"), args.volume,
                                 log=ctl.log, dry_run=args.sim).start()
+    if not args.sim:
+        ctl.links = alerts.Links(args.stt, ctl.log)
+    ctl.alerts = alerts.Alerts(None if args.sim else alerts.Push(log=ctl.log), ctl.log)
     if args.faces and not args.sim:
         from faces import FaceID
         ctl.faces = FaceID(ctl.log)
