@@ -144,6 +144,7 @@ class Controller:
         self.dockrun = None                # dock.DockRun while docking (real motion), kept after for status
         self.dock_info = ""
         self.lidar_sw = None
+        self.dock_bal_t = 0.0
         self.loop_ms = 0.0
         self.follower = Follower(getattr(args, "follow_dist", 1.5))
         self.cam = None
@@ -255,6 +256,15 @@ class Controller:
             cmd, act, info = dr.step(now, p, self.robot.charging(), lying, getattr(self.robot, "battery", None))
             if act:
                 self._dock_action(act)
+            # standing up with the remote leaves the Go2 in idle stand (mode 0), which ignores Move:
+            # BalanceStand once (only when really standing - a lying robot also reads mode 0)
+            st = getattr(self.robot, "state", None)
+            if (isinstance(cmd, tuple) and sport_mode == 0 and st is not None and st.body_height > 0.2
+                    and not a.dry_run and now - self.dock_bal_t > 3.0):
+                self.dock_bal_t = now
+                with self.cmd_lock:
+                    code = self.robot.action("balancestand")
+                self.log("DOCK: robot was in idle stand -> BalanceStand (code %s)" % code)
             info = "Dock %d/%d: %s" % (dr.attempt, dr.MAX_ATTEMPTS, info)
             self.dock_info = info
         elif track and now >= resume_at:
