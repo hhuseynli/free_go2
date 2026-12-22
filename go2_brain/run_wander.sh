@@ -12,6 +12,11 @@ pkill -f "[a]pp.py --iface" 2>/dev/null
 if pkill -f "[w]ander.py --iface" 2>/dev/null; then
     # köhnə proqram çıxanda StopMove göndərir və Go2-nin daxili maneə qaçmasını bərpa edir - bitməsini gözlə
     for i in $(seq 1 16); do pgrep -f "[w]ander.py --iface" >/dev/null || break; sleep 0.5; done
+    # it already sent StopMove on SIGTERM; if it still hangs at exit (seen once), do not let it block the port
+    if pgrep -f "[w]ander.py --iface" >/dev/null; then
+        echo "old wander.py did not exit in 8 s - killing it"
+        pkill -9 -f "[w]ander.py --iface"; sleep 1
+    fi
 fi
 [ "$1" = "stop" ] && { echo "dayandırıldı"; exit 0; }
 # cyclonedds Python paketi bu kitabxanaya qarşı qurulub; /usr/local/lib-dəki versiya ilə yazma zamanı çökür

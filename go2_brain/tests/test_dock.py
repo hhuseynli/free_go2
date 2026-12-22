@@ -33,7 +33,8 @@ def observe(pose, rng):
     tp = body([WALL_X, TAG_Y], pose)
     bearing = math.atan2(tp[1], tp[0] - D.CAM_X)
     cx = IMG_W / 2.0 - D.FOCAL_PX * math.tan(bearing)
-    return {"cx": cx, "img": [IMG_W, 1080]}, wall
+    side = D.FOCAL_PX * 0.1 / math.hypot(tp[0] - D.CAM_X, tp[1])
+    return {"cx": cx, "img": [IMG_W, 1080], "side": side}, wall
 
 
 class DockPlanTest(unittest.TestCase):
@@ -42,7 +43,7 @@ class DockPlanTest(unittest.TestCase):
         self.teach_pose = (0.0, 0.0, math.radians(-2.7))       # taught: a bit turned right, like the real one
         tag, wall = observe(self.teach_pose, self.rng)
         v = D.view_coords(tag, wall)
-        self.teach = {"D": v[0], "l": v[1], "yaw": v[2]}
+        self.teach = {"D": v[0], "l": v[1], "yaw": v[2], "bearing": D.bearing(tag), "side": tag["side"]}
 
     def check_back(self, pose, tol_m=0.01, tol_deg=0.5):
         tag, wall = observe(pose, self.rng)
@@ -94,7 +95,24 @@ class DockPlanTest(unittest.TestCase):
         weak = dict(wall, inliers=10)
         self.assertFalse(D.plan(tag, weak, self.teach)["ok"])
         side = dict(wall, yaw_deg=91.5)
-        self.assertFalse(D.plan(tag, side, self.teach)["ok"])
+        self.assertFalse(D.plan(tag, side, self.teach)["ok"])     # close to the tag: never drive blind
+
+    def test_far_mode_heads_for_the_tag(self):
+        tag, _ = observe((-2.2, 0.3, math.radians(-30)), self.rng)    # turned 30 deg right: tag far to the left
+        r = D.plan(tag, None, self.teach)
+        self.assertTrue(r["ok"] and r["far"], r)
+        self.assertGreater(r["cmd"][2], 0)                          # turn left first
+        self.assertEqual(r["cmd"][0], 0.0)                          # and do not walk yet
+        tag, _ = observe((-2.2, TAG_Y, self.teach_pose[2]), self.rng)
+        r = D.plan(tag, None, self.teach)
+        self.assertGreater(r["cmd"][0], 0)                          # straight at it: walk
+
+    def test_side_wall_cannot_win(self):
+        front = np.column_stack([np.full(300, 2.6), np.linspace(-0.6, 0.6, 300), np.full(300, 0.3)])
+        side = np.column_stack([np.linspace(0.2, 3.5, 900), np.full(900, -0.5), np.full(900, 0.3)])
+        w = fit_wall(np.vstack([front, side]), max_yaw=D.MAX_WALL_YAW)
+        self.assertLess(abs(w["yaw_deg"]), 5)
+        self.assertAlmostEqual(w["dist"], 2.6, delta=0.02)
 
 
 def P(e_d=0.0, e_l=0.0, e_yaw=0.0):
@@ -158,9 +176,17 @@ class DockRunTest(unittest.TestCase):
         r = D.DockRun(0.0, log=lambda m: None)
         cmd, act, info = r.step(1.0, LOST, False, False)
         self.assertEqual(cmd, "stop")                                # stop and wait, do not guess
-        t, out = self.run_until(r, 1.0, LOST, until="backoff")
+        t, out = self.run_until(r, 1.0, LOST, until="failed")
         self.assertGreater(t, D.DockRun.LOST_S)
-        self.assertEqual(r.attempt, 2)
+        self.assertNotIn("backoff", [o[1] for o in out])             # never backs off blind
+        self.assertTrue(all(o[2] == "stop" for o in out))
+
+    def test_new_attempt_has_a_fresh_clock(self):
+        r = D.DockRun(0.0, log=lambda m: None)
+        t, _ = self.run_until(r, 0.0, P(), until="lie")
+        t, _ = self.run_until(r, t, None, lying=True, until="approach")   # no charge -> stand up, back off
+        o = r.step(t + 1.0, LOST, False, False)
+        self.assertEqual(r.phase, "approach")                        # 1 s without view is not 6 s
 
     def test_settle_interrupted(self):
         r = D.DockRun(0.0, log=lambda m: None)

@@ -76,7 +76,28 @@ def load_teach(path=TEACH_FILE):
     v = view_coords(rec["tag"], rec["wall"])
     if v is None:
         raise ValueError("taught tag ray does not meet the taught wall")
-    return {"D": v[0], "l": v[1], "yaw": v[2], "time": rec.get("time", "")}
+    return {"D": v[0], "l": v[1], "yaw": v[2], "time": rec.get("time", ""),
+            "bearing": bearing(rec["tag"]), "side": rec["tag"]["side"]}
+
+
+def bearing(tag):
+    """Tag direction from the camera, rad, + = left."""
+    return math.atan2(tag["img"][0] / 2.0 - tag["cx"], FOCAL_PX)
+
+
+FAR_SIDE = 0.5        # far mode drives only while the tag is smaller than this x taught size (~0.7 m away)
+
+
+def far_plan(tag, teach, why):
+    """Tag seen but no usable wall yet (too far / wall not in view): turn to put the tag where it was when
+    taught and walk slowly at it. Never for the last part: that needs the wall."""
+    if tag["side"] >= FAR_SIDE * teach["side"]:
+        return {"ok": False, "why": "close to the tag but " + why}
+    e_b = math.degrees(bearing(tag) - teach["bearing"])
+    wz = 0.0 if abs(e_b) < 3.0 else math.copysign(min(W_MAX, max(W_MIN, abs(K_YAW * math.radians(e_b)))), e_b)
+    vx = V_MAX if abs(e_b) < 15.0 else 0.0
+    return {"ok": True, "far": True, "why": why, "e_b": round(e_b, 1), "at_dock": False, "aimed": False,
+            "cmd": (round(vx, 3), 0.0, round(wz, 3))}
 
 
 def plan(tag, wall, teach):
@@ -84,16 +105,16 @@ def plan(tag, wall, teach):
     Returns dict: ok, why, e_d (m, + = still too far from the wall), e_l (m, + = must go left along the wall),
     e_yaw (deg, + = must turn left), at_dock, cmd (vx, vy, wz) in the body frame."""
     if tag is None:
-        return {"ok": False, "why": "tag yoxdur"}
+        return {"ok": False, "why": "no tag"}
     if wall is None:
-        return {"ok": False, "why": "divar tapılmadı"}
+        return far_plan(tag, teach, "no wall found")
     if abs(wall["yaw_deg"]) > MAX_WALL_YAW:
-        return {"ok": False, "why": "qabaqda divar yoxdur (yan divar %.0f°)" % wall["yaw_deg"]}
+        return far_plan(tag, teach, "no wall ahead (side wall %.0f deg)" % wall["yaw_deg"])
     if wall["inliers"] < MIN_INLIERS or wall["rms"] > MAX_RMS:
-        return {"ok": False, "why": "divar zəif (%d nöqtə, rms %.0f mm)" % (wall["inliers"], wall["rms"] * 1e3)}
+        return far_plan(tag, teach, "weak wall (%d pts, rms %.0f mm)" % (wall["inliers"], wall["rms"] * 1e3))
     v = view_coords(tag, wall)
     if v is None:
-        return {"ok": False, "why": "tag divarda deyil"}
+        return far_plan(tag, teach, "tag not on the wall")
     d, l, yaw, n, t = v
     e_d, e_l, e_yaw = d - teach["D"], l - teach["l"], yaw - teach["yaw"]
     move = e_d * n + e_l * t                    # body-frame translation still needed
@@ -146,6 +167,8 @@ class DockRun:
 
     def _go(self, phase, now, msg=""):
         self.phase, self.t_phase = phase, now
+        if phase == "approach":
+            self.t_ok = self.t_best = now          # every approach starts with a fresh clock
         if msg:
             self.log("[dock] " + msg)
 
@@ -173,8 +196,13 @@ class DockRun:
                 return self._fail_attempt(now, "took too long", lying) + ("",)
             if not ok:
                 if now - self.t_ok > self.LOST_S:
-                    return self._fail_attempt(now, "lost the tag/wall: " + (plan or {}).get("why", ""), lying) + ("",)
+                    # cannot see the dock: retrying blind makes no sense - stop and give up
+                    self.result = "cannot see the dock: " + (plan or {}).get("why", "")
+                    self._go("failed", now, "GIVING UP - " + self.result)
+                    return "stop", None, self.result
                 return "stop", None, "waiting: " + (plan or {}).get("why", "")
+            if plan.get("far"):
+                return tuple(plan["cmd"]), None, "heading for the tag (%s)" % plan["why"]
             err = abs(plan["e_d"]) + abs(plan["e_l"]) + math.radians(abs(plan["e_yaw"])) * 0.3
             if self.best is None or err < self.best - 0.005:
                 self.best, self.t_best = err, now
@@ -305,7 +333,7 @@ class DockSensors:
                 wall = None
                 if enabled:
                     # the L1 covers only part of the view per frame: use the last ~0.8 s, like the map does
-                    wall = fit_wall(self.robot.lidar_points_base(), iters=150)
+                    wall = fit_wall(self.robot.lidar_points_base(), iters=150, max_yaw=MAX_WALL_YAW)
                 if wall is not None:
                     wall = {k: v for k, v in wall.items() if not k.startswith("_")}
                 now = time.monotonic()

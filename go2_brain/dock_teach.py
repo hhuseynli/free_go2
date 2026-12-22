@@ -22,16 +22,17 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # wall search box in the body frame (x forward, y left, z up from the body centre; floor is at about -0.3)
-WALL_X = (0.15, 2.5)
+WALL_X = (0.15, 4.0)
 WALL_Y = 0.6
 WALL_Z = (-0.15, 0.8)
 
 
-def fit_wall(pts, thresh=0.02, iters=300, seed=0):
+def fit_wall(pts, thresh=0.02, iters=300, seed=0, max_yaw=None):
     """Line a*x + b*y = d through the points of the wall in front (body frame, metres).
     Returns dict(dist, yaw_deg, n, inliers, rms) or None. dist: from the body centre to the wall along its
     normal. yaw_deg: angle of the wall normal (robot -> wall) against the robot's forward axis; + = the nearest
-    wall point is to the left of straight ahead, i.e. the robot is turned RIGHT of square."""
+    wall point is to the left of straight ahead, i.e. the robot is turned RIGHT of square.
+    max_yaw (deg): only lines roughly in front count, so a long side wall cannot win."""
     if pts is None or len(pts) == 0:
         return None
     p = pts[(pts[:, 0] > WALL_X[0]) & (pts[:, 0] < WALL_X[1]) & (np.abs(pts[:, 1]) < WALL_Y)
@@ -49,6 +50,8 @@ def fit_wall(pts, thresh=0.02, iters=300, seed=0):
         if n < 0.1:
             continue
         nrm = np.array([-v[1], v[0]]) / n
+        if max_yaw is not None and abs(nrm[0]) < math.cos(math.radians(max_yaw)):
+            continue
         inl = np.abs((p - p[i]) @ nrm) < thresh
         if best is None or inl.sum() > best.sum():
             best = inl
