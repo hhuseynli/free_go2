@@ -126,3 +126,11 @@ cd ~/free_go2/go2_brain
 - While wandering: somebody within 2.5 m in front for 0.8 s -> it stops, turns to them, looks up (body pitch), makes a sound and wiggles. Then 60 s pause.
 - One raised hand (up to 4 m, 0.7 s) -> the same with a card. Happy only if the card was taken; "no" sound if the dispenser is empty or blocked.
 - Sounds: `hi*`, `happy*`, `no*` in `sounds/`. The remote, joystick, STOP and "Neo" end a meeting at once.
+
+## Moods, idle habits, party mode
+
+- `--moods`: sleepy (battery at 35% or less: slower), excited (1 min after a card was taken: faster), curious (30 s after meeting somebody).
+  Sounds named `<kind>_<mood>*` are preferred, e.g. `hi_sleepy1.wav`, else any `<kind>*`.
+- `--idle-habits`: every 45-100 s, when nobody was seen for 8 s and there is 0.8 m of room: look around, tilt the head, stretch or sit.
+- Party button / "Neo, party": hello, wiggle, stretch, heart; the dance too with `--demo-gestures`. Music: `party*.wav` in `sounds/`.
+  A move the firmware does not know is skipped. STOP, joystick and remote end it.

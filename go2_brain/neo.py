@@ -22,6 +22,7 @@ PHRASES = {
     "sit": ("sit", "sit down", "lie down", "down", "сидеть", "сядь", "ложись", "лежать", "otur", "uzan"),
     "stand": ("stand", "stand up", "get up", "встань", "вставай", "встать", "qalx", "ayağa qalx", "ayağa dur"),
     "dance": ("dance", "танцуй", "потанцуй", "станцуй", "rəqs et", "rəqs elə", "oyna"),
+    "party": ("party", "party time", "let's party", "вечеринка", "давай праздновать", "şənlik", "şənlənək"),
     "heart": ("heart", "show heart", "i love you", "покажи сердце", "сердечко", "люблю тебя", "ürək göstər", "səni sevirəm"),
     "walk": ("walk", "go for a walk", "go walk", "walk around", "patrol", "explore", "гуляй", "иди гуляй", "погуляй", "gəz", "get gəz"),
     "charge": ("go charge", "charge", "go home", "go to your place", "заряжайся", "иди заряжаться", "домой", "место",
