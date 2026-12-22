@@ -21,7 +21,12 @@
   @media (max-width:860px) { main { grid-template-columns:1fr; } }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px; }
   .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:0 0 8px; font-weight:600; }
-  #radar { width:100%; max-width:520px; aspect-ratio:1; display:block; margin:0 auto; background:#14181e; border-radius:10px; }
+  #radar { width:100%; aspect-ratio:1; display:block; background:#14181e; border-radius:10px; }
+  .views { display:grid; grid-template-columns:16fr 9fr; gap:10px; align-items:start; margin-bottom:10px; }
+  @media (max-width:700px) { .views { grid-template-columns:1fr; } }
+  figure { margin:0; }
+  figcaption { font-size:12px; color:var(--mut); margin-bottom:4px; }
+  #front { width:100%; aspect-ratio:16/9; object-fit:contain; display:block; background:#000; border-radius:10px; }
   #info { font-size:16px; min-height:22px; margin-top:8px; text-align:center; }
   #notes { color:var(--warn); font-size:13px; min-height:18px; text-align:center; }
   .pads { display:flex; justify-content:space-around; align-items:center; gap:10px; user-select:none; -webkit-user-select:none; }
@@ -80,8 +85,14 @@
 <main>
   <section>
     <div class="card">
-      <h2>Camera <span id="camlabel" class="hint"></span></h2>
-      <img id="video" alt="camera">
+      <h2>Cameras <span id="camlabel" class="hint"></span></h2>
+      <div class="views">
+        <figure><figcaption>Front camera · dock tag</figcaption><img id="front" alt="front camera"></figure>
+        <figure><figcaption>LiDAR · around the robot</figcaption><canvas id="radar" width="520" height="520"></canvas></figure>
+      </div>
+      <div id="info"></div>
+      <div id="notes"></div>
+      <figure><figcaption>Depth camera · colour + depth (red = near)</figcaption><img id="video" alt="depth camera"></figure>
       <div id="cinfo"></div>
     </div>
     <div class="card">
@@ -91,14 +102,7 @@
       <div class="acts" style="margin-top:8px"><button id="mapReset">Clear map</button></div>
     </div>
     <details class="more">
-      <summary>More: LiDAR view, joystick</summary>
-      <div class="card">
-        <h2>LiDAR · around the robot</h2>
-        <canvas id="radar" width="520" height="520"></canvas>
-        <div id="info"></div>
-        <div id="notes"></div>
-        <div class="hint" style="text-align:center">Red: LiDAR obstacles · orange: camera obstacles · green: free · blue: path</div>
-      </div>
+      <summary>More: joystick</summary>
       <div class="card" id="simcard" style="display:none">
         <h2>Simulation map · <span id="simlabel"></span></h2>
         <canvas id="simmap" width="640" height="480" style="width:100%;display:block;background:#14181e;border-radius:10px"></canvas>
@@ -285,12 +289,20 @@ function render(s) {
 const BLANK = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 // Görüntü yalnız səhifə görünəndə axır (arxa plan tabında Wi-Fi və Jetson-un CPU-su boşuna işləməsin)
 let streamOn = false;
+let frontOn = false;
 function syncStream() {
   const want = !document.hidden && st && st.cam && st.cam.ok;
-  if (want === streamOn) return;
-  streamOn = want;
-  $("video").src = want ? "/stream?t=" + Date.now() : BLANK;
+  if (want !== streamOn) {
+    streamOn = want;
+    $("video").src = want ? "/stream?t=" + Date.now() : BLANK;
+  }
+  const wantF = !document.hidden && !!st && !st.sim;   // front camera: real robot only
+  if (wantF !== frontOn) {
+    frontOn = wantF;
+    $("front").src = wantF ? "/front?t=" + Date.now() : BLANK;
+  }
 }
+$("front").onerror = () => { if (frontOn) { frontOn = false; setTimeout(syncStream, 1500); } };
 document.addEventListener("visibilitychange", syncStream);
 $("video").onerror = () => { if (streamOn) { streamOn = false; setTimeout(syncStream, 1500); } };
 

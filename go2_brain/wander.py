@@ -472,6 +472,19 @@ class Controller:
                 "tag": None if tag is None else {k: tag[k] for k in ("side", "off_x", "dist_m")},
                 "wall": None if wall is None else {k: wall[k] for k in ("dist", "yaw_deg", "inliers", "rms")}}
 
+    def front_frames(self):
+        """Front camera with the dock tag drawn on it, for the panel (MJPEG). None in simulation."""
+        if getattr(self.args, "sim", False):
+            return None
+        return self._dock_sensors().frames()
+
+    def _dock_sensors(self):
+        import dock
+        with self.lock:
+            if self.dock_sens is None:
+                self.dock_sens = dock.DockSensors(self.robot, log=self.log)
+            return self.dock_sens
+
     def _set_dock_shadow(self, on):
         if on:
             if getattr(self.args, "sim", False):
@@ -481,8 +494,7 @@ class Controller:
                 self.dock_teach = dock.load_teach()     # read again each time: a new teach applies at once
             except (OSError, ValueError) as e:
                 return "Dok öyrədilməyib: %s" % e
-            if self.dock_sens is None:
-                self.dock_sens = dock.DockSensors(self.robot, log=self.log)
+            self._dock_sensors()
         if self.dock_sens is not None:
             self.dock_sens.set_enabled(on)
         if self.disp is not None:                       # dispenser LED reflects on the tag
@@ -660,6 +672,17 @@ def serve(ctl, port):
                 self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
             elif self.path.startswith("/api/map.png"):
                 self._send(200, "image/png", ctl.map_png())
+            elif self.path.startswith("/front") and not getattr(ctl.args, "sim", False):
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    for j in ctl.front_frames():
+                        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                         + str(len(j)).encode() + b"\r\n\r\n" + j + b"\r\n")
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
             elif self.path.startswith("/stream") and ctl.cam is not None:
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")

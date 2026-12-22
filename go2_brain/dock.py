@@ -105,7 +105,8 @@ def plan(tag, wall, teach):
 
 
 class DockSensors:
-    """Own thread: front-camera tag + LiDAR wall fit, at most `rate` Hz, only while enabled."""
+    """Own thread: front-camera tag + LiDAR wall fit, at most `rate` Hz. Runs while docking is enabled
+    or someone watches the front view (frames()); the wall fit only while enabled."""
 
     def __init__(self, robot, log=print, rate=8.0):
         self.robot, self.log, self.period = robot, log, 1.0 / rate
@@ -115,6 +116,9 @@ class DockSensors:
         self.tag_t = self.wall_t = 0.0
         self.err = ""
         self._cam = self._finder = None
+        self.viewers = 0
+        self.jcond = threading.Condition()
+        self.jpeg, self.jpeg_n = None, 0
         threading.Thread(target=self._run, name="dock", daemon=True).start()
 
     def set_enabled(self, on):
@@ -127,9 +131,43 @@ class DockSensors:
             wall = self.wall if now - self.wall_t < WALL_STALE else None
             return tag, wall, self.err
 
+    def frames(self):
+        """MJPEG generator for the panel: annotated front-camera JPEGs as they come."""
+        with self.lock:
+            self.viewers += 1
+        last = -1
+        try:
+            while True:
+                with self.jcond:
+                    if self.jpeg_n == last:
+                        self.jcond.wait(2.0)
+                    j, n = self.jpeg, self.jpeg_n
+                if j is not None and n != last:
+                    last = n
+                    yield j
+        finally:
+            with self.lock:
+                self.viewers -= 1
+
+    def _publish(self, img, tag):
+        import cv2
+        from dock_vision import annotate
+        out = annotate(img, tag)
+        out = cv2.resize(out, (640, int(out.shape[0] * 640 / out.shape[1])), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        if ok:
+            with self.jcond:
+                self.jpeg, self.jpeg_n = buf.tobytes(), self.jpeg_n + 1
+                self.jcond.notify_all()
+
     def _run(self):
         while True:
-            self.enabled.wait()
+            with self.lock:
+                viewing = self.viewers > 0
+            enabled = self.enabled.is_set()
+            if not (enabled or viewing):
+                time.sleep(0.2)
+                continue
             t0 = time.monotonic()
             try:
                 if self._cam is None:
@@ -137,9 +175,12 @@ class DockSensors:
                     self._cam, self._finder = FrontCamera(), TagFinder()
                 img = self._cam.grab()
                 tag = self._finder.find(img) if img is not None else None
-                # the L1 covers only part of the view per frame: use the last ~0.8 s, like the map does
-                pts = self.robot.lidar_points_base()
-                wall = fit_wall(pts, iters=150)
+                if viewing and img is not None:
+                    self._publish(img, tag)
+                wall = None
+                if enabled:
+                    # the L1 covers only part of the view per frame: use the last ~0.8 s, like the map does
+                    wall = fit_wall(self.robot.lidar_points_base(), iters=150)
                 if wall is not None:
                     wall = {k: v for k, v in wall.items() if not k.startswith("_")}
                 now = time.monotonic()
