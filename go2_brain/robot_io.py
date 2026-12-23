@@ -79,6 +79,7 @@ class RobotIO:
         self.battery = None
         self.battery_ma = None     # bms current, mA, + = charging
         self.low_t = 0.0
+        self.q = None              # joint angles, rad: FR, FL, RR, RL x hip, thigh, calf
         self._chg_since = None
         self.lidar_pose = None     # (R 3x3, t 3, yaw)
         self.lidar_pose_t = 0.0
@@ -121,6 +122,15 @@ class RobotIO:
                 self._chg_since = None
             elif self._chg_since is None:
                 self._chg_since = now
+            try:
+                self.q = [round(float(m.motor_state[i].q), 2) for i in range(12)]
+            except (AttributeError, IndexError):      # only a picture: must never cost the battery data
+                self.q = None
+
+    def joints(self):
+        """12 joint angles for the picture in the app, None when there is no fresh data."""
+        with self.lock:
+            return self.q if time.monotonic() - self.low_t < LOW_STALE else None
 
     def charging(self):
         """True: charging current held CHARGE_HOLD s. False: not charging. None: no fresh battery data."""
@@ -271,6 +281,13 @@ class RobotIO:
         except Exception:  # noqa: BLE001
             return -1
 
+    def body(self, roll, pitch, yaw):
+        """Lean the standing body (rad). Only while no Move is sent."""
+        try:
+            return self.sport.Euler(float(roll), float(pitch), float(yaw))
+        except Exception:  # noqa: BLE001
+            return -1
+
     def action(self, name):
         fn = {
             "standup": self.sport.StandUp,
@@ -279,6 +296,8 @@ class RobotIO:
             "recovery": self.sport.RecoveryStand,
             "hello": self.sport.Hello,
             "stretch": self.sport.Stretch,
+            "sitdown": self.sport.Sit,                          # sits like a dog; "standdown" lies down
+            "situp": self.sport.RiseSit,
             "heart": getattr(self.sport, "Heart", None),        # depends on the SDK version
             "dance": getattr(self.sport, "Dance1", None),
         }.get(name)

@@ -18,6 +18,9 @@ from gridnav import RES, wrap
 STEP = 2                                  # the rough search works on 10 cm cells
 NEAR = 0.10                               # m, a wall this far off still counts for a third
 GOOD, MARGIN = 0.70, 0.17                 # score to accept, and how much better than any other place
+# When it knew only a part of the office, new walls keep the score low although the place is right. Then many looks count
+# instead: the same place, clearly the best one every time, seen from different spots.
+SAME_N, SAME_GOOD, SAME_MARGIN, SAME_MOVED = 6, 0.45, 0.13, 1.0      # looks in a row, lowest score, mean lead, m between them
 GOOD_CHARGER = 0.50                       # the same when the charger says it is there
 MIN_WALLS, MIN_AREA = 150, 6.0            # cells, m2 seen since the restart before it makes sense to look
 
@@ -171,6 +174,7 @@ class Finder:
         self.old = Old(copy_map(old))
         self.t, self.at, self.last, self.tries, self.busy = -1e9, None, None, 0, False
         self.result = None                                                  # T, once it is sure
+        self.same = []                                                      # looks in a row at the same place: (T, lead, at)
         self.wrong = []                                                     # [(T, until)]: the charger was not there
 
     def due(self, pose, now, charging):
@@ -190,7 +194,7 @@ class Finder:
     def not_there(self, T, until):
         self.wrong.append((T, until))
         self.result = self.last = self.at = None
-        self.tries = 0
+        self.tries, self.same = 0, []
 
     def _look(self, m, at, pad, never=()):
         try:
@@ -211,8 +215,20 @@ class Finder:
                 self.last = T
             elif hint is None:
                 self.last = None
+            if hint is None and self.result is None and self._agree(T, v, v - other, at):
+                self.result = T
         finally:
             self.busy = False
+
+    def _agree(self, T, v, lead, at):
+        near = apart(T, self.same[-1][0], at) if self.same else (0, 0)
+        if v < SAME_GOOD or lead < SAME_MARGIN / 2 or near[0] > 0.3 or near[1] > math.radians(6):
+            self.same = []
+        if v < SAME_GOOD or lead < SAME_MARGIN / 2:
+            return False
+        self.same = self.same[1 - SAME_N * 2:] + [(T, lead, at)]
+        moved = max(math.hypot(q[2][0] - at[0], q[2][1] - at[1]) for q in self.same)
+        return len(self.same) >= SAME_N and moved >= SAME_MOVED and np.mean([q[1] for q in self.same]) >= SAME_MARGIN
 
 
 def merge(old, new, T):

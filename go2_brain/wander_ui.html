@@ -151,7 +151,7 @@
       </form>
       <div class="hint" id="heard"></div>
       <div class="acts" id="sounds" style="margin-top:8px"></div>
-      <div class="acts" style="margin-top:8px"><button id="cardBtn">🎴 Give card</button></div>
+      <div class="acts" style="margin-top:8px"><button id="cardBtn">🎴 Give card</button><button id="partyBtn">🎉 Party</button></div>
       <div class="row"><span>Dispenser</span><span id="c-card">-</span></div>
     </div>
     <div class="card dock">
@@ -211,7 +211,7 @@
 <div id="conn">No connection to the Jetson...<br><small>The robot stops by itself when joystick signals stop.</small></div>
 <script>
 const $ = id => document.getElementById(id);
-const STATE_COLORS = { "DOCK":"#f59e0b", "FOLLOW":"#0d9488", "WANDER":"#16a34a", "MANUAL":"#9333ea", "REMOTE":"#2563eb", "WAITING":"#d97706", "STOPPED":"#4b5563", "ACTION":"#0891b2", "HOME":"#f59e0b", "COME":"#db2777", "MEASURE":"#64748b" };
+const STATE_COLORS = { "DOCK":"#f59e0b", "FOLLOW":"#0d9488", "WANDER":"#16a34a", "MANUAL":"#9333ea", "REMOTE":"#2563eb", "WAITING":"#d97706", "STOPPED":"#4b5563", "ACTION":"#0891b2", "HOME":"#f59e0b", "COME":"#db2777", "GREET":"#db2777", "SHOW":"#a21caf", "LIFE":"#16a34a", "REST":"#6366f1", "MEASURE":"#64748b" };
 let st = null, failCount = 0;
 
 async function post(path, body) {
@@ -245,7 +245,7 @@ function render(s) {
   if (!s || !s.state) return;
   st = s;
   const e = $("state"), sn = s.state; e.textContent = sn; e.style.background = STATE_COLORS[sn] || "#333";
-  $("info").textContent = s.info || "";
+  $("info").textContent = (s.info || "") + (s.mood ? " · " + s.mood : "");
   $("notes").textContent = (s.notes || []).join(" · ");
   $("heard").textContent = (s.listening ? "Listening... " : "") + (s.heard ? "Heard: " + s.heard : "");
   refreshMap(s);
@@ -566,6 +566,7 @@ function refreshMap(s) {
   $("maplabel").textContent = n.goal ? "goal (" + n.goal.join(", ") + ")" : "";
 }
 $("mapReset").onclick = () => { if (confirm("Clear the map?")) post("/api/map/reset"); };
+$("partyBtn").onclick = () => { if (confirm("Party: hello, stretch, heart and more, about 30 to 60 s. Is there 1 m of free space all around the robot?")) post("/api/party", {on: true}); };
 $("cardBtn").onclick = () => post("/api/card", {});
 $("dockBtn").onclick = () => post("/api/dock_shadow", {on: !$("dockBtn").classList.contains("on")});
 $("measureBtn").onclick = () => {

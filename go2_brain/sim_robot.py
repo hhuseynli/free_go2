@@ -109,6 +109,14 @@ class SimRobot:
         self.floor = np.column_stack([r * np.cos(a), r * np.sin(a), GROUND_Z + rng.normal(0, 0.01, 4000)]
                                      ).astype(np.float32)
 
+    def visitor(self):
+        """Somebody walks about in the room: what the camera would say about it (only for the picture in the app)."""
+        t = time.monotonic() * .25
+        with self.lock:
+            dx, dy, a = 2.4 * math.cos(t) + .3 - self.x, 1.9 * math.sin(t) * math.cos(t) + .5 - self.y, self.yaw_
+        f, l = math.cos(a) * dx + math.sin(a) * dy, -math.sin(a) * dx + math.cos(a) * dy
+        return {"t": round(time.time() * 6) / 6, "seen": [(math.atan2(l, f), f - .3, math.sin(3 * t) > .6)] if f > .8 and abs(l) < .6 * f and f < 5 else []}
+
     # ---------------------------------------------------------------- physics
     def _free(self, x, y, yaw):
         """Does the rectangular body touch no surface?"""

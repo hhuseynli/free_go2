@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from types import SimpleNamespace
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -36,6 +37,8 @@ PLAN = os.path.join(HERE, "maps", "office_plan.npz")
 READ = 0.37                     # m, what the program reads as distance to the tag where it charges (0.33-0.41 all did)
 CAM = 0.30
 LENS_F, LENS_K1 = 1178.7, -0.281
+
+EXTRAS = os.environ.get("EXTRAS") == "1"        # dog life, moods, greeting, idle habits switched on
 
 
 def wrap(a):
@@ -231,7 +234,7 @@ class Office(sim_robot.SimRobot):
         cmd = self.queue.pop(0) if len(self.queue) > p["delay"] else (0., 0., 0.)
         if self.pos == "rising" and now > self.rise_t:
             self.pos = "up"
-        self.state.body_height = .08 if self.pos == "down" else .31 if self.pos == "up" else .2
+        self.state.body_height = .08 if self.pos == "down" else .1 if self.pos == "sit" else .31 if self.pos == "up" else .2
         if self.pos != "up" or max(abs(cmd[0]), abs(cmd[1])) < p["dead_v"] and abs(cmd[2]) < p["dead_w"]:
             cmd = (0., 0., 0.)
         ahead, left, turn = self.pad_frame()
@@ -398,13 +401,47 @@ class Office(sim_robot.SimRobot):
             self.pos = "down"
             self._shift(self.rng.normal(0, self.p["lie_slide"]), self.rng.normal(0, self.p["lie_slide"]))
             self.lie_at = self.pad_frame()
-        elif name == "recovery":
+        elif name == "sitdown":
+            self.pos = "sit"
+        elif name in ("recovery", "situp"):
             self.pos, self.rise_t = "rising", now + 2.
+        return 0
+
+    def body(self, roll, pitch, yaw):
         return 0
 
     def lidar(self, on):
         self.lidar_on = on
         self.lidar_t = time.monotonic() + (3. if on else 0.)
+
+
+class Eyes:
+    """The depth camera with its person detector: who is in view and not behind a wall; now and then somebody raises a hand."""
+
+    def __init__(self, r):
+        self.r, self.seek = r, False
+
+    def set_seek(self, on):
+        self.seek = on
+
+    def watch(self, seconds=3.):
+        pass
+
+    def _sees(self, x, y):
+        r, n = self.r, 25
+        for k in range(1, n):
+            i, j = r.plan.cell(r.x + (x - r.x) * k / n, r.y + (y - r.y) * k / n)
+            if not (0 <= i < r.plan.occ.shape[0] and 0 <= j < r.plan.occ.shape[1]) or r.plan.occ[i, j]:
+                return False
+        return True
+
+    def latest(self):
+        r, seen = self.r, []
+        for k, q in enumerate(r.people if self.seek and EXTRAS else []):
+            d, a = math.hypot(q["x"] - r.x, q["y"] - r.y), wrap(math.atan2(q["y"] - r.y, q["x"] - r.x) - r.yaw_)
+            if .4 < d < 5. and abs(a) < math.radians(33) and self._sees(q["x"], q["y"]):
+                seen.append((a, d - .3, int((time.monotonic() // 8 + 3 * k) % 5 == 0)))
+        return {"pts": r.depth_points(), "people": 0, "persons": seen, "near": min(seen, key=lambda q: q[1])[:2] if seen else None, "colours": None}, .05
 
 
 class Front:
@@ -489,7 +526,7 @@ def again(r, ctl, say):
     new = wander.Controller(SimpleNamespace(**dict(vars(ctl.args), sim=False, fresh_map=False)), r)
     new.map_saved_t = 1e18
     front = new.dock_sens = Front(r)
-    new.cam = SimpleNamespace(latest=lambda: ({"pts": r.depth_points(), "people": 0}, .05))
+    new.cam = Eyes(r)
     new.lidar_sw = SimpleNamespace(set=r.lidar)
     new._update_status = lambda *a, **k: None
     new._in_background = lambda job: job()
@@ -630,12 +667,13 @@ def play(seed, kind="mission", verbose=False, over=None):
         plan = Plan()
         r = Office(plan, p)
         args = SimpleNamespace(sim=True, auto=False, speed=.3, manual_speed=.5, max_speed=.8, fresh_map=True, dry_run=False,
-                               resume_after=3, need_panel=False, no_pauses=False, rate=10., no_camera=True)
+                               resume_after=3, need_panel=False, no_pauses=False, rate=10., no_camera=True,
+                               **dict.fromkeys(("life", "moods", "greet", "idle_habits"), EXTRAS))
         ctl = wander.Controller(args, r)
         args.sim = False
         ctl.map_saved_t = 1e18
         front = ctl.dock_sens = Front(r)
-        ctl.cam = SimpleNamespace(latest=lambda: ({"pts": r.depth_points(), "people": 0}, .05))
+        ctl.cam = Eyes(r)
         ctl.lidar_sw = SimpleNamespace(set=r.lidar)
         ctl._update_status = lambda *a, **k: None
         log = []
@@ -776,7 +814,7 @@ def play(seed, kind="mission", verbose=False, over=None):
         a, l, w = r.pad_frame()
         known = ctl.grid.known.sum() * gridnav.RES ** 2
         return dict(seed=seed, kind=kind, ok=ok, why=why, secs=round(clock.t - t0, 1), collisions=r.collisions, hits=r.hits[:4],
-                    restart=info, start=start, wandered=round(wandered, 1), known=round(float(known), 1), lost=round(math.degrees(wrap(r.O[2] + ctl.lock_map.fix[2])), 1) if hasattr(ctl, "lock_map") else None, drift=round(math.degrees(r.O[2]), 1), ended=ended,
+                    restart=info, start=start, did=dict(Counter(r.actions)), met=sum("Meeting somebody" in m for _, m in log), wandered=round(wandered, 1), known=round(float(known), 1), lost=round(math.degrees(wrap(r.O[2] + ctl.lock_map.fix[2])), 1) if hasattr(ctl, "lock_map") else None, drift=round(math.degrees(r.O[2]), 1), ended=ended,
                     end=[round(a, 3), round(l, 3), round(math.degrees(w), 1)], lies=r.actions.count("standdown"),
                     recover=[m.split("] ")[-1].split(" - ")[0] for m in rec], trouble=p.get("trouble"), p={k: round(float(v), 4) for k, v in p.items() if k not in ("kind", "trouble")})
     finally:
@@ -822,7 +860,6 @@ def main():
 
 
 def report(res):
-    from collections import Counter
     for k in sorted({d["kind"] for d in res}):
         q = [d for d in res if d["kind"] == k]
         good = [d for d in q if d["ok"]]

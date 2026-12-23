@@ -125,3 +125,70 @@ cd ~/free_go2/go2_brain
 - Charged to 90% (`--undock-soc`): it stands up, backs off the pad and goes on wandering, if wandering was on before. STOP, Sit and "Wander OFF" cancel that.
 - The LiDAR is off while charging and comes back on at 85%; the map is kept meanwhile. To leave it on: `--lidar-on-charging`.
 - Below 25% it tries the way home again (with growing pauses) after a trip was interrupted, for example by the remote.
+
+## Meeting people (`--greet`, off by default)
+
+- While wandering: somebody within 2.5 m in front for 0.8 s -> it stops, turns to them, looks up (body pitch), makes a sound and wiggles. Then 60 s pause.
+- One raised hand (up to 4 m, 0.7 s) -> the same with a card. Happy only if the card was taken; "no" sound if the dispenser is empty or blocked.
+- Sounds: `hi*`, `happy*`, `no*` in `sounds/`. The remote, joystick, STOP and "Neo" end a meeting at once.
+
+## Moods, idle habits, party mode
+
+- `--moods`: sleepy (battery at 35% or less: slower), excited (1 min after a card was taken: faster), curious (30 s after meeting somebody).
+  Sounds named `<kind>_<mood>*` are preferred, e.g. `hi_sleepy1.wav`, else any `<kind>*`.
+- `--idle-habits`: every 45-100 s, when nobody was seen for 8 s and there is 0.8 m of room: look around, tilt the head, stretch or sit.
+- Party button / "Neo, party": hello, wiggle, stretch, heart; the dance too with `--demo-gestures`. Music: `party*.wav` in `sounds/`.
+  A move the firmware does not know is skipped. STOP, joystick and remote end it.
+
+## New and known people
+
+| Who | Without a raised hand | With one raised hand |
+|---|---|---|
+| New, or the face is not clear | sound, wiggle; with `--card-for-new` a card and the introduction | card and the introduction |
+| Known (`--faces`) | greeting `hello_<name>*.wav`, else `happy*` | card, once a day |
+
+- The introduction is `intro*.wav` in `sounds/` (about 15 s, at most 25 s). It plays after the card was taken.
+- Nobody gets two cards: strangers are told apart by the colours they wear, for 20 minutes, in memory only.
+- Faces: `faces.py --get-models`, then `--enroll NAME --consent`. Only with written consent. Stored in `go2_brain/faces/` on the Jetson, not in git.
+
+## Speaking to Neo
+
+- Hold to talk in the app (needs HTTPS): the phone sends the recording to `/api/talk`; the name "Neo" is not needed there.
+- A microphone on the robot: `./run_ears.sh --mic plughw:2,0`. Here the name is needed. It does not listen while Neo itself makes a sound.
+- Both use the same speech-to-text on the robot (see above), so they work without internet.
+
+## Without network, and alerts
+
+| Gone | Goes on | Does not work |
+|---|---|---|
+| Internet | everything on the robot, the app and cards over the local Wi-Fi | push messages wait, after 15 minutes they are dropped |
+| Wi-Fi | wandering, charging, greeting, faces, sounds, the remote | cards ("no" sound), app, speech. **STOP in the app cannot reach the robot: keep the remote near** |
+| Speech-to-text | everything else | speech |
+
+- Alerts in the app: fell over, battery under 15%, cannot reach or leave the charger, no LiDAR, dispenser empty, jammed or offline, program error.
+- On phones with the app closed: `pip3 install --user pywebpush` on the Jetson and the app over HTTPS.
+- Neo cannot report that it is offline itself; an open app shows "Disconnected".
+
+## Living like a dog (`--life`)
+
+- Instead of exploring all the time: a stroll to a place it knows (it likes places where it met people), standing and looking around, sitting,
+  a nap of 1-3 minutes. Sleepy: more naps; excited: more strolls. In a new room it explores about 10 m first.
+- It naps only beside a wall or furniture (0.5-0.95 m), not in the middle, and not while people are near.
+- It gets up for somebody close, a raised hand, "Neo", a voice command (then does it), or when it has to charge. STOP: it stays down.
+- Sounds: `yawn*`, `sit*`, `idle*`, `curious*`. The rhythm is in the table at the top of `life.py`.
+
+## The phone app
+
+- Open `http://<jetson-ip>:8080` on the phone, then "Add to home screen". The old panel is at `/classic`.
+- Home (what he does, his battery in the O), Talk, Give card, Map, More, and full-screen driving behind GO: two joysticks, four pictures (tap the small one to swap), STOP always in reach.
+- **Around him** (Map and driving): one 3D scene instead of sensor pictures. `scene.py` puts the sensors together: walls and furniture from the LiDAR map, four thin posts in a
+  rectangle = legs of a chair or table, people from the depth camera (the LiDAR keeps their place when he turns away), names from an object model. For the picture only: nothing here
+  moves the robot, and the planner does not read it. Drag turns, two fingers zoom, the button at the top right shows the whole room. The LiDAR and depth pictures are still at `/classic`.
+- Neo in the app is Unitree's own Go2 model (`phone/go2.bin`, BSD-3) moved by his real joint angles (`rt/lf/lowstate`). 3D engine: three.js, served by the robot, no internet needed.
+- **Names for things** (optional): put `yolov8n.onnx` into `go2_brain/models/`. Faster, on the Jetson:
+  `/usr/src/tensorrt/bin/trtexec --onnx=models/yolov8n.onnx --saveEngine=models/yolov8n.engine --fp16`. It runs once a second, only while somebody looks at the scene.
+  A humanoid robot counts as a person for these models. YOLOv8 is AGPL-3.0: check that before selling this.
+- STOP repeats until the robot confirms it. Without an answer it says so: then use the remote.
+- **HTTPS** (hold to talk, push messages, full install on Android): `--tls-cert fullchain.pem --tls-key privkey.pem`, then `https://<name>:8443`.
+  With Tailscale: `tailscale cert <machine>.<tailnet>.ts.net` makes both files. Keep them outside this folder.
+- There is no login: whoever is on the Wi-Fi can drive. Keep the robot off the guest network.

@@ -80,20 +80,21 @@ def post(url, body, timeout):
 
 
 class Ears:
-    def __init__(self, stt, wander, log=print, post=post):
-        self.stt, self.wander, self.log, self.post = stt, wander, log, post
+    def __init__(self, stt, wander, log=print, post=post, timeout=20.0):
+        self.stt, self.wander, self.log, self.post, self.timeout = stt, wander, log, post, timeout
         self.called_until = 0.0
 
-    def hear(self, pcm):
-        """One sentence (int16) -> what it may be, the best guess first."""
+    def hear(self, pcm, called=None):
+        """One sentence (int16) -> what it may be, the best guess first. called: it is meant for Neo, with or without the name."""
+        called = time.monotonic() < self.called_until if called is None else called
         pcm = np.concatenate([np.zeros(RATE // 5, np.int16), pcm, np.zeros(RATE // 4, np.int16)])      # very short words get lost without
         body = {"pcm": base64.b64encode(pcm.astype("<i2").tobytes()).decode(), "keyterms": KEYTERMS, "keyterm_score": 4, "keyterm_first_score": 1}
         texts = []
         for lang in LANGS:
-            text = (self.post(self.stt + "/stt", dict(body, language=lang), 20.0).get("text") or "").strip()
+            text = (self.post(self.stt + "/stt", dict(body, language=lang), self.timeout).get("text") or "").strip()
             if text:
                 texts.append(text)
-                if neo.certain(text, time.monotonic() < self.called_until):
+                if neo.certain(text, called):
                     return [text]                         # word for word a command: no need to listen again
                 if len(text.split()) > 9 and not neo.parse(text)[1]:
                     break                                 # people talking to each other
@@ -136,7 +137,7 @@ def microphone(dev):
 def read_wav(path):
     with wave.open(path) as w:
         if (w.getframerate(), w.getsampwidth(), w.getnchannels()) != (RATE, 2, 1):
-            raise ValueError(path + ": need 16 kHz, 16 bit, mono")
+            raise ValueError("%s: need 16 kHz, 16 bit, mono" % path)
         return np.frombuffer(w.readframes(w.getnframes()), "<i2")
 
 
@@ -167,11 +168,22 @@ def main():
             except (OSError, ValueError) as e:            # speech-to-text or wander.py is not running (yet)
                 ears.log("[ears] %s" % e)
     threading.Thread(target=work, daemon=True).start()
+    own = [0.0]                                           # Neo makes a sound itself: until then it does not listen
+
+    def noise():
+        while True:
+            try:
+                if post(a.wander + "/api/status_short", {}, 1.0).get("playing"):
+                    own[0] = time.monotonic() + 0.8
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.3)
+    threading.Thread(target=noise, daemon=True).start()
     cut = Cutter(a.min_rms)
     ears.log("[ears] listening on %s%s" % (a.mic, "" if cut.vad else " (no webrtcvad: by loudness only)"))
     for x in microphone(a.mic):
-        if x is None:
-            cut = Cutter(a.min_rms)
+        if x is None or time.monotonic() < own[0]:
+            cut = Cutter(a.min_rms) if x is None or cut.now is not None else cut
             continue
         pcm = cut.feed(x)
         if pcm is None:

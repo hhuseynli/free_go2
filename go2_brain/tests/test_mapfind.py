@@ -70,6 +70,24 @@ class FindTest(unittest.TestCase):
         f.start(new, mapfind.apply(T, (1., 3., 0.)), 0., mapfind.apply(T, (1.05, 2.95, .1)))()
         self.assertIsNotNone(f.result)
 
+    def looks(self, *looks):
+        """(place, score, score of the next best, where the robot is) one after the other -> the look that settled it, or None"""
+        f = mapfind.Finder(world(), (1., 3., 0.))
+        it = iter(looks)
+        f.old = SimpleNamespace(find=lambda m, at, hint=None, never=(): next(it)[:3])
+        for k, q in enumerate(looks):
+            f.start(world(T), q[3] + (0.,), k * 10.)()
+            if f.result is not None:
+                return k + 1
+
+    def test_many_looks_that_agree_make_up_for_a_low_score(self):
+        look = lambda k, v=.55, other=.38, t=(1., 2., .5), step=.5: (t, v, other, (k * step, 0.))
+        self.assertEqual(self.looks(*[look(k) for k in range(12)]), mapfind.SAME_N)
+        self.assertIsNone(self.looks(*[look(k, step=.05) for k in range(12)]))                    # always from the same spot
+        self.assertIsNone(self.looks(*[look(k, other=.47) for k in range(12)]))                   # another place is nearly as good
+        self.assertIsNone(self.looks(*[look(k, v=.4, other=.1) for k in range(12)]))              # does not fit at all
+        self.assertIsNone(self.looks(*[look(k, t=(1. + (k % 4 == 3), 2., .5)) for k in range(12)]))      # now here, now there
+
     def test_charger_was_moved(self):
         new, f = world(T), mapfind.Finder(world(), (1., 3., 0.))
         for k, p in enumerate(((3., 2., 0.), (4., 1., 1.))):
