@@ -12,11 +12,11 @@ import audio_player as ap
 
 class Hub:
     def __init__(self):
-        self.calls, self.late = [], 0
+        self.calls, self.late, self.slow = [], 0, None
 
     def call(self, api, param):
         self.calls.append((time.time(), api, json.loads(param)))
-        if api == ap.API_MEGA_EXIT and self.late:
+        if api == self.slow and self.late:
             self.late -= 1
             return 3104, ""
         return 0, json.dumps({"audio_list": [{"CUSTOM_NAME": n, "UNIQUE_ID": "id_" + n} for n in ("theirs",)]}) if api == ap.API_LIST else ""
@@ -75,12 +75,14 @@ class StreamTest(unittest.TestCase):
         self.assertEqual(self.apis().count(ap.API_MEGA_ENTER), 2)
         p.stop()
 
-    def test_the_end_gets_a_second_try(self):
-        p = self.player(.2)
-        self.hub.late = 1
-        p.play("hi_neo")
-        self.done(p)
-        self.assertEqual((p.status()["failed"], self.apis().count(ap.API_MEGA_EXIT)), (0, 2))
+    def test_start_and_end_get_a_second_try(self):
+        for api in (ap.API_MEGA_ENTER, ap.API_MEGA_EXIT):
+            p = self.player(.2)
+            self.hub.late, self.hub.slow = 1, api
+            p.play("hi_neo")
+            self.done(p)
+            self.assertEqual((p.status()["failed"], self.apis().count(api)), (0, 2))
+            self.assertIn(ap.API_MEGA_CHUNK, self.apis())
 
     def test_ours_need_no_place_on_the_robot(self):
         p = self.player(.2)

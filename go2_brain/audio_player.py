@@ -242,6 +242,14 @@ class AudioPlayer:
             raise RuntimeError("audiohub api %d -> code %s" % (api, code))
         return data
 
+    def _call_twice(self, api):
+        """Once in a while the robot does not answer in time, mostly after a long sound (2026-12-23)."""
+        try:
+            self._call(api)
+        except RuntimeError as e:
+            self.log("[audio] %s, again" % e)
+            self._call(api)
+
     def _connect(self):
         if self.dry_run:
             self.hub = _DryHub(self.log)
@@ -327,7 +335,8 @@ class AudioPlayer:
         self._set(megaphone=True)
         t0 = time.time()
         try:
-            self._call(API_MEGA_ENTER)
+            self._call_twice(API_MEGA_ENTER)
+            t0 = time.time()
             for i, ch in enumerate(parts, 1):
                 if self.cut.is_set():
                     break
@@ -338,11 +347,7 @@ class AudioPlayer:
             self.cut.wait(max(0.0, t0 + dur + self.tail - time.time()))
         finally:
             try:
-                try:
-                    self._call(API_MEGA_EXIT)
-                except RuntimeError as e:                 # no answer in time, once in a while: or it stays in this mode
-                    self.log("[audio] %s, again" % e)
-                    self._call(API_MEGA_EXIT)
+                self._call_twice(API_MEGA_EXIT)           # or it stays in this mode
             finally:
                 self._set(megaphone=False)
         return time.time() - t0, dur
