@@ -282,12 +282,13 @@ class Trust:
     Only ground that the copy before it knew too is judged: a corner seen once from afar still changes a lot."""
     EVERY_S, NEW_S = 1.0, 40.0
     WALKED_M = 1.0
-    PROOF = 8                # looks that must still fit the copy before it, until a new copy counts
+    PROOF = 8                # looks while moving, none of them a bad fit, until a new copy counts
     LOW, SURE = 0.78, 0.9   # carried away: 0.4-0.68, in place: 0.97, seldom below 0.89 (simulated)
 
     def __init__(self, proved=None):
         """proved: a map from the disk or one just joined. It is compared with as it is, from the first look on."""
         self.old = self.before = self.grid = self.next = None
+        self.moves = 0                               # looks from a new spot, also where there is nothing to compare with
         self.trail = np.zeros((0, 2), np.float32)
         self.t = self.made = -1e9
         self.bad, self.fit, self.at, self.looks, self.since, self.total, self.recent = 0.0, None, None, 0, -1e9, 0.0, 1.0
@@ -311,13 +312,13 @@ class Trust:
                 setattr(self.grid, k, v.copy())
 
     def _renew(self, grid, now):
-        """A newer copy of the map. It waits until some more looks fit the copy before it: carried just now, the map gets
-        redrawn around the wrong place while the robot stands or docks, and such a copy would always fit."""
+        """A newer copy of the map. It waits until the robot moved on and nothing looked wrong: carried just now, the map
+        gets redrawn around the wrong place while the robot stands or docks, and such a copy would always fit."""
         good = self.bad < 0.15 and self.recent > 0.85
         if self.next is not None:
             if not good:
                 self.next = None
-            elif self.looks - self.next[1] >= self.PROOF:
+            elif self.moves - self.next[1] >= self.PROOF:
                 self.take(self.next[0], now)
         elif good and now - self.made > self.NEW_S and now - self.since > 15.0:
             if self.before is None:                  # nothing to compare with yet
@@ -327,7 +328,7 @@ class Trust:
             for k, v in list(g.__dict__.items()):
                 if isinstance(v, (np.ndarray, list)):
                     setattr(g, k, v.copy())
-            self.next = g, self.looks
+            self.next = g, self.moves
 
     @staticmethod
     def _near(at):
@@ -353,7 +354,7 @@ class Trust:
             self._renew(grid, now)
         if self.before is None or self.at is not None and math.hypot(pose[0] - self.at[0], pose[1] - self.at[1]) < 0.05 and abs(wrap(pose[2] - self.at[2])) < 0.05:
             return False
-        self.at = tuple(pose[:3])
+        self.at, self.moves = tuple(pose[:3]), self.moves + 1
         if len(self.trail) and np.hypot(self.trail[:, 0] - pose[0], self.trail[:, 1] - pose[1]).min() > self.WALKED_M:
             return False                             # it only knows this place from afar: walls it has never seen show up
         h, r = pts[:, 2] - grid.ground_z, np.hypot(pts[:, 0] - pose[0], pts[:, 1] - pose[1])

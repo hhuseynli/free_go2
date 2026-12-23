@@ -264,7 +264,7 @@ class TrustTest(unittest.TestCase):
         t.recent = 0.95
         t.check(none, (2., 1.9, 0.), g, 142.)
         self.assertIs(t.old, first)                                    # carried just now? some looks have to fit first
-        t.looks += t.PROOF
+        t.moves += t.PROOF
         t.check(none, (2., 1.9, 0.), g, 144.)
         self.assertIsNot(t.old, first)
 

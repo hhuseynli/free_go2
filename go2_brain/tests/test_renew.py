@@ -24,13 +24,13 @@ class RenewTest(unittest.TestCase):
     def test_the_copy_is_the_one_from_before_the_looks(self):
         self.t._renew(self.grid, 50.)
         self.grid.occ[0] = 7                             # redrawn afterwards
-        self.t.looks += self.t.PROOF
+        self.t.moves += self.t.PROOF
         self.t._renew(self.grid, 60.)
         self.assertEqual(self.took, [0])
 
     def test_carried_meanwhile_the_new_copy_is_thrown_away(self):
         self.t._renew(self.grid, 50.)
-        self.t.looks, self.t.bad = self.t.looks + 2, .4
+        self.t.moves, self.t.bad = self.t.moves + 2, .4
         self.t._renew(self.grid, 52.)
         self.assertIsNone(self.t.next)
         self.assertEqual(self.took, [])
