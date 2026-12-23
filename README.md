@@ -163,6 +163,8 @@ cd ~/free_go2/go2_brain
 
 - In the app: More, "People he knows": add (only with written consent, wandering off), edit name and note, remove. Names and face numbers stay in
   `faces/people.json` on the Jetson; the app gets names and notes only. There is no login: whoever is on the Wi-Fi can see and change the list.
+- Camera in the app: phone upright = both cameras as one tall picture, shoes to face (`both.py`, `/both`); sideways = the wide front camera.
+  The angle between the cameras is fixed in `both.py`: fit it again if the upper camera is moved.
 - Hold to talk in the app (needs HTTPS): the phone sends the recording to `/api/talk`; the name "Neo" is not needed there.
 - A microphone on the robot: `./run_ears.sh --mic plughw:2,0`. Here the name is needed. It does not listen while Neo itself makes a sound.
 - Both use the same speech-to-text on the robot (see above), so they work without internet.

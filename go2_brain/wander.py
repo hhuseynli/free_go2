@@ -229,6 +229,7 @@ class Controller:
         self.alert_t, self.alert_since = 0.0, {}
         self.disp = None                   # Dispenser (card dispenser over Wi-Fi), set in main()
         self.dock_sens = None              # dock.DockSensors (front camera), made on first use
+        self.both = None                 # both.py: one picture out of two cameras
         self.dock_on = False               # shadow docking: computes and shows, NEVER sends motion
         self.dockrun = None                # dock40.DockRun while docking (real motion), kept after for status
         self.measure = None                # measure.Measure: how the robot really moves (Measure button)
@@ -942,6 +943,17 @@ class Controller:
         if getattr(self.args, "sim", False):
             return None
         return self._dock_sensors().frames()
+
+    def both_frames(self):
+        """Front camera and the camera that looks up as one tall picture, for the app. Without the second one: the front camera."""
+        if self.cam is None:
+            return self.front_frames()
+        sensors = self._dock_sensors()
+        with self.lock:
+            if self.both is None:
+                from both import BothStream
+                self.both = BothStream(sensors, self.cam.cam)
+        return self.both.frames()
 
     def _dock_sensors(self):
         import dock
@@ -2162,13 +2174,13 @@ def serve(ctl, port, tls=None):
                 q = parse_qs(self.path.partition("?")[2])
                 have = q.get("have", ["0"])[0]
                 self._send(200, "application/json", json.dumps(ctl.scene_json(int(have) if have.isdigit() else 0, "me" in q)).encode())
-            elif self.path.startswith("/front") and not getattr(ctl.args, "sim", False):
+            elif self.path.startswith(("/front", "/both")) and not getattr(ctl.args, "sim", False):
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 try:
-                    for j in ctl.front_frames():
+                    for j in ctl.both_frames() if self.path.startswith("/both") else ctl.front_frames():
                         self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                                          + str(len(j)).encode() + b"\r\n\r\n" + j + b"\r\n")
                 except (BrokenPipeError, ConnectionResetError, OSError):
