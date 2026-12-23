@@ -153,6 +153,10 @@ class Alerts:
                 time.sleep(20.0)
 
 
+# What the alerts need. Some networks block 1.1.1.1 and 8.8.8.8 but nothing else: seen on Neo, 2026-12-23.
+INTERNET = ("fcm.googleapis.com", "web.push.apple.com", "1.1.1.1", "8.8.8.8")
+
+
 class Links:
     """Is there internet, does the speech server answer? Own thread, every 10 s. None = not known yet."""
 
@@ -172,7 +176,7 @@ class Links:
             return False
 
     def check(self):
-        new = {"internet": self.reach("1.1.1.1", 443) or self.reach("8.8.8.8", 443), "stt": self.reach(*self.stt) if self.stt else None}
+        new = {"internet": any(self.reach(h, 443) for h in INTERNET), "stt": self.reach(*self.stt) if self.stt else None}
         for k, name in (("internet", "Internet"), ("stt", "Speech server")):
             if new[k] is not None and new[k] != self.state[k] and not (self.state[k] is None and new[k]):
                 self.log(name + (" is back" if new[k] else " not reachable - going on without it"))

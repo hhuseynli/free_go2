@@ -110,6 +110,9 @@ class AlertsTest(unittest.TestCase):
             k.check()
         self.assertEqual(k.state, {"internet": False, "stt": False})
         self.assertEqual(log.call_count, 2)
+        with patch.object(alerts.Links, "reach", side_effect=lambda h, p: h == "web.push.apple.com"):
+            k.check()
+        self.assertTrue(k.state["internet"])                        # 1.1.1.1 is blocked, the rest is not
 
 
 class OfflineTest(Base):
