@@ -14,7 +14,7 @@ unreachable, timeout and bad_reply.
 
 Dispenser runs one worker thread that does every network call. give_card() only queues a request
 and returns, so the 10 Hz control loop never waits on Wi-Fi. One card at a time:
-    1. read status (again for 8 s: its Wi-Fi has short gaps); refuse if offline, busy, empty, or a card is still at the exit
+    1. read status (again for 20 s: its Wi-Fi has short gaps); refuse if offline, busy, empty, or a card is still at the exit
     2. POST /api/dispense (never with force)
     3. poll status until dispense_id moves on and the device is idle -> result
     4. on success, poll exit_state until "clear" (card taken) or take_timeout (not taken)
@@ -102,7 +102,7 @@ STATUS_KEYS = ("state", "last_result", "dispense_id", "cards_available", "card_a
 
 class Dispenser:
     def __init__(self, host=HOST, log=print, on_done=None, client=None, poll=0.3,
-                 result_timeout=10.0, take_timeout=20.0, idle_poll=5.0, reach_timeout=8.0):
+                 result_timeout=10.0, take_timeout=20.0, idle_poll=5.0, reach_timeout=20.0):
         self.c = client or DispenserClient(host)
         self.log, self.on_done = log, on_done
         self.poll, self.result_timeout, self.take_timeout = poll, result_timeout, take_timeout
@@ -188,7 +188,7 @@ class Dispenser:
 
         self._set(phase="dispensing")
         s = self._read()
-        while s is None and time.time() - t0 < self.reach_timeout:       # its Wi-Fi drops for up to 7 s, a few times in 15 minutes
+        while s is None and time.time() - t0 < self.reach_timeout:       # its Wi-Fi drops for up to 15 s, a few times in 15 minutes
             time.sleep(self.poll)
             s = self._read()
         if s is None:
