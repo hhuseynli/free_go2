@@ -143,7 +143,8 @@ function views() {                                       // only the picture on 
   const live = page() === "control" && !document.hidden;
   for (const v of ["scene", "front"]) { const e = $("v-" + v); e.classList.toggle("main", v === main); e.classList.toggle("pip", v !== main); }
   const e = $("v-front"), img = e.querySelector("img");
-  if (live && !img.dataset.on) { img.dataset.on = 1; img.src = "/front?t=" + Date.now(); }
+  const src = innerHeight > innerWidth ? "/both" : "/front";         // upright: both cameras as one tall picture
+  if (live && img.dataset.on !== src) { img.dataset.on = src; img.src = src + "?t=" + Date.now(); }
   if (!live && img.dataset.on) { delete img.dataset.on; img.src = "data:,"; e.classList.remove("none"); }
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.v === main));
   stage();
@@ -347,7 +348,7 @@ $("push").onclick = async () => {
   } catch (_) { toast("Could not switch on alerts. Add the app to the home screen first."); }
 };
 document.addEventListener("visibilitychange", () => { release(); talkEnd(); views(); keepAwake(); if (!document.hidden) { okT = 0; if (page() === "talk") wave(); } });
-addEventListener("blur", release); addEventListener("resize", () => { release(); }); addEventListener("contextmenu", e => { if (e.target.tagName !== "INPUT") e.preventDefault(); });
+addEventListener("blur", release); addEventListener("resize", () => { release(); views(); }); addEventListener("contextmenu", e => { if (e.target.tagName !== "INPUT") e.preventDefault(); });
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => { });
 show("home");
 poll();

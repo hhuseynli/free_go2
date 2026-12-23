@@ -319,6 +319,12 @@ class DockSensors:
                 self.recent = [(ts, t) for ts, t in self.recent if captured - ts < SMOOTH_S]
                 self.recent.append((captured, tag))
 
+    raw, raw_n, raw_viewers = None, 0, 0         # newest front picture without drawings, while somebody watches (both.py)
+
+    def watch(self, d):
+        with self.lock:
+            self.raw_viewers += d
+
     def frames(self):
         """MJPEG generator for the panel: annotated front-camera JPEGs as they come."""
         with self.lock:
@@ -351,9 +357,9 @@ class DockSensors:
     def _run(self):
         while True:
             with self.lock:
-                viewing = self.viewers > 0
+                viewing, plain = self.viewers > 0, self.raw_viewers > 0
             enabled = self.enabled.is_set()
-            if not (enabled or viewing):
+            if not (enabled or viewing or plain):
                 time.sleep(0.2)
                 continue
             t0 = time.monotonic()
@@ -365,6 +371,8 @@ class DockSensors:
                 tag = self._finder.find(img) if img is not None else None
                 # Timestamp the request, not the end of a potentially slow video RPC.
                 self._record(t0, tag, "" if img is not None else "No front frame")
+                if plain and img is not None:
+                    self.raw, self.raw_n = img, self.raw_n + 1
                 if viewing and img is not None:
                     self._publish(img, tag)
             except Exception as e:
