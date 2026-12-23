@@ -24,6 +24,9 @@ SAME_N, SAME_GOOD, SAME_MARGIN, SAME_MOVED = 6, 0.45, 0.13, 1.0      # looks in 
 # Patience alone is not enough: in a mirrored office a wrong place stayed the best one for minutes. The share of walls on old
 # walls, only where the old map knows the ground: right place 0.89-1.0, wrong one 0.65-0.93, half of them under 0.79 (102 restarts).
 ON_WALL = 0.87
+# Many looks in a row at the same place, only the walls fit a little worse (chairs moved, people). 18 other offices: at most
+# lead 0.13 with 0.79 of the walls in 40 looks; the right one: 0.17 with 0.83. Both have to be better than that.
+LONG_N, LONG_MARGIN, LONG_WALL = 20, 0.155, 0.81
 GOOD_CHARGER = 0.50                       # the same when the charger says it is there
 MIN_WALLS, MIN_AREA = 150, 6.0            # cells, m2 seen since the restart before it makes sense to look
 
@@ -190,6 +193,7 @@ class Finder:
         self.old = Old(copy_map(old))
         self.t, self.at, self.last, self.tries, self.busy = -1e9, None, None, 0, False
         self.result = None                                                  # T, once it is sure
+        self.long = []                                                      # the same without ON_WALL: (T, lead, share of walls)
         self.same = []                                                      # looks in a row at the same place: (T, lead, at)
         self.wrong = []                                                     # [(T, until)]: the charger was not there
 
@@ -210,7 +214,7 @@ class Finder:
     def not_there(self, T, until):
         self.wrong.append((T, until))
         self.result = self.last = self.at = None
-        self.tries, self.same = 0, []
+        self.tries, self.same, self.long = 0, [], []
 
     def _look(self, m, at, pad, never=()):
         try:
@@ -222,7 +226,8 @@ class Finder:
                 return
             self.tries += 1
             T, v, other = r
-            fits = hint is not None or self.old.on_wall(T, m) >= ON_WALL
+            wall = self.old.on_wall(T, m)
+            fits = hint is not None or wall >= ON_WALL
             if hint is not None:
                 self.result = T
             elif hint is None and fits and v >= GOOD and v - other >= MARGIN:
@@ -232,12 +237,22 @@ class Finder:
                 self.last = T
             elif hint is None:
                 self.last = None
+            if hint is None and self.result is None and self._long(T, v, v - other, wall, at):
+                self.result = T
             if not fits:
                 self.same = []
             elif hint is None and self.result is None and self._agree(T, v, v - other, at):
                 self.result = T
         finally:
             self.busy = False
+
+    def _long(self, T, v, lead, wall, at):
+        near = apart(T, self.long[-1][0], at) if self.long else (0, 0)
+        if v < SAME_GOOD or near[0] > 0.3 or near[1] > math.radians(6):
+            self.long = []
+            return False
+        self.long = self.long[1 - LONG_N:] + [(T, lead, wall)]
+        return len(self.long) >= LONG_N and np.mean([q[1] for q in self.long]) >= LONG_MARGIN and np.mean([q[2] for q in self.long]) >= LONG_WALL
 
     def _agree(self, T, v, lead, at):
         near = apart(T, self.same[-1][0], at) if self.same else (0, 0)
