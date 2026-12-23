@@ -88,8 +88,40 @@ def _furniture(walls, dom, free):
                 w = hi - lo
                 things.append(dict(k="object", x=mid[0], y=mid[1], a=dom + (math.pi / 2 if w[1] > w[0] else 0.0), l=float(L), w=float(S)))
                 continue
-        out.append(Q @ B)
+        for W in _fronts(Q, free, B, dom, things):
+            out.append(W @ B)
     return out, things
+
+
+def _fronts(Q, free, B, dom, things):
+    """Side, front, side, with something behind it that he cannot walk into: a sofa or a plant whose outline runs on into
+    the wall because he has not seen the gap behind it. It is taken out of the wall. -> what is left of the wall"""
+    S = Q[:1].tolist()                                                     # without the small cut corners
+    for k in range(1, len(Q)):
+        if k < len(Q) - 1 and math.hypot(*(Q[k] - S[-1])) < .2:
+            d = Q[k + 1] - Q[k]
+            S[-1] = [S[-1][0], Q[k][1]] if abs(d[0]) > abs(d[1]) else [Q[k][0], S[-1][1]]
+        else:
+            S.append(Q[k].tolist())
+    S = np.array(S)
+    for i in range(len(S) - 3):
+        a, b, c = np.diff(S[i:i + 4], axis=0)
+        ax = int(abs(b[1]) > abs(b[0]))
+        if abs(b[1 - ax]) > .15 or not .4 < abs(b[ax]) < 2.8 or any(abs(v[ax]) > .15 or not .3 < abs(v[1 - ax]) < 1.4 for v in (a, c)) or a[1 - ax] * c[1 - ax] > 0:
+            continue
+        lo, hi = S[i:i + 4].min(0), S[i:i + 4].max(0)
+        mid = (lo + hi) / 2 @ B
+        if free(*mid):
+            continue
+        things.append(dict(k="object", x=mid[0], y=mid[1], a=dom + ax * math.pi / 2, l=hi[ax] - lo[ax], w=hi[1 - ax] - lo[1 - ax]))
+        left, right = S[:i + 1], S[i + 3:]
+        slant = lambda p, q: math.hypot(*(p - q)) < .5 or math.hypot(*(p - q)) < .9 and min(abs(p - q)) > .1
+        while len(left) > 1 and slant(left[-1], left[-2]):                 # the edge of what he has not seen is not a wall
+            left = left[:-1]
+        while len(right) > 1 and slant(right[0], right[1]):
+            right = right[1:]
+        return [w for p in (left, right) if len(p) > 1 for w in _fronts(p, free, B, dom, things)]
+    return [Q]
 
 
 def room(grid, pose):

@@ -190,6 +190,14 @@ class MoreTest(unittest.TestCase):
         r = scene.room(g, g.pose)
         self.assertEqual([(t["k"], round(t["x"])) for t in r["things"]], [("object", 3)])
 
+    def test_a_sofa_joined_to_the_wall_by_an_unseen_gap(self):
+        W = [np.array([[-.59, 3.29], [-.59, 2.24], [-.69, 2.14], [-2.69, 2.13], [-2.79, 2.24], [-2.79, 3.19], [-2.34, 3.49], [-4.5, 3.51], [-4.48, -3.21]])]
+        w, t = scene._furniture(W, 0.0, lambda x, y: not (-2.8 < x < -.6 and y > 2.1))
+        self.assertEqual([(round(q["x"], 1), round(q["y"], 1), round(q["l"], 1), round(q["w"], 1)) for q in t], [(-1.7, 2.7, 2.2, 1.2)])
+        self.assertEqual(len(w), 1)
+        w, t = scene._furniture(W, 0.0, lambda x, y: True)                  # a niche he can walk into is a room, not a sofa
+        self.assertEqual(t, [])
+
 
 class SceneTest(unittest.TestCase):
     def test_people_are_not_furniture_and_not_in_the_wall(self):
