@@ -16,7 +16,7 @@ class Hub:
 
     def call(self, api, param):
         self.calls.append((time.time(), api, json.loads(param)))
-        return 0, json.dumps({"audio_list": [{"CUSTOM_NAME": n, "UNIQUE_ID": "id_" + n} for n in ("hi_neo", "theirs")]}) if api == ap.API_LIST else ""
+        return 0, json.dumps({"audio_list": [{"CUSTOM_NAME": n, "UNIQUE_ID": "id_" + n} for n in ("theirs",)]}) if api == ap.API_LIST else ""
 
     def get_volume(self):
         return 0, 10
@@ -48,7 +48,7 @@ class StreamTest(unittest.TestCase):
 
     def test_own_sounds_are_streamed_to_the_end(self):
         p = self.player(.6)
-        p.play("hi_neo")
+        self.assertTrue(p.play("hi_neo"))                              # the robot itself has never heard of it
         time.sleep(.2)
         self.assertTrue(p.status()["playing"])                        # the ears are shut meanwhile
         self.done(p)
@@ -79,6 +79,7 @@ class StreamTest(unittest.TestCase):
 
     def test_a_sound_only_the_robot_has(self):
         p = self.player(.2)
+        self.assertFalse(p.play("nobody_has_this"))
         p.play("theirs")
         self.done(p)
         self.assertEqual(self.apis(), [ap.API_PLAY])

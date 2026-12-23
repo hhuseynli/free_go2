@@ -181,7 +181,7 @@ class AudioPlayer:
 
     def play(self, name):
         """Queue a stored clip by bank name. Returns False if the clip is unknown or the queue is full."""
-        if self.status()["ok"] and name not in self.clips:
+        if self.status()["ok"] and name not in self.clips and name not in self.files:
             self.log("[audio] unknown clip: " + name)
             return False
         return self._put(("play", name))
@@ -366,7 +366,7 @@ class AudioPlayer:
             try:
                 self._setup()
                 self._set(ok=True, error="")
-                self.log("[audio] ready: %d clips on the robot" % len(self.clips))
+                self.log("[audio] ready: %d sounds of ours, %d on the robot" % (len(self.files), len(self.clips)))
                 self.ready.set()
                 break
             except Exception as e:  # noqa: BLE001
