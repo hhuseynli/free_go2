@@ -55,14 +55,17 @@ class Cards:
 
 
 class Greet:
-    """turn -> look (-> card (-> intro)) -> wiggle -> level -> done.
-    step() returns (command, body pose or None, event or None). Events: "hi", "decide", "card", "intro", "happy", "sorry".
+    """turn (-> check) -> look (-> card (-> intro)) -> wiggle -> level -> done.
+    step() returns (command, body pose or None, event or None). Events: "hi", "decide", "card", "intro", "happy", "sorry", "again".
+    recent: names greeted a short while ago. Then it looks who it is before it says anything, and leaves them in peace ("again").
     After "decide" the caller sets want_card and want_intro: by then it knows who it is."""
     TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 3.4, 3.5, 40.0, 25.0, 2.0      # LOOK_S: "Men Neoyam, meni sigalla" is over 3.2 s after the command
+    RECENT_S = 600.0         # somebody he knows is greeted again after this long; a raised hand always counts
     PET_S, PET_M = 8.0, 1.5  # he asked to be stroked: stands still while somebody is this close, this long at most
     TURN = 0.5
 
-    def __init__(self, now, why, want_card=False, camera_up=0.0):
+    def __init__(self, now, why, want_card=False, camera_up=0.0, recent=()):
+        self.recent, self.quiet = recent, False
         self.camera_up, self.lean = camera_up, LOOK_UP
         self.why, self.want_card, self.want_intro, self.name = why, want_card, False, None
         self.phase, self.since, self.began = "turn", now, now
@@ -83,10 +86,19 @@ class Greet:
             self.close_t = now
         if self.phase == "turn":
             if person is None or abs(person[0]) < math.radians(12) or t > self.TURN_S:
-                self._go("look", now)
+                self._go("check" if self.recent else "look", now)
                 self.lean = lean(self.camera_up, person[1] if person is not None else None)
-                return "stop", (0.0, self.lean, 0.0), "hi"
+                return "stop", (0.0, self.lean, 0.0), None if self.recent else "hi"
             return (0.0, 0.0, math.copysign(self.TURN, person[0])), None, None
+        if self.phase == "check":
+            if who == "wait" and t < self.WHO_S:
+                return "stop", None, None
+            if isinstance(who, tuple) and who[1] in self.recent:
+                self.quiet, self.name = True, who[1]
+                self._go("level", now)
+                return "stop", (0.0, 0.0, 0.0), "again"
+            self._go("look", now)
+            return "stop", None, "hi"
         if self.phase == "look":
             if t < self.LOOK_S or who == "wait" and t < self.WHO_S:
                 return "stop", None, None
@@ -121,6 +133,6 @@ class Greet:
                 return "stop", (0.18 * math.copysign(1.0, math.sin(2 * math.pi * 1.5 * t + 0.01)), self.lean / 2, 0.0), None
             self._go("level", now)
             return "stop", (0.0, 0.0, 0.0), None
-        if self.phase == "level" and t > 0.8 and (t > self.PET_S or now - self.close_t > 1.0):
+        if self.phase == "level" and t > 0.8 and (self.quiet or t > self.PET_S or now - self.close_t > 1.0):
             self.phase = "done"
         return "stop", None, None

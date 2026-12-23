@@ -1,5 +1,5 @@
 {
- "next_seed": 6002000,
+ "next_seed": 6002200,
  "cases": [
   {
    "seed": 50084,
@@ -330,6 +330,16 @@
    "seed": 6001974,
    "kind": "nasty",
    "note": "timeout in explore/-"
+  },
+  {
+   "seed": 6002118,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6002168,
+   "kind": "nasty",
+   "note": "timeout in go/-"
   }
  ]
 }

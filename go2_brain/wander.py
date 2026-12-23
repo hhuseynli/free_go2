@@ -196,6 +196,7 @@ class Controller:
         self.hold_until = 0.0              # stand still and listen before going on
         self.called_until = 0.0
         self.heard = ""
+        self.greeted = {}                 # name -> when he greeted somebody he knows, in memory only
         self.block_log_t = 0.0
         self.dock_alone = False            # docking started by its own button, not on the way home
         self.home_blind = self.dock_blind = None
@@ -1414,7 +1415,8 @@ class Controller:
             up = -math.radians(float(self.cam.cam.pitch_deg()))
         except (AttributeError, TypeError, ValueError):
             up = 0.0
-        self.greet = greet.Greet(now, why, camera_up=up)
+        self.greeted = {n: t for n, t in self.greeted.items() if now - t < greet.Greet.RECENT_S}
+        self.greet = greet.Greet(now, why, camera_up=up, recent=tuple(self.greeted) if why == "near" and self.faces is not None else ())
         self.colours = None
         if self.faces is not None:
             self.faces.ask()
@@ -1443,6 +1445,8 @@ class Controller:
             self._bark("hello_" + gr.name.lower() if gr.name else "happy")
         elif event == "sorry":
             self._bark("no")
+        elif event == "again":
+            self.log("Met %s again: no new greeting yet" % gr.name)
         elif event == "card" and not self._ask_card(gr):
             self.greet_card = False
         self._lean(lean, now)
@@ -1495,6 +1499,8 @@ class Controller:
     def _decide(self, gr, who, now):
         """New: a card and the introduction. Known: a greeting by name; a card only for a raised hand, once a day."""
         gr.name = who[1] if isinstance(who, tuple) else None
+        if gr.name is not None:
+            self.greeted[gr.name] = now
         had = self.cards.had(now, gr.name, self.colours)
         wants = gr.why == "hand" or gr.name is None and getattr(self.args, "card_for_new", False)
         gr.want_card = wants and not had and self.disp is not None

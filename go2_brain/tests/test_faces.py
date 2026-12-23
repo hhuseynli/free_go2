@@ -212,6 +212,23 @@ class WhoGetsACardTest(Base):
     meet = _G.meet
     sounds = _G.sounds
 
+    def test_somebody_he_just_greeted_is_left_in_peace(self):
+        K, L = ("known", "Leyla"), ("known", "Farid")
+        for up, who, ago, hi in ((0, K, 100., 0), (0, K, 700., 1), (0, L, 100., 1), (0, "new", 100., 1), (0, "unclear", 100., 1), (1, K, 100., 1)):
+            def prepare(ctl):
+                ctl.faces = Mock()
+                ctl.faces.answer.return_value = who
+                ctl.audio.status.return_value = {"names": ["hi_1", "happy_1", "hello_leyla"], "playing": False}
+                ctl.greeted = {"Leyla": self.clock.t - ago}
+            ctl, r = self.meet(up, prepare=prepare)
+            t0 = self.clock.t
+            self.go(ctl, 40, lambda: ctl.state != "GREET")
+            self.assertNotEqual(ctl.state, "GREET")
+            self.assertEqual(self.sounds(ctl).count("hi_1"), hi, (up, who, ago))
+            if not hi:
+                self.assertEqual(self.sounds(ctl), [])
+                self.assertLess(self.clock.t - t0, 9.)                 # and he does not stand there waiting to be stroked
+
     def run_one(self, up, who, new=True, had=False):
         def prepare(ctl):
             ctl.args.card_for_new = new
