@@ -1,5 +1,6 @@
 """Meeting people while wandering. No network, no robot."""
 import math
+import time
 import unittest
 from unittest.mock import Mock
 
@@ -55,6 +56,16 @@ class GreetTest(Base):
 
     def sounds(self, ctl):
         return [c[0][0] for c in ctl.audio.play.call_args_list]
+
+    def test_no_waiting_for_a_dispenser_that_is_gone(self):
+        for secs, asked in ((60., 0), (3., 1)):                       # its Wi-Fi drops for a few seconds now and then: worth a try
+            def away(ctl):
+                ctl.args.card_for_new = True
+                ctl.disp.status.return_value = {"online": False, "gone": time.time() - secs, "device": {}, "failed": 0, "last": None}
+            ctl, r = self.meet(0, prepare=away)
+            self.go(ctl, 20, lambda: ctl.state != "GREET")
+            self.assertEqual(ctl.disp.give_card.call_count, asked)
+            self.assertNotEqual(ctl.state, "GREET")
 
     def test_greets_and_wanders_on(self):
         ctl, r = self.meet(0)

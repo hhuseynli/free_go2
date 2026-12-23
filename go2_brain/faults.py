@@ -18,7 +18,7 @@ GO2 = {
     500: {0x1: "UWB serial port does not open", 0x2: "Robot information not available"},
     600: {0x4: "Overheating protection", 0x8: "Low battery protection"},
 }
-RPC = {-1: "the command failed in our program", 3001: "unknown error", 3102: "could not be sent", 3103: "command not registered", 3104: "no answer in time",
+RPC = {-1: "it refused, or the command failed", 3001: "unknown error", 3102: "could not be sent", 3103: "command not registered", 3104: "no answer in time",
        3105: "answer does not match", 3106: "wrong data", 3107: "no permission to control", 3201: "the robot could not answer", 3202: "internal error in the robot",
        3203: "this robot does not know the command", 3204: "wrong parameter", 3205: "somebody else has control", 3206: "no permission to control",
        3207: "somebody else has control", 4101: "wrong path", 4201: "the robot took too long", 4202: "motion service is not ready"}

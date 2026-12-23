@@ -80,6 +80,7 @@ ASIDE = "aside.npz", "aside_dock.json"        # the last map that did not fit af
 JOY_TIMEOUT = 0.5      # s: without a signal from the web joystick for this long the manual command is cleared
 PANEL_TIMEOUT = 3.0    # s: for --need-panel
 CAM_STALE = 0.5        # s: camera results older than this are not used (following stops)
+CARD_GONE_S = 8.0        # s: the dispenser does not answer for this long: greet without a card
 LYING_MODES = (5, 6, 7)  # SportModeState.mode: 5 lieDown, 6 jointLock, 7 damping -> the robot is on the floor
 
 # name -> (name in the panel, seconds without motion commands, does it switch wandering off)
@@ -1271,6 +1272,8 @@ class Controller:
         rb = self.robot
         no = rb.take_refused() if hasattr(rb, "take_refused") else None
         for name, code in no if isinstance(no, list) else ():
+            if name == "stop" and code == -1 and not self._stands():        # lying down it has nothing to stop: seen 2026-12-23
+                continue
             self.alerts.add("code:%s:%s" % (name, code), faults.refused(name, code), False)
         f = rb.faults() if hasattr(rb, "faults") else None
         on = faults.active(*f) if isinstance(f, tuple) else {}
@@ -1488,6 +1491,10 @@ class Controller:
         had = self.cards.had(now, gr.name, self.colours)
         wants = gr.why == "hand" or gr.name is None and getattr(self.args, "card_for_new", False)
         gr.want_card = wants and not had and self.disp is not None
+        gone = (self.disp.status() or {}).get("gone") if gr.want_card else None
+        if isinstance(gone, float) and time.time() - gone > CARD_GONE_S:      # it would stand there for half a minute, for nothing
+            gr.want_card = False
+            self.log("No card: the dispenser has not answered for {:.0f} s".format(time.time() - gone))
         gr.want_intro = gr.want_card and gr.name is None
         self.log("Met " + (gr.name or "somebody new") + (" · had a card already" if wants and had else ""))
 
@@ -1536,7 +1543,8 @@ class Controller:
         if kind.startswith("hello_") and not any(n.lower().startswith(kind) for n in names):
             kind = "happy"
         if pick:
-            self.audio.play(random.choice(pick))
+            name = random.choice(pick)
+            self.log("Sound: " + name if self.audio.play(name) else "Sound NOT played: " + name)
 
     def talk(self, audio):
         """A recording from the "hold to talk" button (WAV, 16 kHz, mono): always meant for Neo, the name is not needed."""

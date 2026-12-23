@@ -110,7 +110,7 @@ class Dispenser:
         self.q = queue.Queue(maxsize=4)
         self.lock = threading.Lock()
         self._st = {"online": None, "device": {}, "phase": "idle", "last": None,
-                    "given": 0, "failed": 0, "error": ""}
+                    "given": 0, "failed": 0, "error": "", "gone": None}       # gone: time.time() since when it does not answer
         self._thread = threading.Thread(target=self._run, name="dispenser", daemon=True)
 
     # ------------------------------------------------------------ for other threads
@@ -161,11 +161,12 @@ class Dispenser:
         except DispenserError as e:
             if self._st["online"] is not False:
                 self.log("[card] dispenser not reachable: %s" % e)
+                self._set(gone=time.time())
             self._set(online=False, error=str(e))
             return None
         if self._st["online"] is False:
             self.log("[card] dispenser reachable again")
-        self._set(online=True, device={k: s.get(k) for k in STATUS_KEYS}, error="")
+        self._set(online=True, gone=None, device={k: s.get(k) for k in STATUS_KEYS}, error="")
         return s
 
     def _give(self, tag):

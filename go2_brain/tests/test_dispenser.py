@@ -176,6 +176,7 @@ class DispenserTest(unittest.TestCase):
         self.serving = False
         self.d.give_card()
         self.assertEqual(self.wait_idle()["result"], "unreachable")
+        self.assertIsInstance(self.d.status()["gone"], float)
         self.assertFalse(self.d.status()["online"])
 
 
