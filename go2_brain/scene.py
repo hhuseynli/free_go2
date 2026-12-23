@@ -428,12 +428,12 @@ class Scene:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.people, self.names, self.tables, self.known = People(), Names(), [], []
+        self.people, self.names, self.tables, self.known, self.empty, self.solid, self.stays = People(), Names(), [], [], set(), [], []
         self.room, self.key, self.t, self.cam_t, self.spot_t, self.made = None, 0, -1e9, None, None, None
 
     def clear(self):
         with self.lock:
-            self.people, self.names, self.room, self.t, self.tables, self.known = People(), Names(), None, -1e9, [], []
+            self.people, self.names, self.room, self.t, self.tables, self.known, self.empty, self.solid, self.stays = People(), Names(), None, -1e9, [], [], set(), [], []
 
     @staticmethod
     def at(pose, fwd, left):
@@ -476,7 +476,8 @@ class Scene:
                     for p in self.people.list:                             # behind his back the LiDAR is blind too: what stood there on the map still stands there
                         if p["v"] == 0 and now - p["seen"] < 40 and any(t["k"] in ("object", "post") and math.hypot(t["x"] - p["x"], t["y"] - p["y"]) < .45 for t in r["things"]):
                             p["kept"] = now
-                    r["things"] = self._keep(self._sure(r["things"], w), r["seen"])
+                    r["things"] = self._stay(self._keep(self._sure(r["things"], w), r["seen"]), r["seen"])
+                    self._floor(r)
                     out = dict(floor=np.round(r["floor"], 2).tolist(), walls=[np.round(q, 2).tolist() for q in r["walls"]],
                                things=[dict(k=t["k"], **{n: round(float(t[n]), 2) for n in ("x", "y", "a", "l", "w")}) for t in self._no_people(self.names.onto(r["things"], r["walls"], r["dom"], r["seen"]))])
                     if out != self.made:
@@ -499,16 +500,52 @@ class Scene:
             ok &= np.hypot(*(pts[:, None] - a - k[..., None] * d).transpose(2, 0, 1)).min(1) > .2
         return pts[ok]
 
-    def _sure(self, things, pts, looks=3):
-        """People who walk by leave traces on the map. A thing counts when the LiDAR found it there in several looks."""
+    def _floor(self, r, step=.2):
+        """Remembers which places have been empty floor."""
+        lo, hi = r["floor"].min(0), r["floor"].max(0)
+        for i in range(int(lo[0] / step), int(hi[0] / step) + 1):
+            for j in range(int(lo[1] / step), int(hi[1] / step) + 1):
+                if (i, j) not in self.empty and r["seen"](i * step, j * step):
+                    self.empty.add((i, j))
+
+    def _stay(self, things, free):
+        """Furniture he has known for a while does not vanish because its outline runs into the wall for a moment.
+        It is gone when he sees floor where it stood."""
+        for o in self.stays:
+            if any(math.hypot(o["x"] - t["x"], o["y"] - t["y"]) < max(o["l"], o["w"], t["l"], t["w"]) / 2 + .1 for t in things if t.get("sure", True)):
+                continue
+            c, s = math.cos(o["a"]), math.sin(o["a"])
+            P = [free(o["x"] + c * u - s * v, o["y"] + s * u + c * v) for u in np.linspace(-.4, .4, 5) * o["l"] for v in np.linspace(-.4, .4, 5) * o["w"]]
+            if sum(P) < .4 * len(P):
+                things = things + [o]
+        self.stays = [t for t in things if t["k"] == "object" and t.get("n", 0) >= 10]
+        return things
+
+    def _new_here(self, t, step=.2):
+        """Its whole place was empty floor before, and it is not furniture whose outline he only sees better now."""
+        if any(math.hypot(t["x"] - x, t["y"] - y) < d for x, y, d in self.solid):
+            return False
+        c, s = math.cos(t.get("a", 0.0)), math.sin(t.get("a", 0.0))
+        P = [(t["x"] + c * u - s * v, t["y"] + s * u + c * v) for u in np.linspace(-.5, .5, 5) * t["l"] for v in np.linspace(-.5, .5, 5) * t["w"]]
+        return sum((round(x / step), round(y / step)) in self.empty for x, y in P) > .75 * len(P)
+
+    def _sure(self, things, pts, looks=3, late=30, step=.2):
+        """People who walk by leave traces on the map. A thing counts when the LiDAR found it there in several looks.
+        What turns up where the floor was empty is nearly always a person: that has to stay for half a minute."""
         now = []
         for t in things:
             o = min(self.known, key=lambda q: math.hypot(q[0] - t["x"], q[1] - t["y"]), default=None)
-            n = o[2] if o is not None and math.hypot(o[0] - t["x"], o[1] - t["y"]) < .3 else 0
+            old = o is not None and math.hypot(o[0] - t["x"], o[1] - t["y"]) < .3
+            n = o[2] if old else 0
+            need = o[3] if old else late if self._new_here(t) else looks
             if len(pts) and (np.hypot(pts[:, 0] - t["x"], pts[:, 1] - t["y"]) < max(t["l"], t["w"]) / 2 + .2).any():
                 n += 1
-            t["sure"] = n >= looks
-            now.append((t["x"], t["y"], n))
+            t["sure"] = n >= (need if t["k"] in ("object", "post") else looks)
+            t["n"] = n
+            if t["sure"] and t["k"] == "object":
+                self.solid.append((t["x"], t["y"], max(t["l"], t["w"]) / 2 + .25))
+                self.solid = self.solid[-300:]
+            now.append((t["x"], t["y"], n, need))
         self.known = now
         return things
 

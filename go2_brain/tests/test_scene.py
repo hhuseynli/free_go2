@@ -198,6 +198,22 @@ class MoreTest(unittest.TestCase):
         w, t = scene._furniture(W, 0.0, lambda x, y: True)                  # a niche he can walk into is a room, not a sofa
         self.assertEqual(t, [])
 
+    def test_what_turns_up_on_empty_floor_has_to_stay(self):
+        s = scene.Scene()
+        thing = lambda x: [dict(k="object", x=x, y=0.0, l=.4, w=.4)]
+        s.empty |= {(i, j) for i in range(8, 13) for j in range(-2, 3)}
+        hit = np.array([[2.0, 0.0], [4.0, 0.0]])
+        a = [s._sure(thing(4.0), hit)[0]["sure"] for _ in range(3)]       # he never saw this place empty: furniture he just found
+        b = [s._sure(thing(2.0), hit)[0]["sure"] for _ in range(30)]
+        self.assertEqual(a, [False, False, True])
+        self.assertEqual((b.index(True), any(b[:29])), (29, False))
+
+    def test_furniture_does_not_blink(self):
+        s, o = scene.Scene(), dict(k="object", x=1.0, y=1.0, a=0.0, l=.6, w=.6, sure=True, n=12)
+        s._stay([o], lambda x, y: False)
+        self.assertEqual(s._stay([], lambda x, y: False), [o])
+        self.assertEqual(s._stay([], lambda x, y: True), [])                 # carried away
+
 
 class SceneTest(unittest.TestCase):
     def test_people_are_not_furniture_and_not_in_the_wall(self):
@@ -247,7 +263,7 @@ class SceneTest(unittest.TestCase):
         hit = [(x - 1, y - 1) for x, y in L]
         for k, n in enumerate((4, 4, 4, 2, 1, 1, 1)):
             s.look(2.0 * k, world(posts=L[:n]), hit)
-            self.assertEqual([t["k"] for t in s.json(0)["room"]["things"]], [[], [], ["table"], ["table"], [], ["post"], ["post"]][k], k)
+            self.assertEqual([t["k"] for t in s.json(0)["room"]["things"]], [[], [], ["table"], ["table"], [], [], []][k], k)             # one leg left on empty floor: that is somebody, or a trace
 
 
 class NamesTest(unittest.TestCase):
