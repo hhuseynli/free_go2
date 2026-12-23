@@ -310,7 +310,7 @@ async function talkStart(b) {
     r.ondataavailable = e => parts.push(e.data);
     r.onstop = async () => { s.getTracks().forEach(t => t.stop()); if (ear) { ear.c.close(); ear = null; } if (performance.now() - t0 < 350) { if (onPage) tell("Talk to Neo"); return toast("Hold the button while you talk"); }
       if (onPage) tell("One moment");
-      const c = new AbortController(), h = setTimeout(() => c.abort(), 12000);
+      const c = new AbortController(), h = setTimeout(() => c.abort(), 20000);
       try { const j = await (await fetch("/api/talk", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: await wav16(new Blob(parts, { type })), signal: c.signal })).json();
         if (onPage) { said(j.text); tell(!j.ok ? "That did not work" : j.command ? "On it" : "He heard you", j.ok ? "" : j.error); } else toast(j.ok ? "“" + j.text + "”" : j.error); }
       catch (_) { if (onPage) tell("No answer from Neo"); else toast("No answer from Neo"); } finally { clearTimeout(h); } };

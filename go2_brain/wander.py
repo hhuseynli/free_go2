@@ -1390,7 +1390,7 @@ class Controller:
         if not url:
             return {"ok": False, "error": "No speech server set (--stt)"}
         try:
-            texts = ears.Ears(url.rstrip("/"), None, timeout=3.0).hear(ears.read_wav(io.BytesIO(audio)), called=True)
+            texts = ears.Ears(url.rstrip("/"), None, timeout=10.0).hear(ears.read_wav(io.BytesIO(audio)), called=True)
         except (OSError, ValueError, EOFError, wave.Error) as e:
             self.log("Speech server: {}".format(e))
             return {"ok": False, "error": "The speech server does not answer. Use the buttons or type it."}
