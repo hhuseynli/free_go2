@@ -9,6 +9,8 @@ import time
 import cv2
 import numpy as np
 
+from sight import View
+
 # COCO keypoint indices
 NOSE, L_SH, R_SH, L_EL, R_EL, L_WR, R_WR, L_HIP, R_HIP = 0, 5, 6, 7, 8, 9, 10, 11, 12
 
@@ -16,14 +18,15 @@ NOSE, L_SH, R_SH, L_EL, R_EL, L_WR, R_WR, L_HIP, R_HIP = 0, 5, 6, 7, 8, 9, 10, 1
 # =============================================================================
 # Camera
 # =============================================================================
-class Camera:
+class Camera(View):
     """
     RealSense D435i: colour + aligned depth + IMU.
     The IMU gives the direction of gravity -> the camera's tilt (pitch/roll) is found automatically,
     and its height above the floor is estimated from the depth image.
     """
 
-    def __init__(self, width=640, height=480, fps=15, cam_height=None, cam_x=0.30):
+    def __init__(self, width=640, height=480, fps=15, cam_height=None, cam_x=0.30, cam_up=0.0):
+        """cam_up: deg it is mounted looking up. Used only until, or if, the IMU does not tell."""
         import pyrealsense2 as rs
         self.rs = rs
         self.pipeline = rs.pipeline()
@@ -44,9 +47,9 @@ class Camera:
 
         self.cam_x = cam_x
         self.fixed_height = cam_height
-        self.height = cam_height if cam_height else 0.30
+        self.height = cam_height if cam_height else 0.45 if cam_up > 25 else 0.30      # looking up, it never sees the floor
         self.height_ok = cam_height is not None
-        self.up = np.array([0.0, -1.0, 0.0])  # "up" in camera coordinates
+        self.up = np.array([0.0, -math.cos(math.radians(cam_up)), math.sin(math.radians(cam_up))])  # "up" in camera coordinates
         self.imu_ok = False
 
         self.lock = threading.Lock()
@@ -62,7 +65,7 @@ class Camera:
             icfg.enable_stream(rs.stream.accel)
             self.imu_pipe.start(icfg, self._on_imu)
         except Exception as e:  # noqa: BLE001
-            print(f"[CAM] no IMU ({e}); assuming pitch=0")
+            print(f"[CAM] no IMU ({e}); assuming it looks {cam_up:.0f} deg up")
             self.imu_pipe = None
 
         threading.Thread(target=self._loop, daemon=True).start()
@@ -77,8 +80,8 @@ class Camera:
         if 6.0 < n < 15.0:  # filters out the shaking of the gait
             u = a / n
             with self.lock:
-                self.up = 0.98 * self.up + 0.02 * u
-                self.up /= np.linalg.norm(self.up)
+                v = 0.98 * self.up + 0.02 * u if self.imu_ok else u
+                self.up = v / np.linalg.norm(v)
                 self.imu_ok = True
 
     def _loop(self):
@@ -101,19 +104,12 @@ class Camera:
         with self.lock:
             return self.color, self.depth, self.t
 
-    def pitch_deg(self):
-        with self.lock:
-            u = self.up.copy()
-        # angle between the forward (z) axis and the horizon; positive = looking down
-        return math.degrees(math.asin(np.clip(-u[2], -1, 1)))
-
     def points_ground(self, depth, step=6, max_range=4.0):
         """
         Depth -> robot coordinates: X forward (from the body centre), Y left, Z height above the floor.
         Returns (N,3).
         """
-        with self.lock:
-            u = self.up.copy()
+        u, f, left = self.axes()
         d = depth[::step, ::step]
         h, w = d.shape
         uu, vv = np.meshgrid(np.arange(w) * step, np.arange(h) * step)
@@ -123,9 +119,6 @@ class Camera:
         y = (vv[ok] - self.cy) * z / self.fy
         P = np.stack([x, y, z], 1)
 
-        f = np.array([0.0, 0.0, 1.0]) - u[2] * u
-        f /= np.linalg.norm(f) + 1e-9
-        left = np.cross(u, f)
         up_c = P @ u
         fwd = P @ f
         lat = P @ left
@@ -151,13 +144,7 @@ class Camera:
             self.height_ok = True
 
     def depth_at_box(self, depth, box):
-        x1, y1, x2, y2 = [int(v) for v in box]
-        w, h = x2 - x1, y2 - y1
-        rx1, rx2 = x1 + int(w * 0.3), x2 - int(w * 0.3)
-        ry1, ry2 = y1 + int(h * 0.2), y1 + int(h * 0.55)
-        patch = depth[max(0, ry1):max(1, ry2), max(0, rx1):max(1, rx2)]
-        vals = patch[(patch > 0.2) & (patch < 8.0)]
-        return float(np.median(vals)) if vals.size > 20 else None
+        return self.ahead(depth, box, (.3, .2, .7, .55), 50)
 
     def stop(self):
         self.running = False

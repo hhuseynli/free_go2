@@ -64,6 +64,7 @@ import walls
 
 from nav import ROBOT_HALF_LEN, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
 from scene import Scene
+from sight import FRONT_H
 from gridnav import FP_OUTLINE, GridMap, GridWanderer, MapLock, check_cmd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -221,16 +222,17 @@ class Controller:
         self.lidar_sw = None
         self.loop_ms = 0.0
         self.follower = Follower(getattr(args, "follow_dist", 1.5))
-        self.cam = None
+        self.cam, self.scan_xy = None, None
         if not getattr(args, "no_camera", True):
             from camera_worker import CameraWorker
-            self.cam = CameraWorker(args, self.log, sim=getattr(args, "sim", False))
+            self.cam = CameraWorker(args, self.log, sim=getattr(args, "sim", False), scan=lambda: self.scan_xy, stand=self._stand,
+                                    busy=lambda: self.dock_sens is not None and self.dock_sens.enabled.is_set())
             if not self.cam.ok:
                 self.cam = None
-        self.scene, self.spotter, self.trace, self.scan_xy = Scene(), None, collections.deque(maxlen=80), None
+        self.scene, self.spotter, self.trace = Scene(), None, collections.deque(maxlen=80)
         if self.cam is not None and not getattr(args, "sim", False):
             from spotter import Spotter
-            self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, lambda: self.grid.pose)
+            self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, lambda t: self._was(t) or self.grid.pose, self.cam)
         threading.Thread(target=self._poll_motion_mode, daemon=True).start()
 
     # ------------------------------------------------------------ helpers
@@ -736,6 +738,15 @@ class Controller:
         path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None else None
         return self.grid.render(path, g.goal, charger=self.pad.pose)
 
+    def _stand(self):
+        """For the front camera: (nose up in rad, its height above the floor, None when he does not stand)."""
+        st = self.robot.state
+        try:
+            up, h = -float(st.imu_state.rpy[1]), float(st.body_height)
+        except (AttributeError, TypeError, ValueError, IndexError):
+            return 0.0, None
+        return up, FRONT_H if h > .24 else None
+
     def _was(self, t):
         """Where it stood at time t (time.time()): the camera's pictures are a moment old."""
         T = list(self.trace)
@@ -1228,7 +1239,11 @@ class Controller:
         why = self.spot.look(now, cam_snap.get("persons") or []) if cam_snap is not None else None
         if why is None:
             return False
-        self.greet = greet.Greet(now, why)
+        try:
+            up = -math.radians(float(self.cam.cam.pitch_deg()))
+        except (AttributeError, TypeError, ValueError):
+            up = 0.0
+        self.greet = greet.Greet(now, why, camera_up=up)
         self.colours = None
         if self.faces is not None:
             self.faces.ask()
@@ -2034,6 +2049,8 @@ def main():
                     help="YOLOv8-pose model (.engine on the Jetson, .onnx on a PC)")
     ap.add_argument("--follow-dist", type=float, default=1.5, help="distance kept to the person while following, m")
     ap.add_argument("--cam-height", type=float, default=None, help="camera height above the floor, m (measured if not given)")
+    ap.add_argument("--cam-up", type=float, default=0.0, help="depth camera mounted looking up, deg; its IMU corrects this if it has one")
+    ap.add_argument("--no-front-camera", action="store_true", help="people and furniture with the depth camera only")
     ap.add_argument("--cam-x", type=float, default=0.30, help="how far the camera is ahead of the body centre, m")
     ap.add_argument("--volume", type=int, default=None,
                     help="Go2 speaker volume 0-10, only at the start (the robot beeps when it changes); untouched if not given")
@@ -2075,7 +2092,8 @@ def main():
     ctl.alerts = alerts.Alerts(None if args.sim else alerts.Push(log=ctl.log), ctl.log)
     if args.faces and not args.sim:
         from faces import FaceID
-        ctl.faces = FaceID(ctl.log)
+        from sight import FaceEyes
+        ctl.faces = FaceID(ctl.log, camera=FaceEyes(ctl.cam.cam, ctl.cam.front) if ctl.cam is not None else None)
         ctl.log("Faces: {} people known".format(len(ctl.faces.book.people)))
     if not args.no_dispenser and not args.sim:
         # Wi-Fi only, own thread; --dry-run blocks robot motion, NOT the dispenser
