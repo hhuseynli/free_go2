@@ -99,6 +99,7 @@ class SimCamera(View):
 
 class CameraWorker:
     face, face_until = (0.0, None), -1e9      # newest face for faces.py: (time.time(), 112 x 112 picture)
+    watch_t = -1e9
     STALE = 0.5   # s: camera results older than this are not used
 
     def __init__(self, args, log, sim=False, scan=lambda: None, stand=lambda: (0.0, None), busy=lambda: False):
@@ -161,6 +162,7 @@ class CameraWorker:
 
     def want_face(self, seconds=1.0):
         self.face_until = time.monotonic() + seconds
+        self.watch_t = max(self.watch_t, self.face_until)        # both cameras look for people, also while he does nothing
 
     def _keep_face(self, img, people, t):
         if people and time.monotonic() < self.face_until:

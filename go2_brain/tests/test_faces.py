@@ -3,6 +3,7 @@ import os
 import stat
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -106,6 +107,70 @@ class YoloFaceTest(unittest.TestCase):
         w.want_face()
         w._keep_face(np.zeros((480, 640, 3), np.uint8), [self.person()], 1.)
         self.assertEqual((w.face[1], w.log.call_count), (None, 1))
+
+
+class PeopleInTheAppTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.ctl, _ = self.world()
+        self.path = os.path.join(tempfile.mkdtemp(), "faces", "people.json")
+        self.shots = []
+        cam = Mock()
+        cam.grab.side_effect = lambda: self.shots.pop(0) if self.shots else None
+        with patch.object(threading.Thread, "start"):
+            self.f = self.ctl.faces = faces.FaceID(Mock(), faces.Book(self.path), lambda v: v, cam)
+        self.f.GAP_S = 0
+        self.ctl.auto = False
+
+    def ask(self, **body):
+        r = self.ctl.api("/api/people", body)
+        return None if r["ok"] else r["error"]
+
+    def add(self, name, shots, **kw):
+        err = self.ask(do="add", name=name, consent=True, **kw)
+        if err is None:
+            self.shots = list(shots)
+            with patch.object(self.f, "ENROLL_S", .3), patch("time.monotonic", time.perf_counter):
+                self.f._enroll(self.f.job)
+        return err
+
+    def test_add_rename_remove(self):
+        self.assertIsNone(self.add("Leyla  Əliyeva", [near(A) for _ in range(12)], note="sales"))
+        d = self.ctl.people()
+        self.assertEqual((d["job"]["state"], d["people"][0]["name"], d["people"][0]["note"]), ("done", "Leyla Əliyeva", "sales"))
+        self.assertNotIn("v", d["people"][0])                                  # the face itself never leaves the robot
+        self.assertIsNone(self.ask(do="edit", name="Leyla Əliyeva", new="Leyla", note=""))
+        b = faces.Book(self.path)
+        self.assertEqual(b.match(near(A))[0], "Leyla")
+        self.assertIsNone(self.ask(do="remove", name="Leyla"))
+        self.assertEqual(faces.Book(self.path).people, {})
+        self.assertIn("does not know", self.ask(do="remove", name="Leyla"))
+
+    def test_what_is_refused(self):
+        self.assertIn("in writing", self.ask(do="add", name="X"))
+        self.assertIn("in writing", self.ask(do="add", name="X", consent="yes"))
+        for bad in ("", "a" * 31, "<b>", "../x"):
+            self.assertIn("letters", self.ask(do="add", name=bad, consent=True), bad)
+        self.ctl.auto = True
+        self.assertIn("STOP", self.ask(do="add", name="X", consent=True))
+        self.ctl.auto, self.ctl.faces = False, None
+        self.assertIn("not set up", self.ask(do="add", name="X", consent=True))
+        self.assertEqual(self.ctl.people(), {"on": False, "people": [], "job": None})
+
+    def test_nothing_is_stored_when_it_goes_wrong(self):
+        self.add("Two", [near(A) if k % 2 else near(B) for k in range(24)])
+        self.assertIn("two different", self.f.job["text"])
+        self.add("Nobody", [])
+        self.assertIn("did not see", self.f.job["text"])
+        self.assertIsNone(self.ask(do="add", name="Stopped", consent=True))
+        self.assertIn("still looking", self.ask(do="add", name="Other", consent=True))
+        self.ask(do="cancel")
+        self.f._enroll(self.f.job)
+        self.assertEqual(self.f.book.people, {})
+        self.add("Leyla", [near(A) for _ in range(12)])
+        self.add("Again", [near(A) for _ in range(12)])
+        self.assertIn("already: Leyla", self.f.job["text"])
+        self.assertEqual(list(self.f.book.people), ["Leyla"])
 
 
 class WhoGetsACardTest(Base):

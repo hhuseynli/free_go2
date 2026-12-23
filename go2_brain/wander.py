@@ -1334,6 +1334,40 @@ class Controller:
         from perception import hist_sim
         return hist_sim(a, b)
 
+    def people(self):
+        """For the app: who he knows. Never the face numbers."""
+        f = self.faces
+        if f is None:
+            return {"on": False, "people": [], "job": None}
+        j = f.job
+        return {"on": True, "people": f.book.list(), "job": dict(j, of=f.SHOTS) if j is not None else None}
+
+    def _people(self, body):
+        """Store, rename, remove. -> error or None. No motion."""
+        f, do = self.faces, body.get("do")
+        if f is None:
+            return "Face recognition is not set up on the robot"
+        name, new, note = (" ".join(str(body.get(k) or "").split()) for k in ("name", "new", "note"))
+        if do == "cancel":
+            f.cancel()
+            return None
+        if do == "remove":
+            return None if f.book.delete(name) else "He does not know %s" % name
+        if do not in ("add", "edit"):
+            return "Unknown request"
+        for q in (name, new) if do == "edit" else (name,):
+            if not 1 <= len(q) <= 30 or not all(c.isalnum() or c in " -'." for c in q):
+                return "A name has 1 to 30 letters"
+        if len(note) > 60:
+            return "The note is too long"
+        if do == "edit":
+            return f.book.edit(name, new, note)
+        if body.get("consent") is not True:
+            return "First this person has to agree in writing"
+        if self.auto or self.track:
+            return "Press STOP first, so that he stands still"
+        return f.enroll(name, note)
+
     def _decide(self, gr, who, now):
         """New: a card and the introduction. Known: a greeting by name; a card only for a raised hand, once a day."""
         gr.name = who[1] if isinstance(who, tuple) else None
@@ -1853,6 +1887,10 @@ class Controller:
             if not self.disp.give_card("panel"):
                 return {"ok": False, "error": "The card dispenser is busy"}
             self.log("Card requested (web panel)")
+        elif path == "/api/people":
+            err = self._people(body)
+            if err:
+                return {"ok": False, "error": err}
         elif path == "/api/push":
             if self.alerts.push is None or not self.alerts.push.key:
                 return {"ok": False, "error": "Push messages are not set up on the robot"}
@@ -2000,6 +2038,8 @@ def serve(ctl, port, tls=None):
                 d = ctl.api("/api/status", {})
                 d = dict(d, status={k: v for k, v in (d.get("status") or {}).items() if k not in ("grid", "pts", "cpts")})
                 self._send(200, "application/json", json.dumps(d).encode())
+            elif self.path == "/api/people":              # names are not in the status, that everybody asks for all the time
+                self._send(200, "application/json", json.dumps(ctl.people()).encode())
             elif self.path.startswith("/api/map.png"):
                 self._send(200, "image/png", ctl.map_png())
             elif self.path.startswith("/api/scene.json"):

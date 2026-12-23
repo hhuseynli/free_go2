@@ -38,7 +38,7 @@ class Book:
         self.path, self.people = path, {}
         try:
             with open(path) as f:
-                self.people = {n: dict(consent=p["consent"], v=np.array(p["v"], np.float32)) for n, p in json.load(f).items()}
+                self.people = {n: dict(consent=p["consent"], note=str(p.get("note", "")), v=np.array(p["v"], np.float32)) for n, p in json.load(f).items()}
         except (OSError, ValueError, KeyError):
             pass
 
@@ -46,21 +46,35 @@ class Book:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = self.path + ".tmp"
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump({n: dict(consent=p["consent"], v=np.round(p["v"], 5).tolist()) for n, p in self.people.items()}, f)
+            json.dump({n: dict(consent=p["consent"], note=p.get("note", ""), v=np.round(p["v"], 5).tolist()) for n, p in self.people.items()}, f)
         os.replace(tmp, self.path)
 
-    def add(self, name, vectors, consent):
+    def add(self, name, vectors, consent, note=""):
         if not consent:
             raise ValueError("written consent is needed")
         v = np.array(vectors, np.float32)
-        self.people[name] = dict(consent=time.strftime("%Y-%m-%d"), v=v / np.linalg.norm(v, axis=1, keepdims=True))
+        p = dict(consent=time.strftime("%Y-%m-%d"), note=note, v=v / np.linalg.norm(v, axis=1, keepdims=True))
+        self.people = {**self.people, name: p}               # a new dict: another thread may be reading the old one
         self._save()
 
     def delete(self, name):
-        found = self.people.pop(name, None) is not None
+        found = name in self.people
         if found:
+            self.people = {n: p for n, p in self.people.items() if n != name}
             self._save()
         return found
+
+    def edit(self, name, new, note):
+        """Other name or note, same face. -> error or None"""
+        if name not in self.people:
+            return "He does not know %s" % name
+        if new != name and new in self.people:
+            return "There is a %s already" % new
+        self.people = {(new if n == name else n): (dict(p, note=note) if n == name else p) for n, p in self.people.items()}
+        self._save()
+
+    def list(self):
+        return [dict(name=n, note=p.get("note", ""), consent=p["consent"]) for n, p in sorted(self.people.items())]
 
     def match(self, v):
         """(name or None, likeness)"""
@@ -133,6 +147,8 @@ class Eyes:
 class FaceID:
     """Own thread, works only after ask(). answer(): "wait", ("known", name), "new" or "unclear"."""
     LOOKS, TIME_S = 3, 3.0
+    SHOTS, ENROLL_S, GAP_S = 12, 45.0, 0.35
+    job = None               # storing somebody new, started in the app: name, note, got, state (look, done, failed), text
 
     def __init__(self, log=print, book=None, reader=None, camera=None):
         self.log = log
@@ -149,6 +165,49 @@ class FaceID:
 
     def answer(self):
         return self.res
+
+    def enroll(self, name, note=""):
+        """Somebody who agreed in writing stands in front of him. -> error or None. The work is done in the own thread."""
+        if self.job is not None and self.job["state"] == "look":
+            return "He is still looking at %s" % self.job["name"]
+        if name in self.book.people:
+            return "There is a %s already" % name
+        self.job = dict(name=name, note=note, got=0, state="look", text="")
+        self.wake.set()
+
+    def cancel(self):
+        j = self.job
+        if j is not None and j["state"] == "look":
+            j.update(state="failed", text="Stopped, nothing was stored")
+
+    def _enroll(self, j):
+        got, other, t0 = [], 0, time.monotonic()
+        while len(got) < self.SHOTS:
+            if j["state"] != "look":
+                return
+            if time.monotonic() - t0 > self.ENROLL_S:
+                return j.update(state="failed", text="He did not see the face well enough. 1 to 1.5 m in front of his nose, with light on the face")
+            img = self.camera.grab()
+            v = self.reader(img) if img is not None else None
+            if v is None:
+                time.sleep(0.05)
+                continue
+            v = v / max(float(np.linalg.norm(v)), 1e-9)
+            if got and float(np.mean(got, 0) @ v) < 0.35:
+                other += 1
+                if other > 4:
+                    return j.update(state="failed", text="He sees two different people. One at a time, please")
+                continue
+            got.append(v)
+            j["got"] = len(got)
+            time.sleep(self.GAP_S)
+        who = self.book.match(np.mean(got, 0))[0]
+        if who is not None:
+            return j.update(state="failed", text="He knows this face already: %s" % who)
+        if j["state"] == "look":
+            self.book.add(j["name"], got, True, j["note"])
+            j.update(state="done", text="He knows %s now" % j["name"])
+            self.log("Faces: somebody new was stored")
 
     def look(self):
         """One question: several pictures must agree."""
@@ -169,13 +228,19 @@ class FaceID:
         while True:
             self.wake.wait()
             self.wake.clear()
-            n = self.n
+            n, j = self.n, self.job
             try:
                 if self.reader is None:
                     self.reader = Embed()
+                if j is not None and j["state"] == "look":
+                    self._enroll(j)
+                if self.res != "wait":
+                    continue
                 res = self.look()
             except Exception as e:  # noqa: BLE001  no models, no camera: everybody is new, nothing stops
                 self.log("Faces: {!r}".format(e))
+                if j is not None and j["state"] == "look":
+                    j.update(state="failed", text="That did not work: %s" % repr(e)[:80])
                 res = "unclear"
             if n == self.n:
                 self.res = res
