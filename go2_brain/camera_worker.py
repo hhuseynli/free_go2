@@ -13,6 +13,7 @@ import time
 import cv2
 import numpy as np
 
+from sight import FrontEye, View, front_place, merge, shift
 from nav import OBS_MAX_H, OBS_MIN_H, ROBOT_HALF_LEN, ROBOT_HALF_W
 
 SKELETON = [(5, 7), (7, 9), (6, 8), (8, 10), (5, 6), (5, 11), (6, 12), (11, 12),
@@ -28,20 +29,44 @@ def txt(img, s, pos, color=(255, 255, 255), scale=0.6):
 
 def is_body(p):
     """The model also calls plants and vases a person, with up to 75 % certainty, but it finds no joints in them:
-    0-2 sure ones, against 6-13 in people. Whoever is greeted or walked up to must have a body."""
-    return int((np.asarray(p["kp"])[:, 2] > .6).sum()) >= 4
+    0-2 sure ones, against 6-13 in people. Whoever is greeted or walked up to must have a body. The camera that looks up often sees only a head: three joints of a face are enough."""
+    k = np.asarray(p["kp"])[:, 2] > .6
+    return int(k.sum()) >= 4 or int(k[:5].sum()) >= 3
 
 
-def person_depth(depth, box):
-    """Distance to somebody for the picture in the app: the near part of the box, not the wall beside an arm."""
-    x1, y1, x2, y2 = [int(v) for v in box]
-    w, h = x2 - x1, y2 - y1
-    p = depth[max(0, y1 + h // 6):max(1, y2 - h // 5), max(0, x1 + w // 5):max(1, x2 - w // 5)]
-    p = p[(p > .25) & (p < 8)]
-    return float(np.percentile(p, 30)) + .08 if p.size > 40 else None
+def trunk(p):
+    """The part of a person to measure at: from shoulder to shoulder, or the face. Beside a raised arm the box shows the wall."""
+    k, box = np.asarray(p["kp"]), p["box"]
+    if k[5, 2] > .5 and k[6, 2] > .5 and abs(k[5, 0] - k[6, 0]) > .15 * (box[2] - box[0]):
+        x1, x2, y = min(k[5, 0], k[6, 0]), max(k[5, 0], k[6, 0]), (k[5, 1] + k[6, 1]) / 2
+        w = x2 - x1
+        if y + .2 * w < box[3]:
+            return x1 + .1 * w, y, x2 - .1 * w, min(box[3], y + .9 * w)
+    f = k[:5][k[:5, 2] > .5]
+    if len(f) >= 3 and np.ptp(f[:, 0]) > 8:
+        w = np.ptp(f[:, 0])
+        return f[:, 0].min(), f[:, 1].mean() - .3 * w, f[:, 0].max(), f[:, 1].mean() + .5 * w
+    return None
 
 
-class SimCamera:
+def place(cam, depth, p):
+    """(direction, forward distance or None) of a person in the depth camera's picture."""
+    t = trunk(p)
+    d = cam.ahead(depth, t, (0, 0, 1, 1), 50) if t is not None and hasattr(cam, "ahead") else None
+    return (cam.bearing(t), d) if d is not None else (cam.bearing(p["box"]), cam.depth_at_box(depth, p["box"]))
+
+
+def person_place(cam, depth, p):
+    """The same for the picture in the app: to the middle of the body, and never the wall."""
+    t = trunk(p)
+    d = cam.ahead(depth, t, (0, 0, 1, 1), 40, .25) if t is not None else None
+    if d is not None:
+        return cam.bearing(t), d + .08
+    d = cam.ahead(depth, p["box"], (.2, 1 / 6, .8, .8), 30, .25, 8, 40)
+    return cam.bearing(p["box"]), None if d is None else d + .08
+
+
+class SimCamera(View):
     """Fake camera for --sim (panel test): synthetic picture, constant depth, no obstacle points."""
 
     def __init__(self, W=640, H=480):
@@ -68,9 +93,6 @@ class SimCamera:
     def depth_at_box(self, depth, box):
         return None
 
-    def pitch_deg(self):
-        return 0.0
-
     def stop(self):
         pass
 
@@ -78,8 +100,12 @@ class SimCamera:
 class CameraWorker:
     STALE = 0.5   # s: camera results older than this are not used
 
-    def __init__(self, args, log, sim=False):
-        self.log = log
+    def __init__(self, args, log, sim=False, scan=lambda: None, stand=lambda: (0.0, None), busy=lambda: False):
+        """scan(): LiDAR obstacles now, robot coordinates. stand(): (nose up in rad, height of the front camera or None). busy(): docking."""
+        self.log, self.scan, self.stand = log, scan, stand
+        self.cam_x = getattr(args, "cam_x", 0.30)
+        self.front = None if sim or getattr(args, "no_front_camera", False) else FrontEye(log, busy=busy)
+        self.front_t, self.front_people = 0.0, []       # [(direction, distance, hands up, colours)] of the newest front picture
         self.lock = threading.Lock()
         self.cam = None
         self.detector = None
@@ -102,7 +128,7 @@ class CameraWorker:
                 self.cam = SimCamera()
             else:
                 from perception import Camera
-                self.cam = Camera(cam_height=args.cam_height, cam_x=args.cam_x)
+                self.cam = Camera(cam_height=args.cam_height, cam_x=args.cam_x, cam_up=getattr(args, "cam_up", 0.0))
             log("Camera opened: " + getattr(self.cam, "name", "RealSense"))
         except Exception as e:  # noqa: BLE001
             self.error = str(e)
@@ -206,6 +232,7 @@ class CameraWorker:
             self.log("Pose model not found ({}) - following will not work".format(model))
 
         last_t, last_pub, t_prev = 0.0, 0.0, time.time()
+        told, started = False, time.time()
         while self.running:
             try:
                 color, depth, t = self.cam.latest()
@@ -217,6 +244,10 @@ class CameraWorker:
                 due = self.viewers > 0 and t0 - last_pub >= 1.0 / STREAM_FPS
                 if due:
                     last_pub = t0
+                if not told and t0 - started > 3:
+                    told, up = True, -self.cam.pitch_deg()
+                    self.log("Depth camera looks {:.0f} deg {}{}".format(abs(up), "up" if up >= 0 else "down",
+                             "" if getattr(self.cam, "imu_ok", True) else " (from --cam-up, it has no IMU)"))
                 self._process(color, depth, t, due)
                 now = time.time()
                 self.proc_ms = 0.8 * self.proc_ms + 0.2 * (now - t0) * 1000
@@ -249,35 +280,61 @@ class CameraWorker:
         if near is not None:
             from perception import torso_hist
             colours = torso_hist(color, near["box"])
-            near = (-math.atan2((near["box"][0] + near["box"][2]) / 2 - cam.cx, cam.fx), cam.depth_at_box(depth, near["box"]))
+            near = place(cam, depth, near)
         persons = []
         if seek:
             from perception import hands_up
-            persons = [(-math.atan2((p["box"][0] + p["box"][2]) / 2 - cam.cx, cam.fx), cam.depth_at_box(depth, p["box"]),
-                        hands_up(p["kp"], p["box"])) for p in people if is_body(p)]
+            persons = [place(cam, depth, p) + (hands_up(p["kp"], p["box"]),) for p in people if is_body(p)]
         seen = None                    # for the app only (scene.py). Everything that moves the robot reads "persons", "near", "people"
         if looked:
             from perception import hands_up
-            seen = [(-math.atan2((p["box"][0] + p["box"][2]) / 2 - cam.cx, cam.fx), person_depth(depth, p["box"]), hands_up(p["kp"], p["box"]) > 0) for p in people if is_body(p)]
+            seen = [person_place(cam, depth, p) + (hands_up(p["kp"], p["box"]) > 0,) for p in people if is_body(p)]
+        front = None
+        if self.front is not None and self.detector is not None and (seek or mono < self.watch_t):
+            front = self._look_front()
+            if seek and time.time() - self.front_t < .6:
+                far = [q for q in self.front_people if q[1] is not None]
+                persons = merge(persons, [q[:3] for q in self.front_people])
+                if near is None and far:             # too far or too small for the camera that looks up
+                    q = min(far, key=lambda q: q[1])
+                    near, colours = (q[0], q[1]), q[3]
         if watch and not (tracking or viewing or seek):
             people = []                # as before: without a reason to look, it knows of nobody
         ang = dist = search = None
         if target is not None:
-            cx = (target["box"][0] + target["box"][2]) / 2
-            ang = -math.atan2(cx - cam.cx, cam.fx)
-            dist = cam.depth_at_box(depth, target["box"])
+            ang, dist = place(cam, depth, target)
         elif tracking and self.tracker.state == "SEARCH":
             search = 1.0 if self.tracker.last_side < 0 else -1.0
         # obstacle points (for the panel; the control loop gives the full (N,3) array to Obstacles)
         keep = (pts[:, 2] > OBS_MIN_H) & (pts[:, 2] < OBS_MAX_H) & \
                ~((np.abs(pts[:, 0]) < ROBOT_HALF_LEN) & (np.abs(pts[:, 1]) < ROBOT_HALF_W))
         snap = {"t": t, "pts": pts, "obs_xy": pts[keep, :2], "n_obs": int(keep.sum()),
-                "ang": ang, "dist": dist, "search": search, "near": near, "colours": colours, "persons": persons, "seen": seen, "people": len(people),
+                "ang": ang, "dist": dist, "search": search, "near": near, "colours": colours, "persons": persons, "seen": seen, "front": front, "people": max(len(people), len(persons)),
                 "state": self.tracker.state if tracking else "", "msg": self.tracker.msg if tracking else ""}
         with self.lock:
             self.snap = snap
         if publish:
             self._publish(self._render(color, depth, people, target, dist, tracking))
+
+    def _look_front(self):
+        """People in the newest front picture -> {"t", "list"} for the app, None without a new one."""
+        self.front.want()
+        img, t = self.front.latest()
+        if img is None or t == self.front_t:
+            return None
+        from perception import hands_up, torso_hist
+        h, w = img.shape[:2]
+        up, height = self.stand()
+        pts, res = self.scan(), []
+        for p in self.detector(img):
+            if not is_body(p):
+                continue
+            a, d, _ = front_place(p["box"], w, h, pts, up, height)
+            if d is not None:
+                a, d = shift(a, d + .08, self.cam_x)
+            res.append((a, d, hands_up(p["kp"], p["box"]), torso_hist(img, p["box"])))
+        self.front_t, self.front_people = t, res
+        return {"t": t, "list": [(a, d, up > 0) for a, d, up, _ in res]}
 
     # ------------------------------------------------------------ picture
     def _render(self, color, depth, people, target, dist, tracking):

@@ -429,7 +429,7 @@ class Scene:
     def __init__(self):
         self.lock = threading.Lock()
         self.people, self.names, self.tables, self.known, self.empty, self.solid, self.stays = People(), Names(), [], [], set(), [], []
-        self.room, self.key, self.t, self.cam_t, self.spot_t, self.made = None, 0, -1e9, None, None, None
+        self.room, self.key, self.t, self.cam_t, self.front_t, self.spot_t, self.made = None, 0, -1e9, None, None, None, None
 
     def clear(self):
         with self.lock:
@@ -461,9 +461,16 @@ class Scene:
                 self.cam_t = snap["t"]
                 then = was(snap["t"]) if was is not None else None
                 seen = [self.at(then or pose, cam_x + d, d * math.tan(a)) + (h,) for a, d, h in snap["seen"] if d is not None and d < 6]
-                if self.room is not None:                              # nobody stands in the wall: that was the distance of something behind
-                    f = self.room["floor"].astype(np.float32).reshape(-1, 1, 2)
-                    seen = [q for q in seen if cv2.pointPolygonTest(f, (float(q[0]), float(q[1])), True) > -.15]
+            f = snap.get("front") if snap is not None else None
+            if f is not None and f["t"] != self.front_t:                  # who the front camera sees: further away, or small
+                self.front_t = f["t"]
+                then = was(f["t"]) if was is not None else None
+                more = [self.at(then or pose, cam_x + d, d * math.tan(a)) + (h,) for a, d, h in f["list"] if d is not None and d < 6]
+                seen += [q for q in more if not any(math.hypot(q[0] - p[0], q[1] - p[1]) < .7 for p in seen)]
+                new = True
+            if self.room is not None and seen:                             # nobody stands in the wall: that was the distance of something behind
+                f = self.room["floor"].astype(np.float32).reshape(-1, 1, 2)
+                seen = [q for q in seen if cv2.pointPolygonTest(f, (float(q[0]), float(q[1])), True) > -.15]
             self.people.update(now, pose, seen, new, self._loose(w))
             if spots is not None and spots["t"] != self.spot_t:
                 self.spot_t = spots["t"]
