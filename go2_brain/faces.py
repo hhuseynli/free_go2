@@ -2,7 +2,7 @@
 """
 Known people. Runs on the Jetson CPU, needs no network. Never moves the robot.
 
-Only people who agreed in writing are stored (name, date, 128 numbers per picture; no pictures). Everybody else is "new" and
+Only people who agreed in writing are stored (name, date, 128 numbers per picture; one small photo only if they agreed to that too). Everybody else is "new" and
 nothing about their face is kept. YOLO (the pose model that finds people) finds eyes and nose, SFace (Apache 2.0, OpenCV zoo) tells who it is.
 
     python3 faces.py --get-models                       # once, needs internet
@@ -12,6 +12,7 @@ nothing about their face is kept. YOLO (the pose model that finds people) finds 
     python3 faces.py --watch                            # who does it see? for tuning
 """
 import argparse
+import base64
 import json
 import os
 import threading
@@ -38,7 +39,7 @@ class Book:
         self.path, self.people = path, {}
         try:
             with open(path) as f:
-                self.people = {n: dict(consent=p["consent"], note=str(p.get("note", "")), v=np.array(p["v"], np.float32)) for n, p in json.load(f).items()}
+                self.people = {n: dict(consent=p["consent"], note=str(p.get("note", "")), photo=str(p.get("photo", "")), v=np.array(p["v"], np.float32)) for n, p in json.load(f).items()}
         except (OSError, ValueError, KeyError):
             pass
 
@@ -46,14 +47,14 @@ class Book:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = self.path + ".tmp"
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump({n: dict(consent=p["consent"], note=p.get("note", ""), v=np.round(p["v"], 5).tolist()) for n, p in self.people.items()}, f)
+            json.dump({n: dict(consent=p["consent"], note=p.get("note", ""), photo=p.get("photo", ""), v=np.round(p["v"], 5).tolist()) for n, p in self.people.items()}, f)
         os.replace(tmp, self.path)
 
-    def add(self, name, vectors, consent, note=""):
+    def add(self, name, vectors, consent, note="", photo=""):
         if not consent:
             raise ValueError("written consent is needed")
         v = np.array(vectors, np.float32)
-        p = dict(consent=time.strftime("%Y-%m-%d"), note=note, v=v / np.linalg.norm(v, axis=1, keepdims=True))
+        p = dict(consent=time.strftime("%Y-%m-%d"), note=note, photo=photo, v=v / np.linalg.norm(v, axis=1, keepdims=True))
         self.people = {**self.people, name: p}               # a new dict: another thread may be reading the old one
         self._save()
 
@@ -74,7 +75,7 @@ class Book:
         self._save()
 
     def list(self):
-        return [dict(name=n, note=p.get("note", ""), consent=p["consent"]) for n, p in sorted(self.people.items())]
+        return [dict(name=n, note=p.get("note", ""), consent=p["consent"], photo=p.get("photo", "")) for n, p in sorted(self.people.items())]
 
     def match(self, v):
         """(name or None, likeness)"""
@@ -82,6 +83,14 @@ class Book:
         v = v / max(float(np.linalg.norm(v)), 1e-9)
         best = max(((float(np.sort(p["v"] @ v)[-3:].mean()), n) for n, p in self.people.items()), default=(0.0, None))
         return (best[1], best[0]) if best[0] >= SAME else (None, best[0])
+
+
+def small_photo(shots):
+    """The sharpest of the 112 x 112 faces -> JPEG as base64, for the app. Kept in the same file as the numbers: gone when the person is removed."""
+    import cv2
+    best = max(shots, key=lambda q: cv2.Laplacian(q, cv2.CV_64F).var(), default=None)
+    ok, buf = cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 88]) if best is not None else (False, None)
+    return base64.b64encode(buf.tobytes()).decode() if ok else ""
 
 
 def align(bgr, kp):
@@ -166,13 +175,13 @@ class FaceID:
     def answer(self):
         return self.res
 
-    def enroll(self, name, note=""):
+    def enroll(self, name, note="", photo=False):
         """Somebody who agreed in writing stands in front of him. -> error or None. The work is done in the own thread."""
         if self.job is not None and self.job["state"] == "look":
             return "He is still looking at %s" % self.job["name"]
         if name in self.book.people:
             return "There is a %s already" % name
-        self.job = dict(name=name, note=note, got=0, state="look", text="")
+        self.job = dict(name=name, note=note, photo=photo, got=0, state="look", text="")
         self.wake.set()
 
     def cancel(self):
@@ -181,7 +190,7 @@ class FaceID:
             j.update(state="failed", text="Stopped, nothing was stored")
 
     def _enroll(self, j):
-        got, other, t0 = [], 0, time.monotonic()
+        got, shots, other, t0 = [], [], 0, time.monotonic()
         while len(got) < self.SHOTS:
             if j["state"] != "look":
                 return
@@ -199,13 +208,15 @@ class FaceID:
                     return j.update(state="failed", text="He sees two different people. One at a time, please")
                 continue
             got.append(v)
+            if j["photo"]:
+                shots.append(img)
             j["got"] = len(got)
             time.sleep(self.GAP_S)
         who = self.book.match(np.mean(got, 0))[0]
         if who is not None:
             return j.update(state="failed", text="He knows this face already: %s" % who)
         if j["state"] == "look":
-            self.book.add(j["name"], got, True, j["note"])
+            self.book.add(j["name"], got, True, j["note"], small_photo(shots))
             j.update(state="done", text="He knows %s now" % j["name"])
             self.log("Faces: somebody new was stored")
 

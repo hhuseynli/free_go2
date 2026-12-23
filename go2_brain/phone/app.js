@@ -148,7 +148,7 @@ function drawPeople() {
       e.textContent = "Edit"; e.setAttribute("aria-label", "Edit " + p.name); e.onclick = () => personForm(p);
       x.textContent = "Remove"; x.setAttribute("aria-label", "Remove " + p.name);
       x.onclick = async () => { if (confirm("Remove " + p.name + "? Neo forgets the face.")) { await post("/api/people", { do: "remove", name: p.name }); people(); } };
-      t.append(b, s); r.append(t, e, x); list.append(r);
+      t.append(b, s); if (p.photo) { const i = document.createElement("img"); i.src = "data:image/jpeg;base64," + p.photo; i.alt = ""; r.append(i); } r.append(t, e, x); list.append(r);
     }
   }
   text($("pInfo"), !folk.on ? "Face recognition is not set up on the robot" : busy ? "Look at Neo and turn your head a little, " + job.name + ": " + job.got + " of " + job.of
@@ -157,13 +157,13 @@ function drawPeople() {
   line("pAdd", busy ? "Stop" : "Add somebody", busy ? "Nothing is stored then" : "They stand 1 to 1.5 m in front of his nose");
 }
 function personForm(p) {                                 // null: somebody new
-  editing = p; $("pForm").hidden = false; $("pName").value = p ? p.name : ""; $("pNote").value = p ? p.note : ""; $("pOk").checked = false; $("pAgree").hidden = !!p; $("pAdd").hidden = true; $("pName").focus();
+  editing = p; $("pForm").hidden = false; $("pName").value = p ? p.name : ""; $("pNote").value = p ? p.note : ""; $("pOk").checked = $("pPhoto").checked = false; $("pAgree").hidden = $("pPhotoRow").hidden = !!p; $("pAdd").hidden = true; $("pName").focus();
 }
 $("pAdd").onclick = async () => { if (folk && folk.job && folk.job.state === "look") { await post("/api/people", { do: "cancel" }); people(); } else personForm(null); };
 $("pCancel").onclick = () => { $("pForm").hidden = true; if (folk) drawPeople(); };
 $("pForm").onsubmit = async e => {
   e.preventDefault();
-  const name = $("pName").value, note = $("pNote").value, j = await post("/api/people", editing ? { do: "edit", name: editing.name, new: name, note } : { do: "add", name, note, consent: $("pOk").checked });
+  const name = $("pName").value, note = $("pNote").value, j = await post("/api/people", editing ? { do: "edit", name: editing.name, new: name, note } : { do: "add", name, note, consent: $("pOk").checked, photo: $("pPhoto").checked });
   if (j && j.ok) { $("pForm").hidden = true; document.activeElement.blur(); }
   people();
 };

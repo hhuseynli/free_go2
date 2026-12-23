@@ -146,6 +146,41 @@ class PeopleInTheAppTest(Base):
         self.assertEqual(faces.Book(self.path).people, {})
         self.assertIn("does not know", self.ask(do="remove", name="Leyla"))
 
+    def test_a_photo_only_with_consent_and_gone_with_the_person(self):
+        with patch("faces.small_photo", lambda shots: "JPEG" if shots else ""):
+            self.add("Without", [near(A) for _ in range(12)])
+            self.add("Wrong", [near(C) for _ in range(12)], photo="yes")
+            self.add("With", [near(B) for _ in range(12)], photo=True)
+        photo = lambda: {p["name"]: p["photo"] for p in faces.Book(self.path).list()}  # noqa: E731
+        self.assertEqual(photo(), {"Without": "", "Wrong": "", "With": "JPEG"})
+        self.ask(do="edit", name="With", new="Other", note="")
+        self.assertEqual(photo()["Other"], "JPEG")
+        self.ask(do="remove", name="Other")
+        with open(self.path) as f:
+            self.assertNotIn("JPEG", f.read())
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["people.json"])
+
+    def test_the_photo_is_the_sharpest(self):
+        import base64
+        import cv2
+        sharp = np.kron(np.indices((14, 14)).sum(0) % 2, np.ones((8, 8))).astype(np.uint8)[..., None].repeat(3, 2) * 200
+        got = faces.small_photo([cv2.GaussianBlur(sharp, (0, 0), 4), sharp, cv2.GaussianBlur(sharp, (0, 0), 2)])
+        img = cv2.imdecode(np.frombuffer(base64.b64decode(got), np.uint8), 1)
+        self.assertLess(np.abs(img.astype(int) - sharp).mean(), 12)
+        self.assertLess(len(got), 14000)
+        self.assertEqual(faces.small_photo([]), "")
+
+    def test_an_older_book_without_photos(self):
+        self.add("Leyla", [near(A) for _ in range(12)])
+        import json
+        with open(self.path) as f:
+            d = json.load(f)
+        del d["Leyla"]["photo"]
+        with open(self.path, "w") as f:
+            json.dump(d, f)
+        b = faces.Book(self.path)
+        self.assertEqual((b.list()[0]["photo"], b.match(near(A))[0]), ("", "Leyla"))
+
     def test_what_is_refused(self):
         self.assertIn("in writing", self.ask(do="add", name="X"))
         self.assertIn("in writing", self.ask(do="add", name="X", consent="yes"))

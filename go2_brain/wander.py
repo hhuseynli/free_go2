@@ -1490,7 +1490,7 @@ class Controller:
             return "First this person has to agree in writing"
         if self.auto or self.track:
             return "Press STOP first, so that he stands still"
-        return f.enroll(name, note)
+        return f.enroll(name, note, body.get("photo") is True)
 
     def _decide(self, gr, who, now):
         """New: a card and the introduction. Known: a greeting by name; a card only for a raised hand, once a day."""
