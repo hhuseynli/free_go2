@@ -1,7 +1,5 @@
 "use strict";
 const $ = id => document.getElementById(id), body = document.body;
-// one picture for each way he lies or stands. Missing ones: use "stand"
-const PICS = { sleep: "/neo-asleep.webp", stand: "/neo-stand.webp" };
 const SAY = { WANDER: "Exploring the room", LIFE: "Out and about", REST: "Having a rest", SHOW: "Showing off", GREET: "Meeting somebody", COME: "Coming to you",
   FOLLOW: "Following somebody", DOCK: "Getting onto the charger", HOME: "Going back to the charger", MANUAL: "You are driving", REMOTE: "The remote is driving",
   ACTION: "Doing a trick", MEASURE: "Measuring", WAITING: "Waiting", STOPPED: "Standing still" };
@@ -57,21 +55,23 @@ function sentence(s) {
   if (s.state === "WAITING" && s.listening) return "Listening";
   if (s.dock && s.dock.run && s.dock.run.phase === "docked") return "On the charger";
   if ((s.state === "REST" || s.state === "SHOW") && s.info) return s.info;
+  const q = window.twin && twin.d && twin.d.q;                        // his real knees: all four folded = he lies
+  if (q && ["STOPPED", "WAITING", "ACTION"].includes(s.state) && [2, 5, 8, 11].every(k => q[k] < -2.45)) return "Lying down";
   return SAY[s.state] || s.state;
 }
 const own = s => ["WANDER", "LIFE", "MANUAL"].includes(s.state) || s.charging || /^Wandering is off/.test(s.info || "") ? "" : s.info;      // how the planner walks is for the old panel
 function render(s) {
   st = s;
   const low = s.battery != null && s.battery <= 25 && !s.charging, busy = !!(s.home && s.home.active || s.dock && s.dock.run && s.dock.run.active), say = sentence(s);
+  const lying = !!(s.charging || s.state === "REST" && s.info === "Taking a nap" || say === "On the charger");
+  if (window.twin) twin.st = { lying, info: s.info || "" };
   if (page() === "home" && online()) {
-    const h = $("home"), lying = s.charging || s.state === "REST" && s.info === "Taking a nap" || say === "On the charger", n = $("neo"), pic = lying ? "sleep" : "stand";
+    const h = $("home");
     text($("say"), say); $("say").classList.toggle("long", say.length > 15);
     const bits = [s.dry_run && "Test mode, he does not move", s.sim && "Simulation", !s.lidar && "No LiDAR data", low && "Battery is low", lying && !s.charging && "Wakes up when you say “Neo”", s.info !== say && own(s), s.mood && s.mood !== "calm" && "Feels " + s.mood].filter(Boolean);
     text($("sub"), bits.slice(0, 2).join(". ") || (s.auto ? "Press GO to drive him yourself" : "")); $("live").hidden = !!(s.auto || s.roam || s.track || busy || s.remote);
     h.classList.toggle("low", low); h.classList.toggle("charging", !!s.charging); h.style.setProperty("--soc", s.battery == null ? 0 : s.battery);
     text($("bat"), s.battery == null ? "" : s.battery + "%"); $("bat").setAttribute("aria-label", "Battery " + (s.battery == null ? "unknown" : s.battery + "%"));
-    if (n.dataset.pic !== pic) { n.dataset.pic = pic; n.src = PICS[pic]; n.classList.toggle("stand", pic === "stand"); }
-    n.classList.toggle("sleep", lying); n.classList.toggle("busy", !lying && Math.hypot(...s.cmd) > .05);
     $("tHome").classList.toggle("on", busy); text($("tHome").lastElementChild, busy ? "Cancel" : "Charge"); $("tHome").disabled = !busy && (!s.home || !s.home.known || s.charging !== false);
   }
   if (page() === "card") renderCard(s);
@@ -82,10 +82,8 @@ function render(s) {
     const back = (s.auto || s.track) && s.resume_in > 0 && (s.state === "WAITING" || s.state === "MANUAL");
     $("chip").hidden = !back; if (back) text($("chip").firstElementChild, "Goes on in " + Math.ceil(s.resume_in) + " s");
     $("noguard").hidden = s.guard;
-    if (main === "lidar" || pip === "lidar") drawRadar(s, document.querySelector("#v-lidar canvas"));
   }
   if (page() === "map") { text($("mSay"), say); $("wUndo").disabled = !s.walls; $("mHome").classList.toggle("on", busy); $("mHome").disabled = !busy && (!s.home || !s.home.known || s.charging !== false); text($("mHome").lastElementChild, busy ? "Cancel" : "Go charge"); }
-  maps();
   const last = (s.alerts || []).slice(-1)[0];
   if (last && last.id !== seenAlert) { if (last.id > seenAlert) { toast(last.text); buzz([80, 60, 80]); if (page() !== "more") news(true); } seenAlert = last.id; store("alert", seenAlert); }
   if (sheetFor) fillSheet();
@@ -138,45 +136,42 @@ function show(p) {
   if (p === "talk") talkPage();
   views(); keepAwake(); if (st) render(st); connection();
 }
-let main = store("view") || "front", pip = store("pip") || "lidar";
-if (main === pip) pip = main === "lidar" ? "front" : "lidar";
-function views() {                                       // only the pictures on screen are streamed
+let main = store("view") === "front" ? "front" : "scene";
+const pip = () => main === "front" ? "scene" : "front";
+function views() {                                       // only the picture on screen is streamed
   const live = page() === "control" && !document.hidden;
-  for (const v of ["front", "depth", "lidar", "map"]) {
-    const e = $("v-" + v); e.classList.toggle("main", v === main); e.classList.toggle("pip", v === pip);
-    if (v === "front" || v === "depth") {
-      const img = e.querySelector("img"), want = live && (v === main || v === pip);
-      if (want && !img.dataset.on) { img.dataset.on = 1; img.src = (v === "front" ? "/front" : "/stream") + "?t=" + Date.now(); }
-      if (!want && img.dataset.on) { delete img.dataset.on; img.src = "data:,"; e.classList.remove("none"); }
-    }
-  }
+  for (const v of ["scene", "front"]) { const e = $("v-" + v); e.classList.toggle("main", v === main); e.classList.toggle("pip", v !== main); }
+  const e = $("v-front"), img = e.querySelector("img");
+  if (live && !img.dataset.on) { img.dataset.on = 1; img.src = "/front?t=" + Date.now(); }
+  if (!live && img.dataset.on) { delete img.dataset.on; img.src = "data:,"; e.classList.remove("none"); }
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.v === main));
-  crop();
+  stage();
 }
-function pick(v) { if (v === main) return; if (v === pip) pip = main; main = v; store("view", main); store("pip", pip); views(); if (st) render(st); }
-for (const v of ["front", "depth"]) {
-  const e = $("v-" + v), img = e.querySelector("img");
-  img.onload = () => { if (img.dataset.on) { e.classList.remove("none"); crop(); } };
-  img.onerror = () => { if (!img.dataset.on) return; e.classList.add("none"); delete img.dataset.on; setTimeout(views, 3000); };
-}
-function crop() {                                        // /stream is colour | depth side by side: show the colour half, filling the view
-  const e = $("v-depth"), img = e.querySelector("img"), W = e.clientWidth, H = e.clientHeight, w = (img.naturalWidth || 1280) / 2, h = img.naturalHeight || 480;
-  if (!W || w < 8) return;
-  const k = Math.max(W / w, H / h); Object.assign(img.style, { width: 2 * w * k + "px", height: h * k + "px", left: (W - w * k) / 2 + "px", top: (H - h * k) / 2 + "px" });
-}
+function pick(v) { if (v === main) return; main = v; store("view", main); views(); if (st) render(st); }
+{ const e = $("v-front"), img = e.querySelector("img");
+  img.onload = () => { if (img.dataset.on) e.classList.remove("none"); };
+  img.onerror = () => { if (!img.dataset.on) return; e.classList.add("none"); delete img.dataset.on; setTimeout(views, 3000); }; }
 document.querySelectorAll("#seg button").forEach(b => b.onclick = () => pick(b.dataset.v));
 document.querySelectorAll(".view").forEach(e => e.onclick = () => { if (e.classList.contains("pip")) pick(e.id.slice(2)); });
-const room = new Map3D($("room"), true), small = new Map3D(document.querySelector("#v-map canvas"), false); let mapT = 0, mapBusy = false;
-async function maps() {
-  const big = page() === "map", m3 = big ? room : page() === "control" && (main === "map" || pip === "map") ? small : null, now = performance.now();
-  if (!m3 || mapBusy || now - mapT < (big ? 500 : 1000)) return;
-  mapBusy = true; mapT = now;
-  const m = await call("/api/map.json", undefined, 3000); mapBusy = false;
-  if (!m) return;
-  m3.set(m);
-  if (!big) return;
-  $("nomap").hidden = !!m.w; const c = m.charger, d = c && m.pose ? Math.hypot(c[0] - m.pose[0], c[1] - m.pose[1]) : null;
-  text($("mSub"), d == null ? m.w ? "He has not found his charger yet" : "" : st && st.charging || d < .5 ? "At his charger" : d < 1.5 ? "About 1 metre from his charger" : Math.round(d) + " metres from his charger");
+
+// ---------------------------------------------------------------- Neo in 3D (twin.js)
+function stage() {
+  const t = window.twin, p = page(); $("v-scene").classList.toggle("none", !t); body.classList.toggle("three", !!t); if (!t) return;
+  t.tagBox = $("tags");
+  if (document.hidden) t.show(null); else if (p === "home") t.show("home", $("gHome")); else if (p === "map") t.show("map", $("gMap")); else if (p === "control") t.show(main === "scene" ? "drive" : "pip", $("v-scene")); else t.show(null);
+}
+addEventListener("twin", () => { stage(); if (st) render(st); around(); });
+async function around() {
+  const t = window.twin, p = page(), all = p === "map" || p === "control";
+  if ((all || p === "home") && !document.hidden) {
+    const d = await call("/api/scene.json?" + (all ? "have=" + t.key : "me=1"), undefined, 1500);
+    if (d && all) t.set(d); else if (d) t.d = { ...t.d, q: d.q, state: d.state }, t.v = st ? Math.hypot(st.cmd[0], st.cmd[1]) : 0, t.w = st ? Math.abs(st.cmd[2]) : 0;
+    if (d && p === "map" && page() === "map") {
+      $("nomap").hidden = !!t.key; const c = d.charger, n = (d.people || []).length, m = c && d.pose ? Math.hypot(c[0] - d.pose[0], c[1] - d.pose[1]) : null;
+      text($("mSub"), n ? n === 1 ? "He sees 1 person" : "He sees " + n + " people" : m == null ? t.key ? "He has not found his charger yet" : "" : st && st.charging || m < .5 ? "At his charger" : m < 1.5 ? "About 1 metre from his charger" : Math.round(m) + " metres from his charger");
+    }
+  }
+  setTimeout(around, all ? 130 : 200);
 }
 async function keepAwake() {
   try { if (page() === "control" && !document.hidden) { if (!wake && navigator.wakeLock) { wake = await navigator.wakeLock.request("screen"); wake.onrelease = () => wake = null; } } else if (wake) wake.release(); } catch (_) { }
@@ -257,7 +252,7 @@ $("live").onclick = () => post("/api/auto", { on: true });
 $("sLive").onchange = e => post("/api/auto", { on: e.target.checked });
 $("tHome").onclick = $("mHome").onclick = goHome; $("tParty").onclick = party; $("cMore").onclick = card;
 $("tCard").onclick = () => { show("card"); const c = st && st.card; if (c && c.online && c.phase === "idle" && (c.device || {}).cards_available !== false) card(); };
-$("tTalk").onclick = () => show("talk"); $("toMap").onclick = () => show("map"); $("toMore").onclick = () => show("more"); $("mView").onclick = () => room.reset();
+$("tTalk").onclick = () => show("talk"); $("toMap").onclick = () => show("map"); $("toMore").onclick = () => show("more"); $("mView").onclick = () => window.twin && twin.turnBack();
 $("go").onclick = () => show("control"); $("again").onclick = () => { buzz(20); call("/api/status", undefined, 3000).then(j => { if (j && j.status && j.status.state) { okT = performance.now(); render(j.status); connection(); } else toast("Still no answer"); }); };
 document.querySelectorAll(".back").forEach(b => b.onclick = () => show("home"));
 $("qHello").onclick = $("cHello").onclick = act("hello"); $("qLie").onclick = act("sit"); $("qStretch").onclick = act("stretch"); $("qCome").onclick = () => voice("come here");
@@ -336,7 +331,7 @@ $("push").onclick = async () => {
   } catch (_) { toast("Could not switch on alerts. Add the app to the home screen first."); }
 };
 document.addEventListener("visibilitychange", () => { release(); talkEnd(); views(); keepAwake(); if (!document.hidden) { okT = 0; if (page() === "talk") wave(); } });
-addEventListener("blur", release); addEventListener("resize", () => { release(); crop(); if (page() === "map") room.draw(); }); addEventListener("contextmenu", e => { if (e.target.tagName !== "INPUT") e.preventDefault(); });
+addEventListener("blur", release); addEventListener("resize", () => { release(); }); addEventListener("contextmenu", e => { if (e.target.tagName !== "INPUT") e.preventDefault(); });
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => { });
 show("home");
 poll();

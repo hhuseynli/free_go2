@@ -1,0 +1,2 @@
+human.bin: figure made from the MakeHuman / MPFB system assets, CC0 1.0 (public domain dedication).
+https://github.com/makehumancommunity/mpfb2 - baked with https://github.com/abdulrehman043/humanforge (assets CC0), then simplified.

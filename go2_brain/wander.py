@@ -34,6 +34,7 @@ import os
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import argparse
+import collections
 import json
 import copy
 import math
@@ -42,6 +43,7 @@ import signal
 import threading
 import time
 import urllib.request
+from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
@@ -61,6 +63,7 @@ import undock
 import walls
 
 from nav import ROBOT_HALF_LEN, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
+from scene import Scene
 from gridnav import FP_OUTLINE, GridMap, GridWanderer, MapLock, check_cmd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -224,6 +227,10 @@ class Controller:
             self.cam = CameraWorker(args, self.log, sim=getattr(args, "sim", False))
             if not self.cam.ok:
                 self.cam = None
+        self.scene, self.spotter, self.trace, self.scan_xy = Scene(), None, collections.deque(maxlen=80), None
+        if self.cam is not None and not getattr(args, "sim", False):
+            from spotter import Spotter
+            self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, lambda: self.grid.pose)
         threading.Thread(target=self._poll_motion_mode, daemon=True).start()
 
     # ------------------------------------------------------------ helpers
@@ -562,6 +569,7 @@ class Controller:
         else:
             old = copy.copy(self.grid)                 # clear() gives the grid new arrays, these stay
             self._set_aside(old)
+            self.scene.clear()
             self.walls.lost()
             self.grid.clear()
             self.lock_map.reset()
@@ -643,6 +651,7 @@ class Controller:
         self.lock_map.reset()
         self.gw.reset()
         self.pad.forget()
+        self.scene.clear()
         self.walls.lost()
         self.trust = mapfind.Trust()
         if going:
@@ -651,6 +660,7 @@ class Controller:
 
     def _take_apart(self, now):
         j = self.joined
+        self.scene.clear()
         self.walls.lost()                                             # all of them wait: which belong here is not known
         self._swap_map(j["new"], mapfind.inverse(j["T"]))
         self.pad.forget()
@@ -695,6 +705,7 @@ class Controller:
         self.lock_map.reset()
         self.lock_map.fix = self.grid.fix = fix
         self.walls.move(T)
+        self.scene.clear()
         self.gw.reset()
 
     def _check_joined(self, charging, now):
@@ -725,14 +736,38 @@ class Controller:
         path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None else None
         return self.grid.render(path, g.goal, charger=self.pad.pose)
 
-    def map_json(self):
-        """The same map for the 3D picture in the app: cells (0 unknown, 1 free, 2 obstacle) and what lies on them, in map metres."""
-        h, g = self.home, self.gw
-        path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None else None
-        out = self.grid.blocks()
-        out.update(charger=None if self.pad.pose is None else [round(float(v), 2) for v in self.pad.pose[:3]],
+    def _was(self, t):
+        """Where it stood at time t (time.time()): the camera's pictures are a moment old."""
+        T = list(self.trace)
+        for (ta, a), (tb, b) in zip(T, T[1:]):
+            if ta <= t <= tb:
+                k = (t - ta) / max(tb - ta, 1e-6)
+                d = (b[2] - a[2] + math.pi) % (2 * math.pi) - math.pi
+                return a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1]), a[2] + k * d
+        return None
+
+    def scene_json(self, have=0, me=False):
+        """For the app: what is around Neo, Neo himself with his joints, his way. All in map metres. me: only himself, no camera work."""
+        now = time.monotonic()
+        q = self.robot.joints() if hasattr(self.robot, "joints") else None
+        if me:
+            p = self.grid.pose
+            return {"q": q, "state": self.state, "pose": None if p is None else [round(float(v), 3) for v in p[:3]]}
+        if self.cam is not None:
+            self.cam.watch()
+        if self.spotter is not None:
+            self.spotter.watch()
+        pts = self.scan_xy
+        snap = self.cam.latest()[0] if self.cam is not None and self.cam.latest() is not None else None
+        if getattr(self.args, "sim", False) and hasattr(self.robot, "visitor"):
+            snap = self.robot.visitor()
+        pose = self.scene.look(now, self.grid, pts, snap, getattr(self.args, "cam_x", 0.3), self.spotter.last if self.spotter is not None else None, self._was)
+        out, h, g, pad = self.scene.json(have), self.home, self.gw, self.pad.pose
+        path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None and self.state in ("WANDER", "LIFE") else None      # an old way is no way
+        out.update(pose=None if pose is None else [round(float(v), 3) for v in pose[:3]], q=q, state=self.state,
+                   charger=None if pad is None else [round(float(v), 2) for v in pad[:3]],
                    path=[[round(float(a), 2), round(float(b), 2)] for a, b in (path or [])[::3]],
-                   lines=[[round(float(v), 2) for v in q] for q in self.walls.lines])
+                   lines=[[round(float(v), 2) for v in w] for w in self.walls.lines])
         return out
 
     def reset_map(self):
@@ -740,6 +775,7 @@ class Controller:
         self.trust, self.home_wanted = mapfind.Trust(), False
         self.grid.clear()
         self.walls.clear()
+        self.scene.clear()
         self.lock_map.reset()
         self.gw.reset()
         try:
@@ -786,7 +822,10 @@ class Controller:
         self.moving = False
 
     def _update_status(self, now, state, info, notes, cmd, obs, remote, sport_mode, resume_at, cam_snap=None):
+        if self.grid.pose is not None:
+            self.trace.append((time.time(), tuple(self.grid.pose[:3])))
         xy = obs.xy
+        self.scan_xy = xy                                  # all of it: legs are only a few points among those of the walls
         if len(xy) > 600:
             xy = xy[np.random.choice(len(xy), 600, replace=False)]
         xy = xy[np.hypot(xy[:, 0], xy[:, 1]) < 4.5] if len(xy) else xy
@@ -1843,10 +1882,10 @@ PHONE = {              # the phone app: only these files are served
     "/": ("phone/index.html", "text/html; charset=utf-8"), "/index.html": ("phone/index.html", "text/html; charset=utf-8"),
     "/classic": ("wander_ui.html", "text/html; charset=utf-8"),
     "/app.css": ("phone/app.css", "text/css; charset=utf-8"), "/app.js": ("phone/app.js", "text/javascript; charset=utf-8"),
-    "/radar.js": ("phone/radar.js", "text/javascript; charset=utf-8"), "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
+    "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("phone/manifest.webmanifest", "application/manifest+json"),
-    "/map3d.js": ("phone/map3d.js", "text/javascript; charset=utf-8"),
-    **{"/%s.webp" % n: ("phone/%s.webp" % n, "image/webp") for n in ("logo", "scene", "neo-asleep", "neo-stand")},
+    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"), "/human.bin": ("phone/human.bin", "application/octet-stream"),
+    **{"/%s.webp" % n: ("phone/%s.webp" % n, "image/webp") for n in ("logo", "scene", "neo-stand")},
     "/font-latin.woff2": ("phone/font-latin.woff2", "font/woff2"), "/font-latin-ext.woff2": ("phone/font-latin-ext.woff2", "font/woff2"),
     **{"/icon-%s.png" % n: ("phone/icon-%s.png" % n, "image/png") for n in ("180", "192", "512", "maskable")},
 }
@@ -1888,8 +1927,10 @@ def serve(ctl, port, tls=None):
                 self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
             elif self.path.startswith("/api/map.png"):
                 self._send(200, "image/png", ctl.map_png())
-            elif self.path.startswith("/api/map.json"):
-                self._send(200, "application/json", json.dumps(ctl.map_json()).encode())
+            elif self.path.startswith("/api/scene.json"):
+                q = parse_qs(self.path.partition("?")[2])
+                have = q.get("have", ["0"])[0]
+                self._send(200, "application/json", json.dumps(ctl.scene_json(int(have) if have.isdigit() else 0, "me" in q)).encode())
             elif self.path.startswith("/front") and not getattr(ctl.args, "sim", False):
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -1988,6 +2029,7 @@ def main():
     ap.add_argument("--rate", type=float, default=10.0, help="control rate, Hz")
     ap.add_argument("--no-camera", action="store_true", help="do not open the RealSense camera (no following)")
     ap.add_argument("--no-cam-obstacles", action="store_true", help="do not use camera points as obstacles")
+    ap.add_argument("--objects", default=os.path.join(HERE, "models", "yolov8n.engine"), help="object model for the names in the app (.engine or .onnx); optional")
     ap.add_argument("--model", default=os.path.join(HERE, "models", "yolov8n-pose.engine"),
                     help="YOLOv8-pose model (.engine on the Jetson, .onnx on a PC)")
     ap.add_argument("--follow-dist", type=float, default=1.5, help="distance kept to the person while following, m")
