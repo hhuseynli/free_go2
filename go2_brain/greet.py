@@ -58,7 +58,7 @@ class Greet:
     """turn -> look (-> card (-> intro)) -> wiggle -> level -> done.
     step() returns (command, body pose or None, event or None). Events: "hi", "decide", "card", "intro", "happy", "sorry".
     After "decide" the caller sets want_card and want_intro: by then it knows who it is."""
-    TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 2.6, 3.5, 40.0, 25.0, 2.0      # LOOK_S: "Men Neoyam, meni sigalla" takes 2.3 s
+    TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 3.4, 3.5, 40.0, 25.0, 2.0      # LOOK_S: "Men Neoyam, meni sigalla" is over 3.2 s after the command
     PET_S, PET_M = 8.0, 1.5  # he asked to be stroked: stands still while somebody is this close, this long at most
     TURN = 0.5
 

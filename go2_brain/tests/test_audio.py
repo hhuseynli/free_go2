@@ -1,0 +1,84 @@
+"""audio_player.py with a pretended robot: its own sounds are streamed, in full, and stop() ends them."""
+import json
+import os
+import tempfile
+import time
+import unittest
+import wave
+from unittest.mock import Mock
+
+import audio_player as ap
+
+
+class Hub:
+    def __init__(self):
+        self.calls = []
+
+    def call(self, api, param):
+        self.calls.append((time.time(), api, json.loads(param)))
+        return 0, json.dumps({"audio_list": [{"CUSTOM_NAME": n, "UNIQUE_ID": "id_" + n} for n in ("hi_neo", "theirs")]}) if api == ap.API_LIST else ""
+
+    def get_volume(self):
+        return 0, 10
+
+
+class StreamTest(unittest.TestCase):
+    def player(self, secs):
+        d = tempfile.mkdtemp()
+        w = wave.open(os.path.join(d, "hi_neo.wav"), "wb")
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\1\2" * int(16000 * secs))
+        w.close()
+        p = ap.AudioPlayer(bank_dir=d, log=Mock(), tail=.1)
+        p.hub = self.hub = Hub()
+        p.start()
+        self.assertTrue(p.ready.wait(5))
+        self.hub.calls = []
+        return p
+
+    def apis(self):
+        return [c[1] for c in self.hub.calls]
+
+    def done(self, p, limit=5.):
+        t = time.time() + limit
+        time.sleep(.05)
+        while time.time() < t and (p.status()["busy"] or p.status()["queued"]):
+            time.sleep(.01)
+
+    def test_own_sounds_are_streamed_to_the_end(self):
+        p = self.player(.6)
+        p.play("hi_neo")
+        time.sleep(.2)
+        self.assertTrue(p.status()["playing"])                        # the ears are shut meanwhile
+        self.done(p)
+        self.assertEqual((self.apis()[0], self.apis()[-1]), (ap.API_MEGA_ENTER, ap.API_MEGA_EXIT))
+        self.assertGreater(self.hub.calls[-1][0] - self.hub.calls[0][0], .6)
+        self.assertNotIn(ap.API_PLAY, self.apis())
+        self.assertFalse(p.status()["playing"])
+
+    def test_stop_ends_it_and_the_next_one_plays(self):
+        p = self.player(4.)
+        p.play("hi_neo")
+        time.sleep(.3)
+        p.play("hi_neo")                                               # waiting: goes too
+        t = time.time()
+        p.stop()
+        self.done(p)
+        self.assertLess(time.time() - t, 1.)
+        self.assertEqual(self.apis().count(ap.API_MEGA_ENTER), 1)
+        p.play("hi_neo")
+        time.sleep(.3)
+        self.assertEqual(self.apis().count(ap.API_MEGA_ENTER), 2)
+        p.stop()
+
+    def test_a_sound_only_the_robot_has(self):
+        p = self.player(.2)
+        p.play("theirs")
+        self.done(p)
+        self.assertEqual(self.apis(), [ap.API_PLAY])
+
+
+if __name__ == "__main__":
+    unittest.main()
