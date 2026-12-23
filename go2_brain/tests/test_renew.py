@@ -36,5 +36,21 @@ class RenewTest(unittest.TestCase):
         self.assertEqual(self.took, [])
 
 
+class LongStreakTest(unittest.TestCase):
+    def takes(self, lead, wall, n=30, jump=None):
+        f = mapfind.Finder.__new__(mapfind.Finder)
+        f.long = []
+        return any([f._long((5. + (1. if k == jump else 0.), -1., .4), .5, lead, wall, (.1 * k, 0., 0.)) for k in range(n)])
+
+    def test_same_place_many_times(self):
+        self.assertTrue(self.takes(.17, .825))
+        self.assertFalse(self.takes(.17, .825, n=mapfind.LONG_N - 1))
+        self.assertFalse(self.takes(.17, .825, jump=15))
+
+    def test_the_best_wrong_offices_are_refused(self):
+        self.assertFalse(self.takes(.132, .788, 40))
+        self.assertFalse(self.takes(.033, .852, 40))
+
+
 if __name__ == "__main__":
     unittest.main()
