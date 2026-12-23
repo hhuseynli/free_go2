@@ -260,6 +260,27 @@ class VoiceTest(Base):
             self.assertEqual(r.collisions, 0)
             ctl.cam.set_seek.assert_called_with(False)
 
+    def test_keeps_the_spot_it_is_walking_to(self):
+        """A spot nearer than 0.5 m does not count: it dropped the one it had nearly reached, and circled for 60 s (7 of 497 runs, 2026-12-23)."""
+        gone = []
+
+        def route(grid, pose, spots, now, shut=()):
+            free = [q for q in spots if q not in gone]
+            return [pose[:2], free[0]] if free else []
+        gw = Mock()
+        gw.step.return_value = (.3, 0., 0.)
+        c = neo.Come(0., 0.)
+        c.phase, c.person = "around", (3., 0.)
+        with patch("neo.homing.route", route):
+            c.around(1., None, gw, None, (0., 0., 0.), 0., None)
+            spot = c.path[-1]
+            c.around(4., None, gw, None, (spot[0] - .4, spot[1], 0.), 0., None)      # nearly there, and time to plan again
+            self.assertEqual(c.path[-1], spot)
+            gone.append(spot)                                                          # now something stands there: another one
+            c.around(7., None, gw, None, (spot[0] - .4, spot[1], 0.), 0., None)
+            self.assertNotEqual(c.path[-1], spot)
+            self.assertEqual(c.phase, "around")
+
     def test_the_microphone_shows_the_side(self):
         ctl, r = self.come((-2., -1.), bearing=math.atan2(-1., -2.))
         self.assertEqual(ctl.come.phase, "done")

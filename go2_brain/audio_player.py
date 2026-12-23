@@ -44,7 +44,7 @@ API_MEGA_ENTER, API_MEGA_EXIT, API_MEGA_CHUNK = 4001, 4002, 4003
 APIS = (API_LIST, API_PLAY, API_PAUSE, API_SET_MODE, API_GET_MODE, API_UPLOAD,
         API_MEGA_ENTER, API_MEGA_EXIT, API_MEGA_CHUNK)
 STATE_TOPIC = "rt/audiohub/player/state"
-# The robot's own player stops a stored clip after 0.3-1 s, at any volume (12 of 12, heard with its microphone, 2026-12-23).
+# The robot's own player stops a stored clip after 0.3-1 s or is barely heard, at volume 6 and 10 (14 of 14, heard with its microphone, 2026-12-23).
 # Streamed, every sound came out in full (13 of 13). 16 kHz in few big pieces starts 1 s after the command instead of 2.2 s.
 SAY_RATE, SAY_CHUNK = 16000, 60000
 CHUNK = 16384          # base64 characters per request, as in unitree_webrtc_connect

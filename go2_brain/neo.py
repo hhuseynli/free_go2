@@ -225,7 +225,8 @@ class Come:
             ring = [(px + q * math.cos(a), py + q * math.sin(a)) for q in (1.2, 1.5) for a in (k * math.pi / 8 for k in range(16))]
             ring.sort(key=lambda c: math.hypot(c[0] - pose[0], c[1] - pose[1]))
             ring = [c for c in ring if math.hypot(c[0] - pose[0], c[1] - pose[1]) > 0.5]
-            self.path = homing.route(grid, pose, ring, now)
+            # It keeps the spot it is walking to: choosing the nearest one again and again made it circle (a near one does not count)
+            self.path = self.path and homing.route(grid, pose, [self.path[-1]], now) or homing.route(grid, pose, ring, now)
         if not self.path:
             return self.end("failed", "No way to you")
         end = self.path[-1]
