@@ -206,6 +206,8 @@ class Controller:
         if not getattr(args, "sim", False) and not getattr(args, "fresh_map", False):
             self._load_aside()
         self.trust = mapfind.Trust(self.grid if self.map_pending else None)      # notices when it is not where it thinks
+        self.clear_map = False             # asked for in the app
+        self.stay = False                  # somebody sent it to the charger: it stays there until somebody wants it to walk
         self.home_wanted = False           # lost on the way home: go on as soon as it knows the place again
         self.pause_until = 0.0
         self.next_pause = now + random.uniform(20, 45)
@@ -282,6 +284,9 @@ class Controller:
 
     def step(self, now):
         a = self.args
+        if self.clear_map:
+            self.clear_map = False
+            self.reset_map()
         raw = self.robot.pose() if hasattr(self.robot, "pose") else None
         raw_pose, view = raw, self._update_map(raw, now)
         pose = self.pose                       # on the map, drift taken out
@@ -1015,6 +1020,7 @@ class Controller:
             self.low_since = now
         if now - self.low_since >= min(10.0 * 2 ** self.low_tries, 300.0):     # longer after every trip that failed
             err = self._go_home()
+            self.stay = False                  # its own idea: back to wandering when it is charged
             self.low_since = now + 50.0        # ask again in a minute if it could not start
             if err is None:
                 self.low_tries = min(self.low_tries + 1, 6)
@@ -1033,7 +1039,7 @@ class Controller:
             if now >= self.leave_next and not busy:
                 self._start_undock("Trying again", now)
             return
-        full = lying and soc is not None and soc >= limit and (charging is True or docked)
+        full = not self.stay and lying and soc is not None and soc >= limit and (charging is True or docked)
         lost = lying and docked and charging is False and not full
         self.leave_since = (self.leave_since or now) if full else None
         self.lost_since = (self.lost_since or now) if lost else None
@@ -1190,7 +1196,7 @@ class Controller:
         dev = d.get("device") or {}
         rpy = getattr(getattr(st, "imu_state", None), "rpy", None)
         try:
-            fell = rpy is not None and max(abs(float(rpy[0])), abs(float(rpy[1]))) > 1.0
+            fell = rpy is not None and max(abs(float(rpy[0])), abs(float(rpy[1]))) > 1.0 and now >= self.trick_until      # Heart: on its hind legs
         except (TypeError, ValueError, IndexError):
             fell = False
         home = self.home
@@ -1740,6 +1746,7 @@ class Controller:
             with self.lock:
                 changed = self.auto != on
                 self.auto = self.roam = on
+                self.stay = self.stay and not on
                 if not on:
                     self.gen += 1
             if not on:
@@ -1795,7 +1802,7 @@ class Controller:
                 self.walls.add(self.pose)
                 self.log("A line it never crosses, right in front of it")
         elif path == "/api/map/reset":
-            self.reset_map()
+            self.clear_map = True              # done by step(): in the middle of one the map must not vanish
         elif path == "/api/sound":
             name = str(body.get("name", ""))
             if self.audio is None:
@@ -1810,6 +1817,7 @@ class Controller:
                 if err:
                     return {"ok": False, "error": err}
                 self.dock_alone = True
+                self.stay = True
             else:
                 self._home_cancel("panel")
                 self._dock_abort("panel")
@@ -1824,6 +1832,8 @@ class Controller:
         elif path == "/api/home":
             if body.get("on") is True:
                 err = self._go_home()
+                if err is None or self.robot.charging() is True:
+                    self.stay = True
                 if err:
                     return {"ok": False, "error": err}
             else:

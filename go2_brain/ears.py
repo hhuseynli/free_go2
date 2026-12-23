@@ -13,6 +13,7 @@ sentences work too. The sound is not saved and never leaves the robot; only sent
 import argparse
 import base64
 import collections
+import ctypes
 import json
 import queue
 import subprocess
@@ -27,6 +28,7 @@ import numpy as np
 import neo
 
 RATE, FRAME = 16000, 480                      # 30 ms
+BAND = slice(int(300 * FRAME / RATE), int(3400 * FRAME / RATE))
 LANGS = (None, "az", "ru", "en")
 KEYTERMS = ["Neo", "Нео"]
 
@@ -36,8 +38,9 @@ class Cutter:
     START, WINDOW, END, BEFORE = 5, 10, 17, 14    # frames: spoken of the last ones to begin, silent to end, kept from before
     MIN, MAX = 6, 300                             # frames with voice at least; the longest sentence, 9 s
 
-    def __init__(self, min_rms=250.0, times=2.5):
-        self.min_rms, self.times = min_rms, times
+    def __init__(self, min_rms=250.0, times=2.5, voice_band=False):
+        """voice_band: loudness only where voices are. The dog's own microphone sits next to his fans."""
+        self.min_rms, self.times, self.voice_band = min_rms, times, voice_band
         self.levels = collections.deque(maxlen=100)      # 3 s: the quietest part of it is the room, the fans
         self.before = collections.deque(maxlen=self.BEFORE + self.WINDOW)
         self.voiced = collections.deque(maxlen=self.WINDOW)
@@ -49,7 +52,11 @@ class Cutter:
             self.vad = None
 
     def _speech(self, x):
-        level = float(np.sqrt(np.mean(x.astype(np.float32) ** 2)))
+        if self.voice_band:
+            f = np.abs(np.fft.rfft(x * np.hanning(len(x))))[BAND]
+            level = float(np.sqrt(np.sum(f ** 2) * 2 / (len(x) ** 2 * .375)))
+        else:
+            level = float(np.sqrt(np.mean(x.astype(np.float32) ** 2)))
         self.levels.append(level)
         floor = float(np.percentile(self.levels, 15))
         return level > max(self.min_rms, self.times * floor) and (self.vad is None or self.vad.is_speech(x.tobytes(), RATE))
@@ -90,7 +97,7 @@ class Ears:
         pcm = np.concatenate([np.zeros(RATE // 5, np.int16), pcm, np.zeros(RATE // 4, np.int16)])      # very short words get lost without
         body = {"pcm": base64.b64encode(pcm.astype("<i2").tobytes()).decode(), "keyterms": KEYTERMS, "keyterm_score": 4, "keyterm_first_score": 1}
         texts = []
-        for lang in LANGS:
+        for i, lang in enumerate(LANGS):
             text = (self.post(self.stt + "/stt", dict(body, language=lang), self.timeout).get("text") or "").strip()
             if text:
                 texts.append(text)
@@ -98,6 +105,8 @@ class Ears:
                     return [text]                         # word for word a command: no need to listen again
                 if len(text.split()) > 9 and not neo.parse(text)[1]:
                     break                                 # people talking to each other
+            elif i and not texts:
+                break                                     # twice nothing: a noise, no words
         return texts
 
     def said(self, pcm):
@@ -134,6 +143,54 @@ def microphone(dev):
         time.sleep(3.0)
 
 
+class Opus:
+    """Packets of the dog's microphone (Opus, 48 kHz stereo, 20 ms) -> 16 kHz mono. The library is part of Ubuntu."""
+
+    def __init__(self):
+        self.lib = ctypes.CDLL("libopus.so.0")
+        self.lib.opus_decoder_create.restype = ctypes.c_void_p
+        self.lib.opus_decode.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int32, ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+        err = ctypes.c_int()
+        self.dec, self.buf = self.lib.opus_decoder_create(RATE, 1, ctypes.byref(err)), (ctypes.c_int16 * 1920)()
+        if err.value:
+            raise OSError("opus: error %d" % err.value)
+
+    def __call__(self, packet):
+        n = self.lib.opus_decode(self.dec, packet, len(packet), self.buf, 1920, 0)
+        return np.array(self.buf[:n], np.int16) if n > 0 else None
+
+
+def dog_microphone(iface, packets=None):
+    """The microphone in the Go2's head, topic rt/audiosender. Only listens. Same form as microphone()."""
+    if packets is None:
+        from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
+        from unitree_sdk2py.idl.unitree_go.msg.dds_ import AudioData_
+        packets = queue.Queue(100)
+
+        def got(m):
+            try:
+                packets.put_nowait(bytes(m.data))
+            except queue.Full:
+                pass
+        ChannelFactoryInitialize(0, iface)
+        sub = ChannelSubscriber("rt/audiosender", AudioData_)
+        sub.Init(got, 50)
+    opus, rest = Opus(), np.zeros(0, np.int16)
+    while True:
+        try:
+            x = opus(packets.get(timeout=3.0))
+        except queue.Empty:
+            print("[ears] no sound from the dog's microphone", flush=True)
+            yield None
+            continue
+        if x is None:
+            continue
+        rest = np.concatenate([rest, x])
+        while len(rest) >= FRAME:
+            yield rest[:FRAME]
+            rest = rest[FRAME:]
+
+
 def read_wav(path):
     with wave.open(path) as w:
         if (w.getframerate(), w.getsampwidth(), w.getnchannels()) != (RATE, 2, 1):
@@ -143,7 +200,8 @@ def read_wav(path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--mic", default="default", help="ALSA name, see --list")
+    ap.add_argument("--mic", default="default", help="dog: the one in the Go2's head; else an ALSA name, see --list")
+    ap.add_argument("--iface", default="eth0")
     ap.add_argument("--stt", default="http://127.0.0.1:8769")
     ap.add_argument("--wander", default="http://127.0.0.1:8080")
     ap.add_argument("--min-rms", type=float, default=250.0, help="quieter than this is never speech (0-32767)")
@@ -179,11 +237,15 @@ def main():
                 pass
             time.sleep(0.3)
     threading.Thread(target=noise, daemon=True).start()
-    cut = Cutter(a.min_rms)
+    dog = a.mic == "dog"
+
+    def cutter():
+        return Cutter(120.0, 1.6, True) if dog else Cutter(a.min_rms)      # measured with his fans on and commands mixed in
+    cut = cutter()
     ears.log("[ears] listening on %s%s" % (a.mic, "" if cut.vad else " (no webrtcvad: by loudness only)"))
-    for x in microphone(a.mic):
+    for x in dog_microphone(a.iface) if dog else microphone(a.mic):
         if x is None or time.monotonic() < own[0]:
-            cut = Cutter(a.min_rms) if x is None or cut.now is not None else cut
+            cut = cutter() if x is None or cut.now is not None else cut
             continue
         pcm = cut.feed(x)
         if pcm is None:

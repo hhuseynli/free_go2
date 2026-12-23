@@ -2,6 +2,7 @@
 import math
 import os
 import tempfile
+import time
 import unittest
 
 import mapfind
@@ -36,6 +37,7 @@ class WallsTest(Base):
         self.go(ctl, 200)
         self.assertTrue(any(len(v) == 4 for v in ctl.grid.virtual))
         ctl.api("/api/map/reset", {})
+        ctl.step(time.monotonic())                     # done there
         self.assertEqual(ctl.walls.lines, [])
 
     def test_kept_moved_and_found_again(self):

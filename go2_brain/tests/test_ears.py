@@ -1,4 +1,5 @@
 """Neo's ears: cutting sentences out of the sound, asking the speech-to-text, passing the words on. No microphone, no network."""
+import queue
 import unittest
 from unittest.mock import patch
 
@@ -36,6 +37,27 @@ class CutterTest(unittest.TestCase):
         self.assertTrue(all(len(p) <= ears.Cutter.MAX * ears.FRAME for p in self.cut((1, 50), (1, 3000), *[(.2, 200), (.4, 3000)] * 25)))
 
 
+class DogMicrophoneTest(unittest.TestCase):
+    def test_voice_band_hears_over_the_fans(self):
+        g, t = np.random.default_rng(1), np.arange(ears.RATE * 6) / ears.RATE
+        fan = 1200 * np.sin(2 * np.pi * 90 * t) + g.normal(0, 150, len(t))
+        voice = np.where((t > 3) & (t < 4), 700 * np.sin(2 * np.pi * 700 * t), 0)
+        for band, n in ((False, 0), (True, 1)):
+            c = ears.Cutter(120., 1.6, True) if band else ears.Cutter()
+            c.vad = None
+            x = (fan + voice).astype(np.int16)
+            got = [p for p in (c.feed(x[i:i + ears.FRAME]) for i in range(0, len(x) - ears.FRAME, ears.FRAME)) if p is not None]
+            self.assertEqual(len(got), n)
+
+    def test_packets_to_sound(self):
+        q = queue.Queue()
+        with patch.object(ears, "Opus", lambda: lambda p: np.full(320, len(p), np.int16) if p else None):
+            for p in (b"ab", b"", b"ab", b"ab"):               # one broken packet
+                q.put(p)
+            g = ears.dog_microphone("", q)
+            self.assertEqual([len(next(g)) for _ in range(2)], [ears.FRAME] * 2)
+
+
 class EarsTest(unittest.TestCase):
     def ears(self, answers, reply=None):
         self.asked, self.sent = [], []
@@ -53,6 +75,11 @@ class EarsTest(unittest.TestCase):
         e = self.ears({None: "Neo, bura gəl."})
         self.assertEqual(e.said(np.zeros(16000, np.int16)), "come")
         self.assertEqual((self.asked, self.sent), ([None], [["Neo, bura gəl."]]))
+
+    def test_a_noise_is_dropped_after_two_tries(self):
+        e = self.ears({})
+        self.assertIsNone(e.said(np.zeros(16000, np.int16)))
+        self.assertEqual((self.asked, self.sent), ([None, "az"], []))
 
     def test_unclear_all_languages(self):
         e = self.ears({"az": "Neo idisuda.", "ru": "Нео, иди сюда."})

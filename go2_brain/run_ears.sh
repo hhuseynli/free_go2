@@ -1,6 +1,7 @@
 #!/bin/bash
 # Neo's ears on the Jetson: starts the speech-to-text (GigaAM, ~/neptun/stt, see README) if it is not running, then listens.
 #   ./run_ears.sh                  - the default microphone
+#   ./run_ears.sh --mic dog        - the one in the Go2's own head
 #   ./run_ears.sh --mic plughw:1,0 - another one (python3 ears.py --list)
 #   ./run_ears.sh --stt-only       - no microphone, only the speech-to-text (hold to talk in the app)
 #   ./run_ears.sh stop             - stop listening (the speech-to-text keeps running)
@@ -16,5 +17,7 @@ if ! curl -fsS -m 2 http://127.0.0.1:8769/health >/dev/null 2>&1; then
 fi
 [ "$1" = "--stt-only" ] && { echo "speech-to-text is running"; exit 0; }
 export OMP_NUM_THREADS=1
+# for --mic dog: the same library as in run_wander.sh
+export LD_LIBRARY_PATH=$HOME/cyclonedds_ws/install/cyclonedds/lib:$LD_LIBRARY_PATH
 nohup python3 -u ears.py "$@" > ears.log 2>&1 < /dev/null &
 echo "listening, PID $!  (log: $(pwd)/ears.log)"

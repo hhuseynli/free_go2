@@ -110,6 +110,46 @@ class ChargeCycleTest(Base):
             self.assertFalse(ctl.leaving)
             self.assertEqual(r.x > -2.2, sure and not wall, (sure, wall, r.x))
 
+    def test_stays_when_somebody_sent_it_to_charge(self):
+        ctl, r = self.on_the_pad(95)
+        ctl.roam = True
+        ctl.api("/api/home", {"on": True})                       # already there: the wish counts all the same
+        self.go(ctl, 60)
+        self.assertEqual(r.actions, [])
+        ctl.api("/api/auto", {"on": True})                       # wandering wanted again: off it goes
+        self.go(ctl, 60, lambda: bool(r.actions) and not ctl.leaving)
+        self.assertEqual(r.actions, ["recovery", "balancestand"])
+        self.assertGreater(r.x, -2.2)
+
+    def test_sent_from_the_room_it_stays_its_own_idea_does_not(self):
+        ctl, r = self.world((0., 0., 0.), 95)
+        ctl.roam = True
+        with patch.object(ctl, "_go_home", return_value=None):
+            self.assertTrue(ctl.api("/api/home", {"on": True})["ok"])
+            self.assertTrue(ctl.stay)
+            r.battery, ctl.low_since = 5, -1e9
+            ctl._check_low_battery(True, False, self.clock.t)
+        self.assertFalse(ctl.stay)
+
+    def test_clearing_the_map_waits_for_the_next_step(self):
+        ctl, r = self.world()
+        self.go(ctl, 5)
+        ox = ctl.grid.ox
+        ctl.api("/api/map/reset", {})
+        self.assertEqual(ctl.grid.ox, ox)
+        with patch.object(ctl, "reset_map", wraps=ctl.reset_map) as m:
+            self.go(ctl, 2)
+        self.assertEqual(m.call_count, 1)
+
+    def test_heart_is_not_a_fall(self):
+        ctl, r = self.world()
+        r.state.imu_state.rpy = [0, -1.3, 0]
+        ctl.trick_until = self.clock.t + 10
+        self.go(ctl, 8)
+        self.assertNotIn("fell", [q["kind"] for q in ctl.alerts.list()])
+        self.go(ctl, 6)
+        self.assertIn("fell", [q["kind"] for q in ctl.alerts.list()])
+
     def test_stays_when_nobody_wanted_it_to_wander(self):
         ctl, r = self.on_the_pad(100)
         self.go(ctl, 60)
