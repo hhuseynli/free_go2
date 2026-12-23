@@ -1,5 +1,5 @@
 {
- "next_seed": 6001300,
+ "next_seed": 6001400,
  "cases": [
   {
    "seed": 50084,
@@ -285,6 +285,11 @@
    "seed": 6001277,
    "kind": "nasty",
    "note": "timeout in go/-"
+  },
+  {
+   "seed": 6001316,
+   "kind": "restart",
+   "note": "old map not found"
   }
  ]
 }
