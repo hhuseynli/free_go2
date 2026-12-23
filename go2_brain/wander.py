@@ -52,6 +52,8 @@ import numpy as np
 import alerts
 import dock40
 import blackbox
+import faults
+import heat
 import homing
 import life
 import mapfind
@@ -180,6 +182,10 @@ class Controller:
         self.mood = moods.Mood()
         self.idle = moods.Idle(now)
         self.life = life.Life(now)         # with --life: how a dog spends its day
+        self.heat = heat.Heat(getattr(args, "motor_hot", heat.HOT))
+        self.faults_on, self.card_fails = {}, 0      # what is in the alerts already
+        self.was_lying = True              # a step ago
+        self.down_t = -1e9                 # when it was last told to lie or sit
         self.rest = None                   # life.Rest while it sits or lies
         self.habit_t = 0.0
         self.pending = None                # a voice command that waits until it stands
@@ -207,6 +213,7 @@ class Controller:
             self._load_aside()
         self.trust = mapfind.Trust(self.grid if self.map_pending else None)      # notices when it is not where it thinks
         self.clear_map = False             # asked for in the app
+        self.off_pad, self.up_since = False, None      # stood up from the charger by hand, or carried: lying somewhere else is not docked
         self.stay = False                  # somebody sent it to the charger: it stays there until somebody wants it to walk
         self.home_wanted = False           # lost on the way home: go on as soon as it knows the place again
         self.pause_until = 0.0
@@ -275,7 +282,7 @@ class Controller:
             except Exception as e:  # noqa: BLE001
                 self._dock_abort("Controller error")
                 self.log("ERROR: {!r} - stopping".format(e))
-                self.alerts.add("error", "Neo stopped because of a program error", urgent=True)
+                self.alerts.add("error", "Neo stopped because of a program error: %s" % repr(e)[:120], urgent=True)
                 self._send_stop(force=True)
                 time.sleep(0.5)
             dt = time.monotonic() - t0
@@ -322,6 +329,7 @@ class Controller:
             self.roam = True
 
         charging = self.robot.charging()
+        self._check_heat(now, lying, remote, joy_on, busy, auto)
         if pose is not None and view is not None and not self.map_pending and pose[3] == self.grid.src:
             self.pad.learn(charging, pose, now)
         if self.joined is not None:
@@ -464,7 +472,7 @@ class Controller:
                 habit = self.idle.pick(now, bool(cam_snap is not None and cam_snap["people"]), self.mood.name)
             if alive:
                 pass
-            elif habit is not None and self._room() >= DANCE_ROOM:
+            elif habit is not None and self.heat.state == "ok" and self._room() >= DANCE_ROOM:
                 self._start_show(habit, moods.HABITS[habit], now)
                 info, cmd = habit, "stop"
             elif not a.no_pauses and now >= self.next_pause and not self.wanderer.busy() and self.gw.stuck_acc == 0.0:
@@ -490,6 +498,8 @@ class Controller:
             else:
                 state, info = "STOPPED", "Wandering is off - drive with the joystick or the remote"
 
+        if state == "STOPPED" and lying and self._too_hot():
+            info = "Cooling down"
         if isinstance(dr, undock.Undock) and self.leaving and not dr.active():
             self._left(dr, now)
         if dr is not None and dr.phase == "docked" and not remote:
@@ -900,7 +910,7 @@ class Controller:
                 "nav": self.gw.debug() if self.view is not None else self.wanderer.debug(),
                 "grid": self._viz(self.view, self.pose) if self.view is not None else None,
                 "map_v": self.grid.version,
-                "walls": len(self.walls.lines), "https": self.https, "alerts": self.alerts.list(), "links": self.links.state if self.links is not None else None,
+                "walls": len(self.walls.lines), "motors": self.heat.json(), "https": self.https, "alerts": self.alerts.list(), "links": self.links.state if self.links is not None else None,
                 "push_key": self.alerts.push.key if self.alerts.push is not None else "",
                 "mood": self.mood.name if getattr(self.args, "moods", False) else "",
                 "demo_gestures": getattr(self.args, "demo_gestures", False), "heard": self.heard, "listening": now < self.called_until,
@@ -1029,12 +1039,20 @@ class Controller:
     # ------------------------------------------------------------ off the charger again
     def _check_leave(self, charging, lying, busy, now):
         """Charged: get off the pad and go on wandering. The charge current is gone although it is not full: off and dock again."""
+        up = not lying and charging is False
+        self.up_since = (self.up_since or now) if up else None
+        if charging is True or self.dockrun is None or self.dockrun.phase != "docked":
+            self.off_pad = False
+        elif up and now - self.up_since > 3.0:
+            self.off_pad = True
         if not self.roam or self.args.dry_run or any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)):
             self.leave_since = self.lost_since = None
             return
         soc, limit = getattr(self.robot, "battery", None), getattr(self.args, "undock_soc", UNDOCK_SOC)
         dr = self.dockrun
-        docked = dr is not None and dr.phase == "docked"
+        docked = dr is not None and dr.phase == "docked" and not self.off_pad
+        if self.heat.state == "hot":
+            return                                                # it is lying well where it is
         if self.leaving:
             if now >= self.leave_next and not busy:
                 self._start_undock("Trying again", now)
@@ -1135,9 +1153,55 @@ class Controller:
         if now >= self.habit_t:                                  # standing about: small things every now and then
             self.habit_t = now + random.uniform(6.0, 16.0)
             if self._room() >= DANCE_ROOM:
-                h = random.choice(["look around", "tilt the head", "look around", "stretch"])
+                h = random.choice(["look around", "tilt the head", "look around"] + ["stretch"] * (self.heat.state == "ok"))
                 self._start_show(h, moods.HABITS[h], now)
         return "stop", "Standing and looking", []
+
+    def _check_heat(self, now, lying, remote, joy_on, busy, auto):
+        """Leg motors: warm - no tricks. Hot - it lies down where it is, before the Go2 switches its motors off by itself, and stays down
+        until they are cool. Somebody who drives, and the last metre onto the charger, are not interrupted."""
+        h, t = self.heat, self.robot.temps() if hasattr(self.robot, "temps") else None
+        t = t if isinstance(t, (list, tuple)) else None
+        dr = self.dockrun
+        docking = dr is not None and dr.active()
+        sank = (lying and not self.was_lying and not remote and not busy and not docking and self.rest is None and now - self.last_remote > 5.0
+                and now - self.down_t > 8.0 and not (self.show is not None and self.show.active()))
+        self.was_lying = lying
+        new = h.update(now, t, sank)
+        if new is not None:
+            self.log("Motors %s: %s %s deg C%s" % (new, h.name, h.max, ", and it went down by itself" if sank else ""))
+        if h.state != "hot" or lying or remote or joy_on or busy or docking or self.args.dry_run or now - max(self.last_manual, self.last_remote) < 3.0 or self.rest is not None:
+            return
+        going = self.home is not None and self.home.active()
+        if going:
+            self._home_cancel("motors are hot")
+        if self.measure is not None and self.measure.active():
+            self.measure.fail("motors are hot")
+            self._measure_end()
+        if self.come is not None and self.come.active():
+            self._come_end("My legs are hot", ok=None)
+        if self.greet is not None and self.greet.active():
+            self._greet_end(now)
+        if self.show is not None and self.show.active():
+            self._show_end(False, stopped=True, now=now)
+        self._set_track(False, "motors are hot")
+        with self.lock:
+            self.gen += 1
+            auto = self.auto = auto or going and self.roam
+        if auto:                                                  # a nap: _rest_step gets it up again when they are cool
+            self.home_wanted = self.home_wanted or going
+            self._rest_down(life.NAP, now)
+            return
+        with self.cmd_lock:
+            self._send_stop(force=True)
+            self._level()
+            self.down_t = now
+            self.robot.action("standdown")
+        with self.lock:
+            self.busy_until, self.busy_name = now + 3.0, "Lying down"
+
+    def _too_hot(self):
+        return "The leg motors are hot (%s, %s deg C). Let him cool down lying" % (self.heat.name, self.heat.max) if self.heat.state == "hot" else None
 
     def _rest_down(self, kind, now):
         if self.args.dry_run:
@@ -1146,6 +1210,7 @@ class Controller:
         with self.cmd_lock:
             self._send_stop(force=True)
             self._level()
+            self.down_t = now
             code = self.robot.action(life.Rest.DOWN[kind])
         if code != 0:
             self.log("The robot did not accept '%s' (code %s)" % (life.Rest.DOWN[kind], code))
@@ -1173,6 +1238,8 @@ class Controller:
         someone = r.notice(now, (cam_snap.get("persons") or []) if cam_snap is not None else [])
         wake = (now < self.hold_until or self.pending is not None or isinstance(soc, (int, float)) and soc < life.WAKE_SOC
                 or someone and now - self.spot.last > self.spot.AGAIN_S)
+        if self.heat.state == "hot":
+            wake, r.until = False, max(r.until, now + 1.0)         # whoever comes or calls: it stays down
         with self.cmd_lock:
             if self.gen != gen:
                 return
@@ -1187,6 +1254,26 @@ class Controller:
                 threading.Thread(target=self._command, args=todo, daemon=True).start()
 
     # ------------------------------------------------------------ alerts
+    def _check_codes(self, d):
+        """Every error code goes to the app: refused commands, motors, LiDAR, battery, dispenser."""
+        rb = self.robot
+        no = rb.take_refused() if hasattr(rb, "take_refused") else None
+        for name, code in no if isinstance(no, list) else ():
+            self.alerts.add("code:%s:%s" % (name, code), faults.refused(name, code), False)
+        f = rb.faults() if hasattr(rb, "faults") else None
+        on = faults.active(*f) if isinstance(f, tuple) else {}
+        for kind in set(self.faults_on) - set(on):
+            self.log("Over: " + self.faults_on[kind])
+            self.alerts.over(kind)
+        for kind, text in on.items():
+            self.alerts.add(kind, text, urgent=not kind.startswith("lidar"))
+        self.faults_on = on
+        n, why = d.get("failed") or 0, (d.get("last") or {}).get("result")
+        if n > self.card_fails and why not in ("empty", "no_card_out"):       # those two have their own alert
+            self.alerts.over("card:%s" % why)
+            self.alerts.add("card:%s" % why, "No card: %s (%s)" % (faults.CARD.get(why, "error in the dispenser"), why), False)
+        self.card_fails = n
+
     def _check_alerts(self, now, obs, charging, lying, st):
         """Once a second: what a person has to do something about, after it lasted for a while."""
         soc = getattr(self.robot, "battery", None)
@@ -1194,6 +1281,15 @@ class Controller:
         d = self.disp.status() if self.disp is not None else None
         d = d if isinstance(d, dict) else {}
         dev = d.get("device") or {}
+        try:
+            self._check_codes(d)
+        except Exception as e:  # noqa: BLE001  only messages: they must never stop the robot
+            self.alerts.add("codes", "Error codes cannot be read: %s" % repr(e)[:120], False)
+        cam = self.cam.status() if self.cam is not None and hasattr(self.cam, "status") else None
+        cam_err = cam.get("error") if isinstance(cam, dict) else None
+        sound = self.audio.status() if self.audio is not None else None
+        sound_err = sound.get("error") if isinstance(sound, dict) else None
+        mode = str(self.motion_mode or "")
         rpy = getattr(getattr(st, "imu_state", None), "rpy", None)
         try:
             fell = rpy is not None and max(abs(float(rpy[0])), abs(float(rpy[1]))) > 1.0 and now >= self.trick_until      # Heart: on its hind legs
@@ -1202,6 +1298,8 @@ class Controller:
         home = self.home
         for kind, bad, secs, urgent, text in (
                 ("fell", fell, 2, True, "Neo fell over"),
+                ("hot", self.heat.state == "hot", 0, True, "Leg motors are hot (%s, %s deg C): Neo lies down until they are cool" % (self.heat.name, self.heat.max)),
+                ("warm", self.heat.state == "warm", 0, False, "Leg motors are getting warm (%s, %s deg C): no tricks" % (self.heat.name, self.heat.max)),
                 ("battery", soc is not None and soc <= 15 and charging is False, 20, True, "Battery at %s%% and not charging" % soc),
                 ("home", home is not None and home.phase in ("wait", "failed") and charging is not True
                  and not str(home.result).startswith("Aborted"), 60, True, "Neo cannot get to its charger"),
@@ -1209,7 +1307,11 @@ class Controller:
                 ("lidar", self.roam and not obs.has_lidar and not lying, 15, True, "No LiDAR data: Neo stands still"),
                 ("empty", dev.get("cards_available") is False, 5, False, "The card dispenser is empty"),
                 ("jam", (d.get("last") or {}).get("result") == "no_card_out", 1, False, "A card is stuck in the dispenser"),
-                ("cards", d.get("online") is False, 60, False, "The card dispenser is not reachable")):
+                ("cards", d.get("online") is False, 60, False, "The card dispenser is not reachable"),
+                ("cam", bool(cam_err), 10, False, "Depth camera: %s" % cam_err),
+                ("sound", bool(sound_err), 3, False, "Speaker: %s" % sound_err),
+                ("mode", mode.startswith("error:"), 20, True, "Motion service: " + mode),
+                ("stt", self.links is not None and self.links.state.get("stt") is False, 60, False, "The speech-to-text does not answer")):
             if not bad:
                 if self.alert_since.pop(kind, None) is not None:
                     self.alerts.over(kind)
@@ -1427,6 +1529,11 @@ class Controller:
         if cmd == "speak":
             self._bark("bark")
             return out
+        if self._too_hot() and cmd not in ("stop", "card", "sit", "speak"):
+            self.log("Cannot do that: " + self._too_hot())
+            self._bark("no")
+            out.update(ok=False, error=self._too_hot())
+            return out
         if self.rest is not None and cmd not in ("stop", "card"):
             self._bark("yes")                                    # it gets up first, then does it
             self.pending = (cmd, bearing)
@@ -1452,6 +1559,8 @@ class Controller:
     def _start_come(self, bearing, now):
         if self.cam is None or not self.cam.can_track():
             return "I cannot see people: no camera or no pose model"
+        if self._too_hot():
+            return self._too_hot()
         if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)):
             return "Busy with the charger"
         if self.robot.remote_active() or now < self.busy_until:
@@ -1732,6 +1841,12 @@ class Controller:
         if (path in ("/api/auto", "/api/track") and body.get("on")) or path == "/api/action":
             if (self.dockrun is not None and self.dockrun.active()) or (self.home is not None and self.home.active()):
                 return {"ok": False, "error": "Abort docking first"}
+        what = str(body.get("name", "")) if path == "/api/action" else ""
+        if self.heat.state != "ok" and (path == "/api/party" and body.get("on") is not False or what in TRICKS):
+            return {"ok": False, "error": self._too_hot() or "The leg motors are warm: no tricks until they cool down"}
+        if self._too_hot() and (what not in ("", "sit") or path == "/api/undock"
+                                or path in ("/api/auto", "/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on")):
+            return {"ok": False, "error": self._too_hot()}
         if path == "/api/joy":
             try:
                 j = tuple(clip(float(body.get(k, 0.0)), -1.0, 1.0) for k in ("vx", "vy", "wz"))
@@ -1925,6 +2040,7 @@ class Controller:
             if name == "stand":
                 code = self.robot.action("recovery")
             elif name == "sit":
+                self.down_t = time.monotonic()
                 code = self.robot.action("standdown")
             elif name == "hello":
                 code = self.robot.action("hello")
@@ -2115,6 +2231,7 @@ def main():
     ap.add_argument("--cam-x", type=float, default=0.30, help="how far the camera is ahead of the body centre, m")
     ap.add_argument("--volume", type=int, default=None,
                     help="Go2 speaker volume 0-10, only at the start (the robot beeps when it changes); untouched if not given")
+    ap.add_argument("--motor-hot", type=float, default=heat.HOT, help="leg motors, deg C: it lies down to cool (hips 8 more)")
     ap.add_argument("--undock-soc", type=int, default=UNDOCK_SOC, help="leave the charger at this battery level, %%")
     ap.add_argument("--lidar-on-charging", action="store_true", help="leave the LiDAR on while charging (default: off below 85%%)")
     ap.add_argument("--greet", action="store_true",

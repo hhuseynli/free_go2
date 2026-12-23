@@ -50,6 +50,15 @@ def frame(ctl, raw, pose, cmd, state, charging, remote):
     d = dict(state=state, cmd=r(cmd), raw=r(raw and raw[:3]), map=r(pose and pose[:3]), vel=r(v),
              high=None if st is None else round(float(st.body_height), 3), soc=rb.battery, charging=charging, remote=bool(remote))
     d["fix"] = r(ctl.lock_map.fix, 4)                    # drift taken out of the odometry so far
+    t = ctl.robot.temps() if hasattr(ctl.robot, "temps") else None
+    if isinstance(t, list):
+        d["temp"] = t                                    # leg motors, order as in heat.NAMES
+    f = rb.faults() if hasattr(rb, "faults") else None
+    if isinstance(f, tuple) and (any(f[0] or ()) or f[1] or f[2] and f[2][0]):
+        d["faults"] = f
+    sport = getattr(st, "error_code", None)
+    if isinstance(sport, int):
+        d["sport"] = sport                               # looks like a state, not an error: always 100 so far
     if ctl.trust.fit is not None:
         d["fit"] = round(ctl.trust.fit, 2)
     if dr is not None:

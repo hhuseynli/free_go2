@@ -15,6 +15,7 @@ import base64
 import collections
 import ctypes
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -28,9 +29,44 @@ import numpy as np
 import neo
 
 RATE, FRAME = 16000, 480                      # 30 ms
+HERE = os.path.dirname(os.path.abspath(__file__))
 BAND = slice(int(300 * FRAME / RATE), int(3400 * FRAME / RATE))
 LANGS = (None, "az", "ru", "en")
 KEYTERMS = ["Neo", "Нео"]
+
+
+class Silero:
+    """Tells voices from noises (Silero VAD, MIT licence): the dog's fans set off everything that goes by loudness, 71 times in
+    30 minutes, and every time the speech-to-text was busy for seconds. models/silero_vad.onnx; onnxruntime comes with the speech-to-text."""
+    SURE = .5
+
+    def __init__(self, path=os.path.join(HERE, "models", "silero_vad.onnx"), run=None):
+        self.run, self.p = run or self._load(path), 0.0
+        self.rest, self.last = np.zeros(0, np.float32), np.zeros(64, np.float32)
+
+    @staticmethod
+    def _load(path):
+        try:
+            import onnxruntime
+        except ImportError:
+            sys.path.append(os.path.join(os.environ.get("STT_DIR") or os.path.expanduser("~/neptun/stt"), "pylib"))
+            import onnxruntime
+        o = onnxruntime.SessionOptions()
+        o.intra_op_num_threads = o.inter_op_num_threads = 1
+        net, state = onnxruntime.InferenceSession(path, providers=["CPUExecutionProvider"], sess_options=o), [np.zeros((2, 1, 128), np.float32)]
+
+        def run(x):
+            p, state[0] = net.run(None, {"input": x[None], "state": state[0], "sr": np.array(RATE, np.int64)})
+            return float(np.squeeze(p))
+        return run
+
+    def is_speech(self, pcm, rate):
+        self.rest = np.concatenate([self.rest, np.frombuffer(pcm, "<i2").astype(np.float32) / 32768])
+        while len(self.rest) >= 512:                       # the net takes 32 ms at a time
+            x, self.rest = self.rest[:512], self.rest[512:]
+            self.p = self.run(np.concatenate([self.last, x]))
+            self.last = x[-64:]
+        return self.p > self.SURE
 
 
 class Cutter:
@@ -38,13 +74,17 @@ class Cutter:
     START, WINDOW, END, BEFORE = 5, 10, 17, 14    # frames: spoken of the last ones to begin, silent to end, kept from before
     MIN, MAX = 6, 300                             # frames with voice at least; the longest sentence, 9 s
 
-    def __init__(self, min_rms=250.0, times=2.5, voice_band=False):
+    def __init__(self, min_rms=250.0, times=2.5, voice_band=False, vad=None):
         """voice_band: loudness only where voices are. The dog's own microphone sits next to his fans."""
         self.min_rms, self.times, self.voice_band = min_rms, times, voice_band
         self.levels = collections.deque(maxlen=100)      # 3 s: the quietest part of it is the room, the fans
         self.before = collections.deque(maxlen=self.BEFORE + self.WINDOW)
         self.voiced = collections.deque(maxlen=self.WINDOW)
         self.now, self.n, self.quiet = None, 0, 0
+        self.sure = vad is not None                       # a detector that can do without loudness
+        self.vad = vad
+        if self.sure:
+            return
         try:
             import webrtcvad
             self.vad = webrtcvad.Vad(2)
@@ -52,6 +92,8 @@ class Cutter:
             self.vad = None
 
     def _speech(self, x):
+        if self.sure:
+            return self.vad.is_speech(x.tobytes(), RATE)
         if self.voice_band:
             f = np.abs(np.fft.rfft(x * np.hanning(len(x))))[BAND]
             level = float(np.sqrt(np.sum(f ** 2) * 2 / (len(x) ** 2 * .375)))
@@ -239,10 +281,17 @@ def main():
     threading.Thread(target=noise, daemon=True).start()
     dog = a.mic == "dog"
 
+    vad = None
+    if dog:
+        try:
+            vad = Silero()
+        except Exception as e:  # noqa: BLE001  without it: by loudness, worse
+            ears.log("[ears] no voice detector: %s" % e)
+
     def cutter():
-        return Cutter(120.0, 1.6, True) if dog else Cutter(a.min_rms)      # measured with his fans on and commands mixed in
+        return Cutter(120.0, 1.6, True, vad) if dog else Cutter(a.min_rms)      # measured with his fans on and commands mixed in
     cut = cutter()
-    ears.log("[ears] listening on %s%s" % (a.mic, "" if cut.vad else " (no webrtcvad: by loudness only)"))
+    ears.log("[ears] listening on %s%s" % (a.mic, "" if cut.vad else " (no voice detector: by loudness only)"))
     for x in dog_microphone(a.iface) if dog else microphone(a.mic):
         if x is None or time.monotonic() < own[0]:
             cut = cutter() if x is None or cut.now is not None else cut

@@ -150,6 +150,33 @@ class ChargeCycleTest(Base):
         self.go(ctl, 6)
         self.assertIn("fell", [q["kind"] for q in ctl.alerts.list()])
 
+    def test_stood_up_by_hand_and_lying_elsewhere_is_not_docked(self):
+        """2026-12-23: stood up from the charger in the app, lay down in the room later, and wanted to back off a charger."""
+        ctl, r = self.on_the_pad(62)
+        ctl.roam = True
+        self.go(ctl, 3)
+        r.action("recovery")
+        self.go(ctl, 6)
+        r.action("standdown")
+        r.charging = lambda: False
+        r.actions.clear()
+        self.go(ctl, 100)
+        self.assertEqual((r.actions, ctl.leaving), ([], False))
+
+    def test_the_current_is_gone_it_docks_again(self):
+        ctl, r = self.on_the_pad(62)
+        ctl.roam = True
+        self.go(ctl, 3)
+        r.charging = lambda: False                              # still lying there
+        self.go(ctl, 90, lambda: ctl.leaving)
+        self.assertTrue(ctl.leaving)
+
+    def test_hot_motors_stay_on_the_charger(self):
+        ctl, r = self.on_the_pad(95)
+        ctl.roam, ctl.heat.state, ctl.heat.over, ctl.heat.hot_t = True, "hot", 1, 1e9
+        self.go(ctl, 40)
+        self.assertEqual(r.actions, [])
+
     def test_stays_when_nobody_wanted_it_to_wander(self):
         ctl, r = self.on_the_pad(100)
         self.go(ctl, 60)

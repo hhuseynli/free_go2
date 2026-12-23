@@ -6,9 +6,6 @@ import math
 import re
 import unicodedata
 
-import homing
-from nav import Follower
-
 NAMES = ("neo", "nio", "neyo", "нео", "нэо", "нио")
 NOT_NAME = ("motor", "мотор", "robot", "робот")      # words that start like this: "Neo Motors" is not a call
 LISTEN_S = 8.0         # s: after "Neo" alone the next words count as a command
@@ -67,7 +64,7 @@ _SAME = {"b": "p", "d": "t", "g": "k", "q": "k", "z": "s", "c": "s", "j": "s", "
 _GREET = {words(w)[0] for w in ("hey", "ey", "ay", "ei", "эй", "ай", "хэй", "хей", "ok", "okay")}
 _FILL = {w for t in ("please", "пожалуйста", "zəhmət olmasa", "bir az", "elə", "ele", "ilə", "сделай", "давай", "для нас", "mənə", "мне",
                      "can", "could", "yourself", "now", "ka", "ка") for w in words(t)}
-_NAME = ("nio", "mio", "niu", "nia", "niil", "nil", "nion", "lio")    # what "Neo" turns into, folded. Not "но", "ну", "now":
+_NAME = ("nio", "mio", "niu", "nia", "niil", "nil", "nion", "mion", "lio")    # what "Neo" turns into, folded. Not "но", "ну", "now":
 #                                                                       "ну, сядь" is what people say to each other
 
 
@@ -173,6 +170,13 @@ def parse(text, called=False):
     return None, any(q[1] for q in got)
 
 
+def _walking():
+    """Only needed to walk to somebody. ears.py wants just the words, and runs with another numpy than scipy expects."""
+    global homing, Follower
+    import homing
+    from nav import Follower
+
+
 class Come:
     """Walk to whoever called. look (standing, the picture is blurred while turning) -> turn a step -> ... -> go -> done | failed."""
     LOOK_S, STEP, TURN = 1.0, math.radians(40), 0.5
@@ -181,6 +185,7 @@ class Come:
     BLOCKED_S = 1.5              # something is in the way: go round it on the map
 
     def __init__(self, now, yaw, bearing=None):
+        _walking()
         self.began = self.since = self.seen_t = now
         self.phase, self.result, self.info = "look", "", "Looking for you"
         self.turned, self.hits, self.near_t = 0.0, 0, None
