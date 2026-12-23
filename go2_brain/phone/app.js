@@ -99,7 +99,7 @@ function renderCard(s) {
   text($("cSay"), t); $("cSay").classList.toggle("long", t.length > 15); text($("cSub"), u); $("card").classList.toggle("off", !on || empty); $("card").style.setProperty("--out", out + "%"); $("cMore").disabled = !on || p !== "idle" || empty;
 }
 function renderAlerts(s) {
-  const a = (s.alerts || []).slice(-6).reverse(), key = a.map(q => q.id).join() + (s.push_key ? 1 : 0), box = $("alerts");
+  const a = (s.alerts || []).slice(-15).reverse(), key = a.map(q => q.id).join() + (s.push_key ? 1 : 0), box = $("alerts");
   if (box.dataset.key !== key) {
     box.dataset.key = key; box.textContent = "";
     if (!a.length) { const p = document.createElement("p"); p.className = "mut"; p.textContent = "Nothing to report"; box.append(p); }

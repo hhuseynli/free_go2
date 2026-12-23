@@ -49,6 +49,16 @@ class DogMicrophoneTest(unittest.TestCase):
             got = [p for p in (c.feed(x[i:i + ears.FRAME]) for i in range(0, len(x) - ears.FRAME, ears.FRAME)) if p is not None]
             self.assertEqual(len(got), n)
 
+    def test_voice_detector_ignores_loud_noise(self):
+        got = []
+
+        def net(x):
+            got.append(len(x))
+            return .9 if abs(x[64:]).max() > .5 else .1             # "voice": the very loud part only
+        c = ears.Cutter(vad=ears.Silero(run=net))
+        cuts = [p for p in (c.feed(x) for x in sound((2, 2500), (1, 12000), (2, 2500))) if p is not None]
+        self.assertEqual((len(cuts), set(got)), (1, {576}))
+
     def test_packets_to_sound(self):
         q = queue.Queue()
         with patch.object(ears, "Opus", lambda: lambda p: np.full(320, len(p), np.int16) if p else None):

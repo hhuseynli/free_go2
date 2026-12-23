@@ -4,6 +4,7 @@ DDS link to the Go2 (unitree_sdk2py):
   - LiDAR point cloud (rt/utlidar/cloud_deskewed) + LiDAR pose (rt/utlidar/robot_pose)
   - remote (rt/wirelesscontroller), robot state, battery
 """
+import json
 import math
 import threading
 import time
@@ -84,6 +85,10 @@ class RobotIO:
         self.battery = None
         self.battery_ma = None     # bms current, mA, + = charging
         self.low_t = 0.0
+        self.hot = None
+        self.motor_err = None      # error bits of the 12 leg motors, see faults.py
+        self.lidar_err = self.bat_alarm = None
+        self._refused = []         # [(command, code)] - take_refused() empties it
         self.q = None              # joint angles, rad: FR, FL, RR, RL x hip, thigh, calf
         self._chg_since = None
         self.lidar_pose = None     # (R 3x3, t 3, yaw)
@@ -99,6 +104,13 @@ class RobotIO:
         self._sub("rt/wirelesscontroller", WirelessController_, self._on_remote)
         self._sub("rt/lf/lowstate", LowState_, self._on_low)
         self._sub("rt/utlidar/robot_pose", PoseStamped_, self._on_pose)
+        try:                                                   # only for alerts: without them everything else works
+            from unitree_sdk2py.idl.std_msgs.msg.dds_ import String_
+            from unitree_sdk2py.idl.unitree_go.msg.dds_ import LidarState_
+            self._sub("rt/lf/battery_alarm", String_, self._on_battery_alarm)
+            self._sub("rt/utlidar/lidar_state", LidarState_, self._on_lidar_state)
+        except Exception as e:  # noqa: BLE001
+            print("no error codes from battery and LiDAR:", e, flush=True)
         self._sub("rt/utlidar/cloud_deskewed", PointCloud2_, self._on_cloud)
 
     def _sub(self, topic, typ, cb):
@@ -128,9 +140,49 @@ class RobotIO:
             elif self._chg_since is None:
                 self._chg_since = now
             try:
+                self.hot = [int(m.motor_state[i].temperature) for i in range(12)]
+            except (AttributeError, IndexError):
+                self.hot = None
+            try:
+                self.motor_err = [int(m.motor_state[i].reserve[0]) for i in range(12)]
+            except (AttributeError, IndexError):
+                self.motor_err = None
+            try:
                 self.q = [round(float(m.motor_state[i].q), 2) for i in range(12)]
             except (AttributeError, IndexError):      # only a picture: must never cost the battery data
                 self.q = None
+
+    def _on_battery_alarm(self, m):
+        try:
+            d = json.loads(m.data)
+            self.bat_alarm = (int(d.get("alarm_status", 0)), str(d.get("description", ""))[:80])
+        except (ValueError, TypeError, AttributeError):
+            self.bat_alarm = None
+
+    def _on_lidar_state(self, m):
+        self.lidar_err = int(m.error_state)
+
+    def faults(self):
+        """(12 motor codes or None, LiDAR code or None, (battery alarm, text) or None)"""
+        with self.lock:
+            motors = self.motor_err if time.monotonic() - self.low_t < LOW_STALE else None
+        return motors, self.lidar_err, self.bat_alarm
+
+    def _code(self, name, code):
+        if code not in (0, None):
+            with self.lock:
+                self._refused = (self._refused + [(name, code)])[-20:]
+        return code
+
+    def take_refused(self):
+        with self.lock:
+            out, self._refused = self._refused, []
+        return out
+
+    def temps(self):
+        """Temperature of the 12 leg motors, deg C, None when there is no fresh data."""
+        with self.lock:
+            return self.hot if time.monotonic() - self.low_t < LOW_STALE else None
 
     def joints(self):
         """12 joint angles for the picture in the app, None when there is no fresh data."""
@@ -260,7 +312,7 @@ class RobotIO:
 
     # ---------------- commands ----------------
     def move(self, vx, vy, vyaw):
-        return self.sport.Move(float(vx), float(vy), float(vyaw))
+        return self._code("move", self.sport.Move(float(vx), float(vy), float(vyaw)))
 
     def set_builtin_avoid(self, on):
         """Switches the Go2's built-in obstacle avoidance on/off. Returns the state before (None if unknown).
@@ -281,11 +333,11 @@ class RobotIO:
             return None
 
     def stop(self):
-        return nowait.call(self.sport.StopMove)
+        return self._code("stop", nowait.call(self.sport.StopMove, refused=lambda c: self._code("stop", c)))
 
     def body(self, roll, pitch, yaw):
         """Lean the standing body (rad). Only while no Move is sent."""
-        return nowait.call(self.sport.Euler, float(roll), float(pitch), float(yaw))
+        return self._code("lean", nowait.call(self.sport.Euler, float(roll), float(pitch), float(yaw), refused=lambda c: self._code("lean", c)))
 
     def action(self, name):
         fn = {
@@ -301,8 +353,8 @@ class RobotIO:
             "dance": getattr(self.sport, "Dance1", None),
         }.get(name)
         if fn is None:
-            return -1
-        return nowait.call(fn) if name in TRICKS else fn()
+            return self._code(name, -1)
+        return self._code(name, nowait.call(fn, refused=lambda c: self._code(name, c)) if name in TRICKS else fn())
 
     def motion_mode(self):
         try:
