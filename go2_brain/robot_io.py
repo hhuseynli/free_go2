@@ -10,6 +10,8 @@ import time
 
 import numpy as np
 
+import nowait
+
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
 from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
 from unitree_sdk2py.go2.sport.sport_client import SportClient
@@ -57,6 +59,9 @@ def quat_to_rot(q):
         [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
         [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
     ], np.float32)
+
+
+TRICKS = ("hello", "stretch", "heart", "dance")       # the Go2 answers these only when they are over
 
 
 class RobotIO:
@@ -276,17 +281,11 @@ class RobotIO:
             return None
 
     def stop(self):
-        try:
-            return self.sport.StopMove()
-        except Exception:  # noqa: BLE001
-            return -1
+        return nowait.call(self.sport.StopMove)
 
     def body(self, roll, pitch, yaw):
         """Lean the standing body (rad). Only while no Move is sent."""
-        try:
-            return self.sport.Euler(float(roll), float(pitch), float(yaw))
-        except Exception:  # noqa: BLE001
-            return -1
+        return nowait.call(self.sport.Euler, float(roll), float(pitch), float(yaw))
 
     def action(self, name):
         fn = {
@@ -301,7 +300,9 @@ class RobotIO:
             "heart": getattr(self.sport, "Heart", None),        # depends on the SDK version
             "dance": getattr(self.sport, "Dance1", None),
         }.get(name)
-        return fn() if fn else -1
+        if fn is None:
+            return -1
+        return nowait.call(fn) if name in TRICKS else fn()
 
     def motion_mode(self):
         try:

@@ -21,6 +21,9 @@ GOOD, MARGIN = 0.70, 0.17                 # score to accept, and how much better
 # When it knew only a part of the office, new walls keep the score low although the place is right. Then many looks count
 # instead: the same place, clearly the best one every time, seen from different spots.
 SAME_N, SAME_GOOD, SAME_MARGIN, SAME_MOVED = 6, 0.45, 0.13, 1.0      # looks in a row, lowest score, mean lead, m between them
+# Patience alone is not enough: in a mirrored office a wrong place stayed the best one for minutes. The share of walls on old
+# walls, only where the old map knows the ground: right place 0.89-1.0, wrong one 0.65-0.93, half of them under 0.79 (102 restarts).
+ON_WALL = 0.87
 GOOD_CHARGER = 0.50                       # the same when the charger says it is there
 MIN_WALLS, MIN_AREA = 150, 6.0            # cells, m2 seen since the restart before it makes sense to look
 
@@ -82,6 +85,19 @@ class Old:
         self.near = np.exp(-np.minimum(d / NEAR, 4.0) ** 2).astype(np.float32)
         self.wide = np.exp(-np.minimum(d / 0.25, 4.0) ** 2).astype(np.float32)
         self.seen = cv2.dilate(self.known.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        self.wall = cv2.dilate(self.occ.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+
+    def on_wall(self, T, m):
+        """Of the walls in m that lie on ground this map knows: the share that is a wall here too."""
+        p = np.argwhere(m["occ"])
+        x, y = m["ox"] + (p[:, 0] + .5) * RES, m["oy"] + (p[:, 1] + .5) * RES
+        c, s = math.cos(T[2]), math.sin(T[2])
+        i, j = np.floor((c * x - s * y + T[0] - self.ox) / RES).astype(int), np.floor((s * x + c * y + T[1] - self.oy) / RES).astype(int)
+        ok = (i >= 0) & (j >= 0) & (i < self.occ.shape[0]) & (j < self.occ.shape[1])
+        i, j = i[ok], j[ok]
+        wall = self.wall[i, j]
+        knows = wall | self.seen[i, j]
+        return float(wall[knows].mean()) if knows.sum() >= MIN_WALLS / 2 else 0.0
 
     def score(self, T, walls, free, wide=False):
         """T (M, 3) -> (M,): walls on walls, minus free floor on walls. Ground the old map never saw counts half."""
@@ -206,16 +222,19 @@ class Finder:
                 return
             self.tries += 1
             T, v, other = r
+            fits = hint is not None or self.old.on_wall(T, m) >= ON_WALL
             if hint is not None:
                 self.result = T
-            elif hint is None and v >= GOOD and v - other >= MARGIN:
+            elif hint is None and fits and v >= GOOD and v - other >= MARGIN:
                 d = apart(T, self.last, at) if self.last is not None else (9, 9)
                 if d[0] < 0.3 and d[1] < math.radians(6):
                     self.result = T
                 self.last = T
             elif hint is None:
                 self.last = None
-            if hint is None and self.result is None and self._agree(T, v, v - other, at):
+            if not fits:
+                self.same = []
+            elif hint is None and self.result is None and self._agree(T, v, v - other, at):
                 self.result = T
         finally:
             self.busy = False

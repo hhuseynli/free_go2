@@ -22,6 +22,9 @@ fi
 # the cyclonedds Python package was built against this library; with the version in /usr/local/lib it crashes on write
 export LD_LIBRARY_PATH=$HOME/cyclonedds_ws/install/cyclonedds/lib:$LD_LIBRARY_PATH
 export OMP_NUM_THREADS=1
+# the log of the last run stays (logs/, the newest 30)
+mkdir -p logs; [ -s wander.log ] && mv wander.log "logs/wander_$(date -r wander.log +%Y%m%d_%H%M%S).log"
+ls -t logs/wander_*.log 2>/dev/null | tail -n +31 | xargs -r rm -f
 nohup python3 -u wander.py --iface eth0 "$@" > wander.log 2>&1 < /dev/null &
 echo "started, PID $!  (log: $(pwd)/wander.log)"
 echo "panel: http://<IP>:8080   (Jetson IPs: $(hostname -I))"

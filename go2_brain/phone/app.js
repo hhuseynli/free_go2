@@ -28,7 +28,7 @@ async function post(path, data) {
 
 // ---------------------------------------------------------------- status
 async function poll() {
-  const j = document.hidden ? null : await call("/api/status", undefined, 1000);
+  const j = document.hidden ? null : await call("/api/status?app=1", undefined, 1000);
   if (j && j.status && j.status.state) { okT = performance.now(); render(j.status); }
   if (!document.hidden) connection();
   setTimeout(poll, 200);
@@ -46,7 +46,7 @@ function connection() {
     text($("say"), start ? "Looking for Neo" : "I lost Neo"); $("say").classList.remove("long"); $("live").hidden = true;
     text($("sub"), start ? "" : "Trying again. STOP can’t reach him from this phone now. Use the remote if you need to stop him.");
   }
-  if (!stopping) { $("lost").hidden = on; $("lost").classList.remove("unsure"); text($("lost"), "Disconnected. Use the remote to stop Neo."); }
+  if (!stopping) { $("lost").hidden = on; $("lost").classList.remove("unsure"); text($("lost"), performance.now() - okT < 3000 ? "Weak connection. STOP may not arrive." : "Disconnected. Use the remote to stop Neo."); }
   sticksOff();
 }
 const page = () => body.dataset.page;
@@ -116,6 +116,7 @@ function renderMore(s, busy) {
   $("guard").checked = s.guard; $("camobs").checked = s.cam_obs;
   const c = s.cam, run = s.dock && s.dock.run, docking = !!(run && run.active);
   $("track").disabled = !(c && c.detector); $("track").classList.toggle("on", s.track); line("track", s.track ? "Stop following" : "Follow a person", s.track ? "He walks after somebody now" : c && c.detector ? "Whoever raises a hand" : "Needs the depth camera and its model");
+  $("undock").hidden = !(s.charging || run && run.phase === "docked");
   text($("dockInfo"), (run ? docking ? run.info : run.result || run.phase : "Place Neo about 1.5 m in front of the tag, with room to turn.") + (s.battery_ma == null ? "" : " · " + (s.battery_ma / 1000).toFixed(1) + " A"));
   $("dock").disabled = !docking && (busy || s.charging !== false || !!s.sim); line("dock", docking ? "Abort docking" : "Dock from here");
   $("shadow").disabled = docking || !!s.sim; line("shadow", s.dock && s.dock.shadow ? "Hide the dock tag" : "Show the dock tag");
@@ -223,7 +224,7 @@ $("stop").onclick = e => { if (e.detail === 0) stop(); };          // keyboard a
 const busyNow = () => st && (st.home && st.home.active || st.dock && st.dock.run && st.dock.run.active);
 const act = n => () => post("/api/action", { name: n });
 const MENU = {
-  Neo: () => [["Tricks"], ["Hello", act("hello")], ["Stretch", act("stretch")], ["Heart", act("heart")], ...(st.demo_gestures ? [["Dance", () => confirm("Is there 1 m of free space all around Neo?") && act("dance")()]] : []), ["Party", party], ["Lie down", act("sit")], ["Stand up", act("stand")],
+  Neo: () => [["Tricks"], ["Hello", act("hello")], ["Stretch", act("stretch")], ["Heart", act("heart")], ...(st.demo_gestures ? [["Dance", () => confirm("Is there 1 m of free space all around Neo?") && act("dance")()]] : []), ["Party", party], ["Lie down", act("sit")], ["Stand up", act("stand")], ...(st.charging ? [["Get off the charger", getOff]] : []),
     ["Give card", card, false, !(st.card && st.card.online)],
     ["Who leads"], ["You drive", () => post("/api/auto", { on: false }), !st.auto && !st.track], ["Let him live", () => post("/api/auto", { on: true }), st.auto], ["Follow", follow, st.track, !(st.cam && st.cam.detector)],
     [busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), !busyNow() && (!st.home || !st.home.known)],
@@ -266,6 +267,8 @@ for (const [r, v, k] of [["sAuto", "vAuto", "auto"], ["sMan", "vMan", "manual"]]
 $("track").onclick = follow;
 $("dock").onclick = () => { const on = !(st.dock.run && st.dock.run.active);
   if (!on || confirm("Start docking? Neo may turn a full circle and move up to 25 cm to make room, then it sidesteps up to 90 cm, walks straight in and lies down. Keep the area clear. It carries on if the app closes. STOP, the joystick or the remote cancels.")) post("/api/dock", { on, target_cm: 40 }); };
+function getOff() { if (confirm("Get off the charger? Neo stands up and walks 1 m straight back. He cannot see that floor well: is 1.5 m behind him free? STOP or the remote ends it.")) post("/api/undock", { sure: true }); }
+$("undock").onclick = getOff;
 $("shadow").onclick = () => post("/api/dock_shadow", { on: !(st.dock && st.dock.shadow) });
 $("measure").onclick = () => { const on = !(st.measure && st.measure.active);
   if (!on || confirm("Walk Neo to about 1.6 m in front of the tag, facing it, with 60 cm free on both sides. It makes short moves for about 4 minutes. STOP or the remote ends it. Start?")) post("/api/measure", { on }); };
@@ -292,7 +295,12 @@ async function wav16(blob) {          // whatever the phone records -> WAV, 16 k
 }
 let rec = null, wantRec = false, ear = null, level = 0;
 async function talkStart(b) {
-  if (!canTalk()) { show("talk"); toast("Talking needs the https address"); return; }
+  if (!canTalk()) {
+    show("talk");
+    if (!window.isSecureContext && st && st.https) { if (confirm("Phones only allow the microphone on the secure address. Open it? The first time the browser warns: choose Show details, then visit this website.")) location.href = "https://" + location.hostname + ":" + st.https; }
+    else toast("Talking needs the https address");
+    return;
+  }
   const onPage = page() === "talk"; wantRec = true; b.classList.add("rec"); buzz(30); if (onPage) { typing(false); said(""); tell("Listening", ""); }
   try {
     const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });

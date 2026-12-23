@@ -73,7 +73,13 @@ cd ~/free_go2/go2_brain
 - Take over with the joystick / keyboard (W/S/A/D, Q/E); 3 s after releasing it wandering goes on.
 - As soon as the remote is touched the program sends no commands and the remote has control; 3 s after releasing it wandering goes on.
 - `Space` = STOP (wandering and following off), `G` = wandering on/off, `T` = following on/off.
-- Following: raise a hand for ~1 s -> the robot follows at 1.5 m; raise both hands for 1 s -> it lets go; without camera
+- Two cameras (`sight.py`). The RealSense on the back looks about 45 deg up: faces, raised hands and distance of people within about
+  2 m. The Go2's own front camera looks straight ahead: people from about 1 m to 5 m, children, and the names of furniture; it has no
+  depth, so the LiDAR tells how far. The RealSense's IMU measures its angle; without an IMU give `--cam-up 45` (`run_showroom.sh` does;
+  `CAM_UP=` in `showroom.env` changes it). `wander.log` says "Depth camera looks 45 deg up". `--no-front-camera`: the RealSense alone.
+  Mounted like this the RealSense does not see low things on the floor: only the LiDAR does.
+  Enrol faces with `faces.py` while wander.py is stopped, so that it can use the same camera that recognises them later.
+- Following (RealSense only, within about 2 m to start): raise a hand for ~1 s -> the robot follows at 1.5 m; raise both hands for 1 s -> it lets go; without camera
   data for 0.5 s it stops. Its speed is the "Wander / follow" slider.
 - Options: `--speed 0.3 --manual-speed 0.5 --resume-after 3 --no-pauses --need-panel`,
   camera: `--follow-dist 1.5 --model models/yolov8n-pose.engine --cam-height --cam-x 0.30` (`python3 wander.py --help`).
@@ -191,4 +197,6 @@ cd ~/free_go2/go2_brain
 - STOP repeats until the robot confirms it. Without an answer it says so: then use the remote.
 - **HTTPS** (hold to talk, push messages, full install on Android): `--tls-cert fullchain.pem --tls-key privkey.pem`, then `https://<name>:8443`.
   With Tailscale: `tailscale cert <machine>.<tailnet>.ts.net` makes both files. Keep them outside this folder.
+  Without a name of your own: `./make_cert.sh` on the Jetson (phones warn once), then `https://<IP>:8443`.
+- **After a reboot**: `./start_at_boot.sh on` starts everything by itself, standing still, wandering off. `off` ends that.
 - There is no login: whoever is on the Wi-Fi can drive. Keep the robot off the guest network.

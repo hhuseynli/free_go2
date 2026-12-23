@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import numpy as np
 
 import scene
+import sight
 import spotter
 from camera_worker import CameraWorker, is_body
 from gridnav import RES, GridMap
@@ -293,8 +294,12 @@ class CameraTest(unittest.TestCase):
     def test_watching_changes_nothing_for_the_robot(self):
         w = CameraWorker.__new__(CameraWorker)
         w.lock, w.tracking, w.viewers, w.seek, w._reset_req, w._near_box = threading.Lock(), False, 0, False, False, None
+        w.front = None
         w.watch_t, w._watched, w.det_ms, w.tracker = -1e9, 0.0, 0.0, Mock(state="", msg="")
-        w.cam = Mock(fx=600.0, cx=320.0, points_ground=lambda d: np.zeros((0, 3), np.float32), depth_at_box=lambda d, b: 2.0)
+        w.cam = sight.View()
+        w.cam.fx = w.cam.fy = 600.0
+        w.cam.cx, w.cam.cy = 320.0, 240.0
+        w.cam.points_ground, w.cam.depth_at_box = lambda d: np.zeros((0, 3), np.float32), lambda d, b: 2.0
         kp = np.zeros((17, 3))
         kp[5:13, 2] = .9
         w.detector = Mock(return_value=[dict(box=np.array([300, 100, 340, 400.0]), score=.9, kp=kp)])

@@ -109,7 +109,7 @@ def world_params(seed, kind):
     u, one = g.uniform, lambda p: bool(g.random() < p)
     p = dict(
         seed=seed, kind=kind,
-        gain_v=u(.70, 1.02), gain_side=u(.5, .68), gain_w=u(.5, 1.05), dead_v=u(.11, .16), dead_w=u(.30, .45),
+        gain_v=u(.70, 1.02), gain_side=u(.5, .68), gain_w=u(.5, 1.05), dead_v=u(.14, .178), dead_w=u(.30, .45),
         tau=u(.2, .4), delay=int(g.integers(1, 4)), veer=math.radians(g.normal(.7, 1.0)), crab=g.normal(-.05, .04),
         gait=u(.01, .04), rock=u(.0, .04),
         drift_w=math.radians(g.normal(0, 1.8)), drift_v=u(0, .06),                      # per minute of moving
@@ -122,6 +122,8 @@ def world_params(seed, kind):
         wander=u(60, 200), start_yaw=u(-math.pi, math.pi),
         # measured with sim_replay.py on six real sidesteps: they start late and twist the body away from where it goes
         side_lag=u(.4, .9), side_turn=math.radians(g.normal(3., 2.)))
+    # the odometry also turns with the robot standing still: 1.2 deg a minute on 2026-12-22, 7 the day after
+    p["drift_b"] = math.radians(g.normal(0, 5.))
     return p
 
 
@@ -301,7 +303,10 @@ class Office(sim_robot.SimRobot):
 
     # --------------------------------------------------------------------- what the robot believes
     def _drift(self, step, turned, dt):
-        """The odometry frame turns and slides while the robot moves."""
+        """The odometry frame turns all the time, and slides while the robot moves."""
+        a = self.p["drift_b"] * dt / 60.
+        c, s, o = math.cos(self.O[2] + a), math.sin(self.O[2] + a), self.odom()
+        self.O = (o[0] - (c * self.x - s * self.y), o[1] - (s * self.x + c * self.y), self.O[2] + a)
         if step < 1e-4 and turned < 1e-4:
             return
         o = self.odom()
@@ -560,6 +565,7 @@ def restart(plan, p, r, ctl, clock, say, kind):
         r2.O = (-(c * r2.x - s_ * r2.y), -(s_ * r2.x + c * r2.y), a)
         r2.battery = 60
         new, front = again(r2, ctl, say)
+        watch_joins(new)
         old_pad = ctl.pad.pose
         say("RESTART (%s), %.0f m2 on the old map" % (how, ctl.grid.known.sum() * gridnav.RES ** 2))
         if how == "charger":                                               # charging for a moment, then off the pad by remote
@@ -583,6 +589,7 @@ def restart(plan, p, r, ctl, clock, say, kind):
             import mapfind
             s = ctl.grid.trail[int(g.integers(len(ctl.grid.trail)))]
             new.finder.result = mapfind.between(new.pose[:3], (s[0], s[1], g.uniform(-math.pi, math.pi)))
+        new.before = new.finder.grid if new.finder is not None else None         # the map from before the restart
         return r2, new, front, dict(how=how, t=clock.t, old_m2=round(float(ctl.grid.known.sum() * gridnav.RES ** 2), 1), old_pad=old_pad, files=sorted(os.listdir(keep)))
     finally:
         shutil.rmtree(keep, ignore_errors=True)
@@ -641,6 +648,18 @@ def upset(name, secs, plan, p, r, ctl, clock, say):
             r.O = (o[0] - (c * r.x - s_ * r.y), o[1] - (s_ * r.x + c * r.y), a)
 
 
+def watch_joins(ctl):
+    """Remembers which map was taken back last. After it got lost that can be its own map of this office: no mistake."""
+    find, ctl.took, ctl.before = ctl._find_map, None, None
+
+    def look(pose, now):
+        f = ctl.finder
+        find(pose, now)
+        if f is not None and ctl.finder is None:
+            ctl.took = f.grid
+    ctl._find_map = look
+
+
 def judge(r, ctl, info, now):
     """Did it take the old map back, and how wrong is the charger on it?"""
     out = dict(found=ctl.finder is None, look_s=round(now - info["t"], 1), looks=ctl.finder.tries if ctl.finder is not None else None)
@@ -650,6 +669,7 @@ def judge(r, ctl, info, now):
         q = mapfind.apply(T, r.pad)
         out["pad_off"] = round(math.hypot(q[0] - ctl.pad.pose[0], q[1] - ctl.pad.pose[1]), 2)
         out["pad_turn"] = round(math.degrees(wrap(q[2] - ctl.pad.pose[2])), 1)
+    out["before"] = out["found"] and (ctl.took is None or ctl.before is None or ctl.took is ctl.before)     # not sure: the old one
     return out
 
 
@@ -739,8 +759,8 @@ def play(seed, kind="mission", verbose=False, over=None):
                 info.update(judge(r, ctl, info, clock.t))
                 if kind == "restart_other" or not info["found"]:
                     a, l, w = r.pad_frame()
-                    return dict(seed=seed, kind=kind, ok=not info["found"] if kind == "restart_other" else False,
-                                why="FOUND a map of another office" if info["found"] else "" if kind == "restart_other" else "old map not found",
+                    return dict(seed=seed, kind=kind, ok=not info["before"] if kind == "restart_other" else False,
+                                why="FOUND a map of another office" if info["before"] and kind == "restart_other" else "" if kind == "restart_other" else "old map not found",
                                 secs=round(clock.t - info["t"], 1), collisions=r.collisions, hits=r.hits[:4], restart=info, recover=[], end=[a, l, w],
                                 p={k: round(float(v), 4) for k, v in p.items() if k != "kind"})
                 r.collisions, r.hits = 0, []

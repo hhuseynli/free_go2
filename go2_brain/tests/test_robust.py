@@ -60,6 +60,40 @@ ROOM = walls([(-2, -2, 3, -2), (3, -2, 3, 1), (3, 1, 1, 1), (1, 1, 1, 2), (1, 2,
 
 
 class MapLockTest(unittest.TestCase):
+    def standing(self, rate, secs, gyro=0., vx=0., lk=None, yaw=0., t0=0.):
+        """rate: how fast the odometry turns, gyro: how fast the robot really turns (rad/s) -> (lock, heading on the map, odometry)"""
+        lk, g = lk or gridnav.MapLock(gridnav.GridMap(), Mock()), np.random.default_rng(1)
+        for k in range(int(secs * 10)):
+            yaw += (rate + gyro) * .1
+            lk.stand((2., -1., yaw), (vx, 0., gyro + g.normal(0, .01)), t0 + k * .1)
+        return lk, lk.pose((2., -1., yaw)), yaw
+
+    def test_odometry_that_turns_while_it_stands(self):
+        lk, p, yaw = self.standing(math.radians(-7) / 60, 360)                        # measured on the robot, 2026-12-23
+        self.assertLess(yaw, math.radians(-40))
+        self.assertLess(abs(p[2]), math.radians(1))
+        self.assertLess(math.hypot(p[0] - 2., p[1] + 1.), .001)                       # the place stays
+        self.assertAlmostEqual(math.degrees(lk.rate) * 60, -7., delta=.7)
+        _, q, _ = self.standing(math.radians(-7) / 60, 120, vx=.3, lk=lk, yaw=yaw, t0=360.)
+        self.assertLess(abs(q[2]), math.radians(3))                                   # the same drift while it walks
+
+    def test_short_stops_are_enough_to_learn_it(self):
+        lk, yaw, t = gridnav.MapLock(gridnav.GridMap(), Mock()), 0., 0.
+        for _ in range(6):                                                            # stands 3 s, walks 10 s
+            lk, _, yaw = self.standing(math.radians(5) / 60, 3, lk=lk, yaw=yaw, t0=t)
+            lk, _, yaw = self.standing(math.radians(5) / 60, 10, lk=lk, yaw=yaw, t0=t + 3, vx=.3)
+            t += 13.
+        self.assertAlmostEqual(math.degrees(lk.rate) * 60, 5., delta=.5)
+
+    def test_a_real_turn_is_not_drift(self):
+        for gyro in (.03, .3):                                                        # by hand, slowly; by itself
+            _, p, yaw = self.standing(0., 10, gyro=gyro)
+            self.assertGreater(p[2], .85 * yaw)
+        lk = gridnav.MapLock(gridnav.GridMap(), Mock())
+        for k in range(50):
+            lk.stand((0., 0., k * .1), None, k * .1)                                  # no news from the legs
+        self.assertEqual(lk.fix, (0., 0., 0.))
+
     def test_takes_the_drift_out(self):
         rng = np.random.default_rng(0)
         g = gridnav.GridMap()

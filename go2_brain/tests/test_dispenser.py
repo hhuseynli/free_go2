@@ -84,7 +84,7 @@ class DispenserTest(unittest.TestCase):
         self.serving = True
         self.host = "127.0.0.1:%d" % self.srv.server_address[1]
         self.done = []
-        self.d = D.Dispenser(self.host, log=lambda m: None, on_done=self.done.append, poll=0.05,
+        self.d = D.Dispenser(self.host, log=lambda m: None, on_done=self.done.append, poll=0.05, reach_timeout=2.0,
                              result_timeout=2.0, take_timeout=0.8, idle_poll=0.2).start()
 
     def tearDown(self):
@@ -156,6 +156,20 @@ class DispenserTest(unittest.TestCase):
         self.assertEqual(self.fake.posts, 1)
         self.assertFalse(self.fake.forced)
 
+    def test_short_wifi_gap(self):
+        """Not reachable at the moment somebody is greeted, back a second later: still one card, and only one."""
+        real, t0 = self.d.c.status, time.time()
+
+        def status():
+            if time.time() - t0 < 1.0:
+                raise D.DispenserError("unreachable", "gap")
+            return real()
+        self.d.c.status = status
+        self.assertTrue(self.d.give_card())
+        threading.Timer(2.2, self.fake.take_card).start()
+        self.assertEqual(self.wait_idle()["result"], "success")
+        self.assertEqual(self.fake.posts, 1)
+
     def test_unreachable(self):
         self.srv.shutdown()
         self.srv.server_close()
@@ -163,6 +177,38 @@ class DispenserTest(unittest.TestCase):
         self.d.give_card()
         self.assertEqual(self.wait_idle()["result"], "unreachable")
         self.assertFalse(self.d.status()["online"])
+
+
+
+class LastAddressTest(unittest.TestCase):
+    def test_name_not_found(self):
+        import io
+        import socket
+        import urllib.error
+        from unittest.mock import patch
+        asked, dns = [], [True]
+
+        def answer(req, timeout=None):
+            asked.append((req.get_method(), req.full_url))
+            if "local" in req.full_url and not dns[0]:
+                raise urllib.error.URLError(socket.gaierror(-2, "Name or service not known"))
+            if dns[0] is None:
+                raise urllib.error.URLError(TimeoutError())
+            return io.BytesIO(b'{"ok": true, "state": "idle", "ip": "192.168.100.137"}')
+        with patch("urllib.request.urlopen", answer):
+            c = D.DispenserClient("carddispenser.local")
+            c.status()
+            dns[0] = False
+            self.assertEqual(c.status()["state"], "idle")
+            del asked[:]
+            self.assertEqual(c.dispense(), (True, ""))
+            self.assertEqual([q for q in asked if "137" in q[1]], [("POST", "http://192.168.100.137/api/dispense")])
+            dns[0] = True
+            c.base = "http://192.168.100.137"
+            dns[0] = None
+            del asked[:]
+            self.assertRaises(D.DispenserError, c.dispense)                 # it may have got that one: do not ask twice
+            self.assertEqual(len(asked), 1)
 
 
 if __name__ == "__main__":

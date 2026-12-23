@@ -8,8 +8,11 @@ class Undock(dock40.DockRun):
     MIN_M = 0.5
     PATIENCE_S = 120.0           # someone stands behind it, or the LiDAR is not back yet
 
-    def __init__(self, now, log=print, why="Charged"):
+    def __init__(self, now, log=print, why="Charged", asked=False, sure=False):
+        """asked: somebody pressed the button, no second try by itself. sure: they looked, the floor behind is free. After a restart on
+        the pad Neo has never seen it. What is on the map there still stops him; the LiDAR is blind straight behind."""
         super().__init__(now, log)
+        self.asked, self.sure = asked, sure
         self.why, self.balanced, self.stood = why, False, False
         self.log("[undock] " + why)
         self._enter("getup", now)
@@ -48,6 +51,9 @@ class Undock(dock40.DockRun):
         if free < self.MIN_M:
             return "stop", None, "Waiting for free floor behind"
         return self._start_move(now, -1, 0, free, self.why)
+
+    def _free(self, ux, uy, metres):
+        return super()._free(ux, uy, metres, unknown=self.sure)
 
     def _wait_again(self, now):
         self._enter("getup", now)

@@ -87,6 +87,10 @@ class TalkTest(Base):
         ctl.audio.status.return_value = {"playing": True, "names": []}
         self.assertEqual(ears.post(base + "/api/status_short", {}, 5), {"playing": True})
         self.assertEqual(ears.post(base + "/api/voice", {"texts": ["stop"]}, 5)["command"], "stop")
+        with urllib.request.urlopen(base + "/api/status?app=1", timeout=5) as q:                  # the phone asks 4-5 times a second
+            d = q.read()
+        self.assertLess(len(d), 12000)
+        self.assertTrue(json.loads(d)["status"]["state"])
 
 
 if __name__ == "__main__":

@@ -136,15 +136,15 @@ class DockRun:
         self.fixes = self.walks = 0
         self._enter("search", now)
 
-    def _free(self, ux, uy, metres):
+    def _free(self, ux, uy, metres, unknown=False):
         """(how far the body can move in this body direction over seen, free floor; clearance there)"""
         x, y, a = self.pose[:3]
         c, s = math.cos(a), math.sin(a)
         d = np.arange(.05, metres + .101, .05)
         xs, ys = x + (c * ux - s * uy) * d, y + (s * ux + c * uy) * d
-        bad, _ = footprint_collides(self.view, xs, ys, np.full(len(d), a), 0.02, pts=FP_FINE, unknown_blocks=True)
+        bad, _ = footprint_collides(self.view, xs, ys, np.full(len(d), a), 0.02, pts=FP_FINE, unknown_blocks=not unknown)
         # what touches the body already (the pad under it, a frame beside it) does not count
-        now_bad, _ = footprint_collides(self.view, np.array(x), np.array(y), np.array(a), 0.02, pts=FP_FINE, unknown_blocks=True)
+        now_bad, _ = footprint_collides(self.view, np.array(x), np.array(y), np.array(a), 0.02, pts=FP_FINE, unknown_blocks=not unknown)
         hit = (bad & ~now_bad[None]).any(-1)
         n = int(hit.argmax()) if hit.any() else len(d)
         free = min(max(0.0, n * .05 - .10), metres)                     # 10 cm to stop

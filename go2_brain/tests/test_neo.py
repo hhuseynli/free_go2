@@ -13,6 +13,10 @@ from tests.test_homing import Clock, make
 
 
 class ParseTest(unittest.TestCase):
+    def test_dartin_is_stretch(self):
+        for t in ("Neo, dartin", "Neo, dartın", "Neo, dartıl"):
+            self.assertEqual(neo.parse(t)[0], "stretch")
+
     def test_commands(self):
         for text, cmd in (("Neo, stretch!", "stretch"), ("Hey Neo come here please", "come"), ("neo sit down", "sit"), ("Neo, stand up", "stand"),
                           ("sit, Neo", "sit"), ("Нео, иди сюда", "come"), ("Нео, дай лапу!", "hello"), ("Neo, bura gəl", "come"),
@@ -198,6 +202,23 @@ class VoiceTest(Base):
         ctl.view = None
         self.assertFalse(ctl.api("/api/voice", {"text": "Neo, dance"})["ok"])
         ctl.audio.play.assert_called_with("no_1")
+
+    def test_the_map_rests_during_a_trick(self):
+        """Heart stands it on its hind legs: on 2026-12-23 the odometry turned 170 deg for two seconds."""
+        ctl, r = self.world()
+        self.go(ctl, 3)
+        ctl.api("/api/auto", {"on": True})
+        r.action, r.move = Mock(return_value=0), Mock(return_value=0)
+        self.assertTrue(ctl.api("/api/action", {"name": "heart"})["ok"])
+        true, before, v = r.pose, ctl.pose, ctl.grid.version
+        r.pose = lambda: (true()[0] + .3, true()[1], true()[2] + 3.) + tuple(true()[3:])
+        self.go(ctl, 6)
+        self.assertEqual((ctl.pose, ctl.grid.version), (before, v))
+        r.move.assert_not_called()                                                # no walking before it is over
+        r.pose = true
+        self.go(ctl, 5)
+        self.assertGreater(ctl.grid.version, v)
+        self.assertLess(math.hypot(ctl.pose[0] - before[0], ctl.pose[1] - before[1]), .6)
 
     def test_name_alone_stands_still_and_listens(self):
         ctl, r = self.world()

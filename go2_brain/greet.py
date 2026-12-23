@@ -1,9 +1,15 @@
 """Meeting people while wandering: stop, turn to them, look up, make a sound, give a card or wiggle. Computes only."""
 import math
 
-LOOK_UP = -0.30              # rad body pitch, nose up (about 17 deg)
+LOOK_UP = -0.30              # rad body pitch, nose up (about 17 deg): as far as it leans back
 SEE_M, SEE_DEG = 2.5, 35     # somebody this close and in front is greeted
 HAND_M = 4.0                 # a raised hand counts from further away
+
+
+def lean(camera_up, dist, face=1.15):
+    """Body pitch that brings the face into the middle of the depth camera. camera_up: rad it looks up while he stands level.
+    face: m above the camera. A camera that already looks up needs no leaning back: that would show the ceiling."""
+    return max(LOOK_UP, min(0.12, camera_up - (math.atan2(face, dist) if dist else 0.70)))
 
 
 class Spot:
@@ -55,7 +61,8 @@ class Greet:
     TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 1.5, 3.5, 40.0, 25.0, 2.0
     TURN = 0.5
 
-    def __init__(self, now, why, want_card=False):
+    def __init__(self, now, why, want_card=False, camera_up=0.0):
+        self.camera_up, self.lean = camera_up, LOOK_UP
         self.why, self.want_card, self.want_intro, self.name = why, want_card, False, None
         self.phase, self.since, self.began = "turn", now, now
         self.info = "Hello there"
@@ -74,7 +81,8 @@ class Greet:
         if self.phase == "turn":
             if person is None or abs(person[0]) < math.radians(12) or t > self.TURN_S:
                 self._go("look", now)
-                return "stop", (0.0, LOOK_UP, 0.0), "hi"
+                self.lean = lean(self.camera_up, person[1] if person is not None else None)
+                return "stop", (0.0, self.lean, 0.0), "hi"
             return (0.0, 0.0, math.copysign(self.TURN, person[0])), None, None
         if self.phase == "look":
             if t < self.LOOK_S or who == "wait" and t < self.WHO_S:
@@ -107,7 +115,7 @@ class Greet:
             return "stop", None, "happy"
         if self.phase == "wiggle":
             if t < self.WIGGLE_S:
-                return "stop", (0.18 * math.copysign(1.0, math.sin(2 * math.pi * 1.5 * t + 0.01)), LOOK_UP / 2, 0.0), None
+                return "stop", (0.18 * math.copysign(1.0, math.sin(2 * math.pi * 1.5 * t + 0.01)), self.lean / 2, 0.0), None
             self._go("level", now)
             return "stop", (0.0, 0.0, 0.0), None
         if self.phase == "level" and t > 0.8:

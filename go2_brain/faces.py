@@ -28,6 +28,7 @@ URLS = {DET: "https://huggingface.co/opencv/face_detection_yunet/resolve/main/" 
         REC: "https://huggingface.co/opencv/face_recognition_sface/resolve/main/" + REC}
 SAME = 0.40              # cosine; OpenCV gives 0.363 for this model. Higher: rather "new" than the wrong name
 MIN_PX = 55              # narrower faces cannot be told apart
+MIN_PX_SMALL = 45        # the same for the 640 wide picture of the depth camera: sharper per pixel, and the face looks into it
 
 
 class Book:
@@ -89,7 +90,7 @@ class Reader:
         if found is None:
             return None
         f = max(found, key=lambda q: q[2] * q[3]).copy()
-        if f[2] / k < MIN_PX:
+        if f[2] / k < (MIN_PX if bgr.shape[1] > 1000 else MIN_PX_SMALL):
             return None
         f[:14] /= k
         return self.rec.feature(self.rec.alignCrop(bgr, f)).ravel()
@@ -152,6 +153,7 @@ class FaceID:
 def main():
     ap = argparse.ArgumentParser(description="Known people (no robot motion)")
     ap.add_argument("--iface", default="eth0")
+    ap.add_argument("--cam-up", type=float, default=45.0)
     ap.add_argument("--get-models", action="store_true")
     ap.add_argument("--enroll", metavar="NAME")
     ap.add_argument("--consent", action="store_true", help="this person agreed in writing")
@@ -176,7 +178,14 @@ def main():
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize
         from dock_vision import FrontCamera
         ChannelFactoryInitialize(0, a.iface)
-        cam, reader, got = FrontCamera(), Reader(), []
+        from sight import FaceEyes, FrontEye
+        top, front = None, FrontEye(print, FrontCamera())
+        try:                                                # Neo recognises people with the camera that looks up: enrol with that one too
+            from perception import Camera
+            top = Camera(cam_up=a.cam_up)
+        except Exception as e:  # noqa: BLE001
+            print("Depth camera: %s. Stop wander.py first (./run_wander.sh stop). Going on with the front camera." % e)
+        cam, reader, got = FaceEyes(top, front), Reader(), []
         while a.watch or len(got) < 12:
             img = cam.grab()
             v = reader(img) if img is not None else None

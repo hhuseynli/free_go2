@@ -2,12 +2,13 @@
 # Neo in the showroom, with everything on.   ./run_showroom.sh [more options]   ·   ./run_showroom.sh stop
 # Settings of this place, not in git: showroom.env, for example
 #   MIC=plughw:2,0                      the microphone on the robot (python3 ears.py --list)
+#   CAM_UP=45                           how far the depth camera looks up, deg (only counts when it has no IMU)
 #   TLS_CERT=/home/unitree/cert/fullchain.pem
 #   TLS_KEY=/home/unitree/cert/privkey.pem
 cd "$(dirname "$0")"
 [ "$1" = "stop" ] && { ./run_ears.sh stop; exec ./run_wander.sh stop; }
 [ -f showroom.env ] && . ./showroom.env
-opt=(--life --moods --greet --card-for-new --speed 0.3)
+opt=(--life --moods --greet --card-for-new --speed 0.3 --cam-up "${CAM_UP:-45}")
 [ -f models/face_detection_yunet_2023mar.onnx ] && opt+=(--faces)
 # the speech-to-text needs a while to start: not in the way of the robot
 if [ -n "$MIC" ]; then ./run_ears.sh --mic "$MIC" & else ./run_ears.sh --stt-only & fi

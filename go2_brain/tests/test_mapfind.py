@@ -70,11 +70,11 @@ class FindTest(unittest.TestCase):
         f.start(new, mapfind.apply(T, (1., 3., 0.)), 0., mapfind.apply(T, (1.05, 2.95, .1)))()
         self.assertIsNotNone(f.result)
 
-    def looks(self, *looks):
+    def looks(self, *looks, wall=.95):
         """(place, score, score of the next best, where the robot is) one after the other -> the look that settled it, or None"""
         f = mapfind.Finder(world(), (1., 3., 0.))
         it = iter(looks)
-        f.old = SimpleNamespace(find=lambda m, at, hint=None, never=(): next(it)[:3])
+        f.old = SimpleNamespace(find=lambda m, at, hint=None, never=(): next(it)[:3], on_wall=lambda T, m: wall)
         for k, q in enumerate(looks):
             f.start(world(T), q[3] + (0.,), k * 10.)()
             if f.result is not None:
@@ -87,6 +87,16 @@ class FindTest(unittest.TestCase):
         self.assertIsNone(self.looks(*[look(k, other=.47) for k in range(12)]))                   # another place is nearly as good
         self.assertIsNone(self.looks(*[look(k, v=.4, other=.1) for k in range(12)]))              # does not fit at all
         self.assertIsNone(self.looks(*[look(k, t=(1. + (k % 4 == 3), 2., .5)) for k in range(12)]))      # now here, now there
+        self.assertIsNone(self.looks(*[look(k) for k in range(60)], wall=.80))                    # patience does not make it right
+
+    def test_walls_on_ground_it_knows(self):
+        """A right place fits even if only a part was known; walls it cannot know do not count against it."""
+        old = mapfind.Old(mapfind.copy_map(world(part=lambda x, y: x < 3.)))
+        new = mapfind.copy_map(world(T))
+        self.assertGreater(old.on_wall(mapfind.inverse(T), new), .97)
+        wrong = mapfind.apply(mapfind.inverse(T), (.5, .6, .4))
+        self.assertLess(old.on_wall(wrong, new), mapfind.ON_WALL)
+        self.assertEqual(old.on_wall((40., 40., 0.), new), 0.)                                    # nowhere near: no proof
 
     def test_charger_was_moved(self):
         new, f = world(T), mapfind.Finder(world(), (1., 3., 0.))

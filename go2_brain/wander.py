@@ -66,6 +66,7 @@ import walls
 
 from nav import ROBOT_HALF_LEN, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
 from scene import Scene
+from sight import FRONT_H
 from gridnav import FP_OUTLINE, GridMap, GridWanderer, MapLock, check_cmd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -88,10 +89,12 @@ ACTIONS = {
     "heart": ("Heart", 8.0, False),
     "dance": ("Dance", 25.0, False),
 }
+TRICKS = ("hello", "stretch", "heart", "dance")       # the body leaves its normal pose
 DANCE_ROOM = 0.8       # m, robot centre to the nearest obstacle
 UNDOCK_SOC = 90        # %, then it leaves the charger and goes on wandering
 VOICE = {              # command -> (request path, body)
     "stop": ("/api/stop", {}), "walk": ("/api/auto", {"on": True}), "charge": ("/api/home", {"on": True}),
+    "undock": ("/api/undock", {}),
     "card": ("/api/card", {}), "party": ("/api/party", {"on": True}), "follow": ("/api/track", {"on": True}),
     **{k: ("/api/action", {"name": k}) for k in ("stretch", "hello", "sit", "stand", "heart", "dance")},
 }
@@ -124,6 +127,8 @@ def manual_filter(cmd, obs):
 
 
 class Controller:
+    https = 0                              # port of the encrypted address, 0 = none (serve())
+
     def __init__(self, args, robot):
         self.args = args
         self.robot = robot
@@ -141,6 +146,7 @@ class Controller:
         self.joy_t = 0.0
         self.heartbeat = 0.0
         self.busy_until = 0.0
+        self.trick_until = 0.0           # Heart stands it on its hind legs: the odometry turns 170 deg, no map meanwhile
         self.busy_name = ""
 
         now = time.monotonic()
@@ -222,16 +228,17 @@ class Controller:
         self.lidar_sw = None
         self.loop_ms = 0.0
         self.follower = Follower(getattr(args, "follow_dist", 1.5))
-        self.cam = None
+        self.cam, self.scan_xy = None, None
         if not getattr(args, "no_camera", True):
             from camera_worker import CameraWorker
-            self.cam = CameraWorker(args, self.log, sim=getattr(args, "sim", False))
+            self.cam = CameraWorker(args, self.log, sim=getattr(args, "sim", False), scan=lambda: self.scan_xy, stand=self._stand,
+                                    busy=lambda: self.dock_sens is not None and self.dock_sens.enabled.is_set())
             if not self.cam.ok:
                 self.cam = None
-        self.scene, self.spotter, self.trace, self.scan_xy = Scene(), None, collections.deque(maxlen=80), None
+        self.scene, self.spotter, self.trace = Scene(), None, collections.deque(maxlen=80)
         if self.cam is not None and not getattr(args, "sim", False):
             from spotter import Spotter
-            self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, lambda: self.grid.pose)
+            self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, lambda t: self._was(t) or self.grid.pose, self.cam)
         threading.Thread(target=self._poll_motion_mode, daemon=True).start()
 
     # ------------------------------------------------------------ helpers
@@ -525,8 +532,14 @@ class Controller:
                 and (dr.phase == "docked" or isinstance(dr, undock.Undock) and dr.active() and dr.phase != "move")):
             return self.view                   # LiDAR off on the pad: the other odometry would wipe the map. It lies still, so wait
         clouds = self.robot.take_clouds() if hasattr(self.robot, "take_clouds") else []
+        if now < self.trick_until and not self.robot.remote_active():
+            return self.view                   # it stands in one place: go on with the map from before the trick
         lk = self.lock_map
         docking = self.dockrun is not None and self.dockrun.active()       # it follows its own line: no jumps now
+        if pose is not None and pose[3:4] == ("lidar",):
+            lk.stand(pose, self.robot.velocity(), now)
+        else:
+            lk.quiet()
         for pts, cp in clouds:
             pts, cp = lk.points(pts), lk.pose(cp)
             if self.map_pending:
@@ -742,6 +755,15 @@ class Controller:
         path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None else None
         return self.grid.render(path, g.goal, charger=self.pad.pose)
 
+    def _stand(self):
+        """For the front camera: (nose up in rad, its height above the floor, None when he does not stand)."""
+        st = self.robot.state
+        try:
+            up, h = -float(st.imu_state.rpy[1]), float(st.body_height)
+        except (AttributeError, TypeError, ValueError, IndexError):
+            return 0.0, None
+        return up, FRONT_H if h > .24 else None
+
     def _was(self, t):
         """Where it stood at time t (time.time()): the camera's pictures are a moment old."""
         T = list(self.trace)
@@ -873,7 +895,7 @@ class Controller:
                 "nav": self.gw.debug() if self.view is not None else self.wanderer.debug(),
                 "grid": self._viz(self.view, self.pose) if self.view is not None else None,
                 "map_v": self.grid.version,
-                "walls": len(self.walls.lines), "alerts": self.alerts.list(), "links": self.links.state if self.links is not None else None,
+                "walls": len(self.walls.lines), "https": self.https, "alerts": self.alerts.list(), "links": self.links.state if self.links is not None else None,
                 "push_key": self.alerts.push.key if self.alerts.push is not None else "",
                 "mood": self.mood.name if getattr(self.args, "moods", False) else "",
                 "demo_gestures": getattr(self.args, "demo_gestures", False), "heard": self.heard, "listening": now < self.called_until,
@@ -1023,17 +1045,30 @@ class Controller:
             self.log("The charge current is gone - getting up to dock again")
             self._start_undock("No charge current", now)
 
-    def _start_undock(self, why, now):
+    def _get_off(self, sure):
+        """The button: off the charger now, whatever the battery says. Returns an error text or None."""
+        now, dr = time.monotonic(), self.dockrun
+        if self.robot.remote_active():
+            return "The remote is in use"
+        if any(q is not None and q.active() for q in (self.home, dr, self.measure)) or now < self.busy_until:
+            return "Stop other movement first"
+        if self.robot.charging() is not True and not (dr is not None and dr.phase == "docked"):
+            return "Neo is not on the charger"
+        if self.args.dry_run:
+            return "DRY-RUN: nothing is sent to the robot"
+        self._start_undock("Asked to", now, asked=True, sure=sure)
+
+    def _start_undock(self, why, now, asked=False, sure=False):
         self._dock_sensors()
         self._dock_action("lidar_on")
         with self.cmd_lock:
             with self.lock:
-                if not self.roam:                   # STOP came in between
+                if not self.roam and not asked:     # STOP came in between
                     return
                 self.auto = False                   # on again when it is off the pad
                 self.gen += 1
             self.leaving, self.leave_since, self.lost_since = True, None, None
-            self.dockrun = undock.Undock(now, log=self.log, why=why)
+            self.dockrun = undock.Undock(now, log=self.log, why=why, asked=asked, sure=sure)
         self._bark("bye")
 
     def _left(self, dr, now):
@@ -1044,7 +1079,7 @@ class Controller:
             with self.lock:
                 if self.roam and not (self.home is not None and self.home.active()):
                     self.auto = True
-        elif dr.result.startswith("Aborted"):
+        elif dr.result.startswith("Aborted") or dr.asked:
             self.leaving = False
         else:
             self.leave_next = now + 60.0
@@ -1216,8 +1251,11 @@ class Controller:
                     if self.gen != gen or self.args.dry_run:
                         return
                     self._level()
+                    if what in TRICKS:
+                        self.trick_until = sh.until + 0.5
                     code = self.robot.action(what)
                 if code != 0:
+                    self.trick_until = 0.0
                     self.log("The robot did not accept '%s' (code %s)" % (what, code))
                     sh.skip(now)
         self._lean(None, now)
@@ -1228,6 +1266,7 @@ class Controller:
         """Interrupted. True while it still has to get up from sitting. After STOP it stays as it is."""
         sh, self.show = self.show, None
         sh.end()
+        self.trick_until = 0.0
         self._level(remote or stopped)
         if not sh.sitting or remote or stopped or self.args.dry_run:
             return False
@@ -1241,7 +1280,11 @@ class Controller:
         why = self.spot.look(now, cam_snap.get("persons") or []) if cam_snap is not None else None
         if why is None:
             return False
-        self.greet = greet.Greet(now, why)
+        try:
+            up = -math.radians(float(self.cam.cam.pitch_deg()))
+        except (AttributeError, TypeError, ValueError):
+            up = 0.0
+        self.greet = greet.Greet(now, why, camera_up=up)
         self.colours = None
         if self.faces is not None:
             self.faces.ask()
@@ -1588,7 +1631,7 @@ class Controller:
                         self.log("[dock40] " + notes[-1])
                         dr.edge_logged = True
                 if view is not None:
-                    cmd, extra = check_cmd(view, pose, cmd, obs.xy)
+                    cmd, extra = check_cmd(view, pose, cmd, obs.xy, unknown_back=not getattr(dr, "sure", False))
                     if cmd[0] < requested[0] and dr.phase == "straight" and requested[1]:      # maybe only the sideways part hits
                         alt, more = check_cmd(view, pose, (requested[0], 0.0, cmd[2] or requested[2]), obs.xy)
                         if alt[0] > cmd[0] and not any(n.startswith("Obstacle") for n in notes):
@@ -1786,6 +1829,10 @@ class Controller:
             else:
                 self._home_cancel("panel")
                 self._dock_abort("panel")
+        elif path == "/api/undock":
+            err = self._get_off(body.get("sure") is True)
+            if err:
+                return {"ok": False, "error": err}
         elif path == "/api/dock_shadow":
             err = self._set_dock_shadow(bool(body.get("on")))
             if err:
@@ -1863,6 +1910,8 @@ class Controller:
             self._set_track(False, None)
         with self.cmd_lock:
             self._send_stop(force=True)
+            if name in TRICKS:
+                self.trick_until = time.monotonic() + dur
             if name == "stand":
                 code = self.robot.action("recovery")
             elif name == "sit":
@@ -1884,7 +1933,7 @@ class Controller:
         self.log("Action: {} -> code {}".format(label, code) + (" (wandering off)" if disable_auto else ""))
         if code != 0:
             with self.lock:
-                self.busy_until = 0.0
+                self.busy_until = self.trick_until = 0.0
             return "The robot did not accept it (code {})".format(code)
         return None
 
@@ -1937,6 +1986,10 @@ def serve(ctl, port, tls=None):
                     self._send(200, file[1], f.read())
             elif self.path in ("/api/status", "/api/status?panel=1"):      # ?panel=1: panels opened before 2026-12-22
                 self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
+            elif self.path == "/api/status?app=1":        # the phone, 4-5 times a second: without what only the old panel draws (76 of 80 KB)
+                d = ctl.api("/api/status", {})
+                d = dict(d, status={k: v for k, v in (d.get("status") or {}).items() if k not in ("grid", "pts", "cpts")})
+                self._send(200, "application/json", json.dumps(d).encode())
             elif self.path.startswith("/api/map.png"):
                 self._send(200, "image/png", ctl.map_png())
             elif self.path.startswith("/api/scene.json"):
@@ -2014,6 +2067,7 @@ def serve(ctl, port, tls=None):
             return
         sec.context, sec.daemon_threads = ctx, True
         threading.Thread(target=sec.serve_forever, daemon=True).start()
+        ctl.https = tls[2]
         print("[WEB] https on port {}".format(tls[2]), flush=True)
 
 
@@ -2046,6 +2100,8 @@ def main():
                     help="YOLOv8-pose model (.engine on the Jetson, .onnx on a PC)")
     ap.add_argument("--follow-dist", type=float, default=1.5, help="distance kept to the person while following, m")
     ap.add_argument("--cam-height", type=float, default=None, help="camera height above the floor, m (measured if not given)")
+    ap.add_argument("--cam-up", type=float, default=0.0, help="depth camera mounted looking up, deg; its IMU corrects this if it has one")
+    ap.add_argument("--no-front-camera", action="store_true", help="people and furniture with the depth camera only")
     ap.add_argument("--cam-x", type=float, default=0.30, help="how far the camera is ahead of the body centre, m")
     ap.add_argument("--volume", type=int, default=None,
                     help="Go2 speaker volume 0-10, only at the start (the robot beeps when it changes); untouched if not given")
@@ -2086,7 +2142,8 @@ def main():
     ctl.alerts = alerts.Alerts(None if args.sim else alerts.Push(log=ctl.log), ctl.log)
     if args.faces and not args.sim:
         from faces import FaceID
-        ctl.faces = FaceID(ctl.log)
+        from sight import FaceEyes
+        ctl.faces = FaceID(ctl.log, camera=FaceEyes(ctl.cam.cam, ctl.cam.front) if ctl.cam is not None else None)
         ctl.log("Faces: {} people known".format(len(ctl.faces.book.people)))
     if not args.no_dispenser and not args.sim:
         # Wi-Fi only, own thread; --dry-run blocks robot motion, NOT the dispenser

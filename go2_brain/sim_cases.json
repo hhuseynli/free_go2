@@ -1,5 +1,5 @@
 {
- "next_seed": 6000600,
+ "next_seed": 6001000,
  "cases": [
   {
    "seed": 50084,
@@ -223,6 +223,46 @@
   },
   {
    "seed": 6000572,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6000631,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6000739,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6000702,
+   "kind": "restart_other",
+   "note": "FOUND a map of another office"
+  },
+  {
+   "seed": 6000812,
+   "kind": "nasty",
+   "note": "timeout in explore/-"
+  },
+  {
+   "seed": 6000834,
+   "kind": "nasty",
+   "note": "timeout in dock/search"
+  },
+  {
+   "seed": 6000808,
+   "kind": "restart_other",
+   "note": "FOUND a map of another office"
+  },
+  {
+   "seed": 6000945,
+   "kind": "nasty",
+   "note": "Tag 0 not found"
+  },
+  {
+   "seed": 6000956,
    "kind": "nasty",
    "note": "timeout in wait/-"
   }

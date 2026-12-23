@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import wander
+from gridnav import RES
 from tests.test_homing import Clock, make
 
 
@@ -71,6 +72,43 @@ class ChargeCycleTest(Base):
         self.assertEqual(r.collisions, 0)
         self.go(ctl, 5)
         self.assertEqual(ctl.state, "WANDER")
+
+    def test_the_button_works_at_any_battery(self):
+        for roam in (False, True):
+            ctl, r = self.on_the_pad(50)
+            ctl.roam = roam
+            self.go(ctl, 5)
+            self.assertTrue(ctl.api("/api/undock", {})["ok"])
+            self.assertFalse(ctl.api("/api/undock", {})["ok"])                 # already on its way
+            self.go(ctl, 60, lambda: not ctl.leaving)
+            self.assertEqual(r.actions, ["recovery", "balancestand"])
+            self.assertGreater(r.x, -2.2)
+            self.assertEqual(ctl.auto, roam)                                      # as it was before
+            self.assertEqual(r.collisions, 0)
+            self.assertIn("not on the charger", ctl.api("/api/undock", {})["error"])
+
+    def test_the_button_after_a_restart_on_the_pad(self):
+        """It has never seen the floor behind. Somebody looked: go. Something on the map there still stops it.
+        (The LiDAR is blind straight behind: that is why the app asks to look first.)"""
+        for sure, wall in ((False, False), (True, False), (True, True)):
+            ctl, r = self.on_the_pad(50)
+            self.go(ctl, 3)
+            real = ctl.grid.local
+
+            def local(*a, **k):
+                v = real(*a, **k)
+                x, y = np.meshgrid(v.ox + (np.arange(v.known.shape[0]) + .5) * RES, v.oy + (np.arange(v.known.shape[1]) + .5) * RES, indexing="ij")
+                v.known = v.known & (x < ctl.pose[0] + .3)                        # it looks to -x, behind is +x
+                return v
+            if wall:
+                (i, j), (k, m) = ctl.grid.cell(-2.0, -.3), ctl.grid.cell(-1.8, .7)
+                ctl.grid.known[i:k, j:m], ctl.grid.ev[i:k, j:m] = True, 6.
+            with patch.object(ctl.grid, "local", local):
+                ctl.api("/api/undock", {"sure": sure})
+                self.go(ctl, 150, lambda: not ctl.leaving)
+            self.assertEqual(r.collisions, 0)
+            self.assertFalse(ctl.leaving)
+            self.assertEqual(r.x > -2.2, sure and not wall, (sure, wall, r.x))
 
     def test_stays_when_nobody_wanted_it_to_wander(self):
         ctl, r = self.on_the_pad(100)

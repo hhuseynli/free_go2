@@ -18,6 +18,7 @@ gridnav - navigation on an occupancy grid, with the REAL body shape of the Go2.
 
 Coordinates: world - odometry (X, Y), body - X forward, Y left. Python 3.8 / numpy 1.17 / scipy 1.3 / cv2 4.1.
 """
+import collections
 import math
 import os
 import random
@@ -408,9 +409,11 @@ class MapLock:
     EVERY_S, HOLD_S = 0.5, 10.0
     MIN_PTS, GOOD, GAIN = 120, 0.45, 0.02
     FOLLOW = 0.02              # of the difference, every HOLD_S
+    STILL = 0.015              # rad/s, averaged over 1 s: the gyro of the standing robot shows 0.006, for a moment up to 0.03
 
     def __init__(self, grid, log=print):
         self.grid, self.log = grid, log
+        self.quiet()
         self.reset()
 
     def reset(self):
@@ -420,7 +423,7 @@ class MapLock:
         self.seen, self.org = 0, None
         self.at = None
         self.score = None
-        self.said = 0.0
+        self.said = 0.0                               # the drift rate stays: another map, but the same odometry
 
     def pose(self, p):
         if p is None:
@@ -428,6 +431,41 @@ class MapLock:
         a, b, w = self.fix
         c, s = math.cos(w), math.sin(w)
         return (c * p[0] - s * p[1] + a, s * p[0] + c * p[1] + b, wrap(p[2] + w)) + tuple(p[3:])
+
+    def quiet(self):
+        """Forgets the drift rate: another odometry, another start."""
+        self.last, self.second, self.stood, self.rate = None, collections.deque(), (0.0, 0.0), None
+
+    def stand(self, raw, vel, now):
+        """Every step, before the picture is used. raw: odometry, vel: what the legs and the gyro say. The LiDAR odometry turns
+        by itself, on 2026-12-23 steadily 7 deg a minute with the robot standing still. While it stands, all of that is
+        drift and is taken out at once; the rate learned there is taken out while it walks as well."""
+        last, self.last = self.last, (raw[2], now)
+        if last is None or vel is None or not 0.0 < now - last[1] < 1.0:
+            self.second.clear()
+            return
+        dt, d = now - last[1], wrap(raw[2] - last[0])
+        q = self.second
+        q.append((now, dt, d, abs(vel[2]), max(abs(vel[0]), abs(vel[1]))))
+        while now - q[0][0] > 1.0:
+            q.popleft()
+        n, t = len(q), sum(k[1] for k in q)
+        if (t > 0.9 and max(k[4] for k in q) < 0.03 and sum(k[3] for k in q) / n < self.STILL
+                and abs(sum(k[2] for k in q)) / t < self.STILL):
+            m = q[n // 2]                         # half a second ago: neither the end of the last step nor the start of the next
+            t, turned = self.stood = self.stood[0] + m[1], self.stood[1] + m[2]    # many short stops add up
+            if t > 5.0:
+                self.rate = turned / t
+            if t > 60.0:
+                self.stood = 30.0, turned * 30.0 / t
+        elif self.rate is None:
+            return
+        else:
+            d = self.rate * dt
+        x, y, _ = self.pose(raw[:3])                                    # the place stays, only the heading is put right
+        w = wrap(self.fix[2] - d)
+        c, s = math.cos(w), math.sin(w)
+        self.fix = x - (c * raw[0] - s * raw[1]), y - (s * raw[0] + c * raw[1]), w
 
     def points(self, pts):
         a, b, w = self.fix
@@ -586,7 +624,7 @@ class GridWanderer:
     TURN_FREE = 1.0      # s
     GOAL_MIN, GOAL_MAX = 1.2, 3.2
     REV_V = 0.12
-    MIN_V, MIN_W = 0.14, 0.45     # the Go2 stands still on anything weaker (0.28 rad/s: 20 s without turning)
+    MIN_V, MIN_W = 0.18, 0.45     # the Go2 stands still on anything weaker (0.28 rad/s: 20 s without turning, -0.15 m/s: 22 s)
 
     def __init__(self, grid):
         self.grid = grid
@@ -924,7 +962,7 @@ class GridWanderer:
         vs = speed * np.array([0.0, 0.25, 0.5, 0.75, 1.0], np.float32)
         ws = np.linspace(-wz_max, wz_max, 13).astype(np.float32)
         V, W = [a.ravel() for a in np.meshgrid(vs, ws)]
-        rv, rw = np.meshgrid(np.array([-0.08, -0.15, -0.22], np.float32), np.linspace(-0.6, 0.6, 7).astype(np.float32))
+        rv, rw = np.meshgrid(np.array([-0.08, -0.18, -0.22], np.float32), np.linspace(-0.6, 0.6, 7).astype(np.float32))
         V = np.concatenate([V, rv.ravel()])
         W = np.concatenate([W, rw.ravel()])
         horizon = max(2.0, 1.2 / max(speed, 0.1))
@@ -1011,7 +1049,7 @@ class GridWanderer:
         if not ok.any() and now - self.free_t > 2.0:
             # tight place (doorway): nothing is free for the whole look-ahead. Creep the way that stays free longest;
             # check_cmd still stops it before it touches anything.
-            slow = (np.abs(V) <= 0.26) & ((np.abs(V) >= 0.14) | (np.abs(W) >= self.MIN_W)) & (ttc >= 1.0)
+            slow = (np.abs(V) <= 0.26) & ((np.abs(V) >= self.MIN_V) | (np.abs(W) >= self.MIN_W)) & (ttc >= 1.0)
             if slow.any():
                 ok = slow
                 score = np.where(slow, np.minimum(ttc, horizon) + 0.5 * prog + np.minimum(dmin, 0.2) - 0.2 * rev, -1e9)
