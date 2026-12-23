@@ -87,6 +87,18 @@ class ChargeCycleTest(Base):
             self.assertEqual(r.collisions, 0)
             self.assertIn("not on the charger", ctl.api("/api/undock", {})["error"])
 
+    def test_waits_until_the_lidar_is_back(self):
+        """Switched off on the charger, it needs a while. It backed out on the last picture from before and gave up after 5 s: 2026-12-23."""
+        ctl, r = self.on_the_pad(50)
+        self.go(ctl, 3)
+        x, back = r.x, self.clock.t + 40
+        r.age = lambda t: 0. if self.clock.t > back else 9.
+        ctl.api("/api/undock", {"sure": True})
+        self.go(ctl, 30)
+        self.assertEqual((r.x, ctl.dockrun.phase), (x, "getup"))
+        self.go(ctl, 60, lambda: not ctl.leaving)
+        self.assertGreater(r.x, x + .4)
+
     def test_the_button_after_a_restart_on_the_pad(self):
         """It has never seen the floor behind. Somebody looked: go. Something on the map there still stops it.
         (The LiDAR is blind straight behind: that is why the app asks to look first.)"""
@@ -140,6 +152,15 @@ class ChargeCycleTest(Base):
         with patch.object(ctl, "reset_map", wraps=ctl.reset_map) as m:
             self.go(ctl, 2)
         self.assertEqual(m.call_count, 1)
+
+    def test_a_trick_from_the_remote_is_not_a_fall(self):
+        ctl, r = self.world()
+        r.state.imu_state.rpy, r.state.error_code = [0, -1.3, 0], 2011
+        self.go(ctl, 10)
+        self.assertNotIn("fell", [q["kind"] for q in ctl.alerts.list()])
+        r.state.error_code = 1001                                                     # not a trick (any more), and still on its side
+        self.go(ctl, 4)
+        self.assertIn("fell", [q["kind"] for q in ctl.alerts.list()])
 
     def test_heart_is_not_a_fall(self):
         ctl, r = self.world()

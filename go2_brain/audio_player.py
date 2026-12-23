@@ -338,7 +338,11 @@ class AudioPlayer:
             self.cut.wait(max(0.0, t0 + dur + self.tail - time.time()))
         finally:
             try:
-                self._call(API_MEGA_EXIT)
+                try:
+                    self._call(API_MEGA_EXIT)
+                except RuntimeError as e:                 # no answer in time, once in a while: or it stays in this mode
+                    self.log("[audio] %s, again" % e)
+                    self._call(API_MEGA_EXIT)
             finally:
                 self._set(megaphone=False)
         return time.time() - t0, dur

@@ -1272,8 +1272,11 @@ class Controller:
         rb = self.robot
         no = rb.take_refused() if hasattr(rb, "take_refused") else None
         for name, code in no if isinstance(no, list) else ():
-            if name == "stop" and code == -1 and not self._stands():        # lying down it has nothing to stop: seen 2026-12-23
-                continue
+            if name == "stop" and code == -1:                # lying or just getting up it has nothing to stop: seen 2026-12-23
+                v = rb.velocity()
+                if not self._stands() or isinstance(v, tuple) and math.hypot(*v[:2]) < 0.1 and abs(v[2]) < 0.2:
+                    self.log("Go2 did not take a stop, it stands or lies still anyway")
+                    continue
             self.alerts.add("code:%s:%s" % (name, code), faults.refused(name, code), False)
         f = rb.faults() if hasattr(rb, "faults") else None
         on = faults.active(*f) if isinstance(f, tuple) else {}
@@ -1310,9 +1313,11 @@ class Controller:
             fell = rpy is not None and max(abs(float(rpy[0])), abs(float(rpy[1]))) > 1.0 and now >= self.trick_until      # Heart: on its hind legs
         except (TypeError, ValueError, IndexError):
             fell = False
+        code = getattr(st, "error_code", None)                    # 2000 and more: standing up or down, a trick - also from the remote (2011, 2026-12-23)
+        trick = isinstance(code, int) and 2000 <= code < 3000
         home = self.home
         for kind, bad, secs, urgent, text in (
-                ("fell", fell, 2, True, "Neo fell over"),
+                ("fell", fell, 15 if trick else 2, True, "Neo fell over"),
                 ("hot", self.heat.state == "hot", 0, True, "Leg motors are hot (%s, %s deg C): Neo lies down until they are cool" % (self.heat.name, self.heat.max)),
                 ("warm", self.heat.state == "warm", 0, False, "Leg motors are getting warm (%s, %s deg C): no tricks" % (self.heat.name, self.heat.max)),
                 ("battery", soc is not None and soc <= 15 and charging is False, 20, True, "Battery at %s%% and not charging" % soc),
@@ -1762,6 +1767,9 @@ class Controller:
         charging = self.robot.charging()
         notes = []
         if dr.phase in ("lie", "getup"):
+            if isinstance(dr, undock.Undock) and (not obs.has_lidar or self.robot.age(self.robot._cloud_t) > 0.5
+                                                  or self.robot.age(self.robot.lidar_pose_t) > 0.5):
+                pose = None                               # the LiDAR was off on the charger: it waits, never backs out on an old picture
             cmd, act, info = dr.step(now, None, None, charging, pose=pose, view=view)
         elif not obs.has_lidar or self.robot.age(self.robot._cloud_t) > 0.5:
             if self.dock_blind is None:

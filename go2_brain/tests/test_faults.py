@@ -57,9 +57,9 @@ class AppTest(Base):
         self.assertEqual("\n".join(texts()).count("Winding overheating"), 2)          # came back: news again
 
     def test_stop_refused_while_lying_is_no_news(self):
-        for stands, n in ((False, 0), (True, 1)):
+        for stands, v, n in ((False, (0., 0., 0.), 0), (True, (0., 0., 0.), 0), (True, (.3, 0., 0.), 1), (True, None, 1)):
             ctl, r = self.world()
-            ctl._stands = lambda: stands
+            ctl._stands, r.velocity = lambda: stands, lambda: v
             r.take_refused = Mock(side_effect=[[("stop", -1)]] + [[]] * 999)
             self.go(ctl, 3)
             self.assertEqual(sum("did not do 'stop'" in a["text"] for a in ctl.alerts.list()), n)
