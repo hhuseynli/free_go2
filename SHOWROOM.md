@@ -1,9 +1,12 @@
 # Neo in the showroom
 
+**Cars:** Neo cannot protect cars yet. His LiDAR sees low bumpers, glass and dark paint badly. Until that is built and proven, he only runs in a
+taped-off area without cars.
+
 ## Before the first start (Jetson)
 
 ```bash
-cd ~/free_go2 && git fetch && git checkout agent/NEO-T-37-brand      # contains all the modules
+cd ~/free_go2 && git fetch && git checkout neo-next
 cd go2_brain
 pip3 install --user pywebpush          # alerts with the app closed (needs internet)
 python3 faces.py --get-models          # known people (needs internet)
@@ -32,8 +35,10 @@ MIC=plughw:2,0
 | 7 | Meeting people | walk up to it; raise one hand | looks **up**, card, introduction |
 | 8 | Party | app: Party (dance only with `--demo-gestures`) | ends by itself, STOP works in the middle |
 | 9 | Speech | hold to talk (https), all three languages | right command most times |
-| 10 | Faces | enroll 2 people, `faces.py --watch` | no wrong names |
-| 11 | Three hours with everything on | somebody stays near | no rescue, no collision |
+| 10 | Faces | app: More, "People he knows", add 2 people who agreed in writing; a third stays unknown | no wrong names |
+| 11 | Both cameras | app, phone upright, Camera; somebody stands 2 m in front | shoes to face in one picture |
+| 12 | Carried away | wandering off, carry him 3 m, let him live, "Go charge" | finds the charger |
+| 13 | Three hours with everything on | somebody stays near | no rescue, no collision |
 
 ## Setting up the room
 
@@ -46,6 +51,13 @@ MIC=plughw:2,0
 5. Children and pets: somebody stays near.
 6. At the entrance, a sign that a robot with cameras is walking here. Only people with written consent are stored by name.
 
+## Every morning, 2 minutes
+
+1. Dry floor, nothing new in his area, tape still there, no cars inside.
+2. Dispenser on, cards in. Remote charged and in somebody's pocket.
+3. App: battery above 80 %, no alert. Walk him 1 m with the joystick, press STOP: he stops at once.
+4. Hand in front of the camera: the picture in the app moves.
+
 ## Every day
 
 - Start: `./run_showroom.sh`, look at the app: it finds Neo, no "No LiDAR data", cards are there. Press "Let him live".
@@ -56,6 +68,7 @@ MIC=plughw:2,0
 
 | What | Do |
 |---|---|
+| Alert "Leg motors are hot" | leave him lying until it goes away. If it keeps coming: walk less, have the motor checked |
 | Stands still, "No LiDAR data" | `./run_showroom.sh stop`, start again |
 | Cannot find the charger | nobody in front of it? Else drive it there, "Dock from here" |
 | Does not know where it is | let it walk a few minutes. Else Clear map, dock once, draw the lines again |
