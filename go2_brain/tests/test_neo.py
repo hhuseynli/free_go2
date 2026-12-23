@@ -260,6 +260,20 @@ class VoiceTest(Base):
             self.assertEqual(r.collisions, 0)
             ctl.cam.set_seek.assert_called_with(False)
 
+    def test_writes_down_commands_only(self):
+        ctl, r = self.world()
+        ctl.log = Mock()
+        ctl.api("/api/voice", {"text": "Neo, my phone number is a secret"})
+        self.assertEqual(ctl.heard, "")
+        ctl.api("/api/voice", {"text": "Neo, stretch"})
+        self.assertEqual(ctl.heard, "Neo, stretch")
+        self.assertNotIn("secret", str(ctl.log.call_args_list))
+
+    def test_stop_silences_it(self):
+        ctl, r = self.world()
+        ctl.api("/api/stop", {})
+        ctl.audio.stop.assert_called_once()
+
     def test_keeps_the_spot_it_is_walking_to(self):
         """A spot nearer than 0.5 m does not count: it dropped the one it had nearly reached, and circled for 60 s (7 of 497 runs, 2026-12-23)."""
         gone = []

@@ -158,7 +158,8 @@ class Ears:
         cmd, to_me = neo.parse(texts, called) if texts else (None, False)
         if not to_me:
             return None
-        self.log("[ears] %s -> %s (%.1f s speech, %.1f s to understand)" % (" / ".join(texts), cmd or "listening", len(pcm) / RATE, time.monotonic() - t))
+        # only commands are written down, never what else people say
+        self.log("[ears] %s (%.1f s speech, %.1f s to understand)" % (" / ".join(texts) + " -> " + cmd if cmd else "his name, listening", len(pcm) / RATE, time.monotonic() - t))
         self.called_until = 0.0 if cmd else time.monotonic() + neo.LISTEN_S
         if self.wander:
             res = self.post(self.wander + "/api/voice", {"texts": texts}, 5.0)

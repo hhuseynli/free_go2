@@ -106,6 +106,9 @@ class EarsTest(unittest.TestCase):
             self.t, texts = 100., {None: "Neo."}
             e = self.ears(texts)
             self.assertEqual(e.said(np.zeros(16000, np.int16)), "call")
+            texts[None] = "Neo, my phone number is a secret"
+            self.assertEqual(e.said(np.zeros(16000, np.int16)), "call")
+            self.assertNotIn("secret", " ".join(self.log))                             # no command: not written down
             self.t, texts[None] = 104., "bura gəl"
             self.assertEqual(e.said(np.zeros(16000, np.int16)), "come")
             self.t = 105.

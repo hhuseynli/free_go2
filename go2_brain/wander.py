@@ -1389,6 +1389,8 @@ class Controller:
         """Interrupted. True while it still has to get up from sitting. After STOP it stays as it is."""
         sh, self.show = self.show, None
         sh.end()
+        if sh.name == "party" and self.audio is not None:
+            self.audio.stop()
         self.trick_until = 0.0
         self._level(remote or stopped)
         if not sh.sitting or remote or stopped or self.args.dry_run:
@@ -1538,8 +1540,8 @@ class Controller:
         names = self.audio.status().get("names", []) if self.audio is not None else []
         pick = ([n for n in names if getattr(self.args, "moods", False) and n.startswith(kind + "_" + self.mood.name)]
                 or [n for n in names if n.lower().startswith(kind)] or [n for n in names if n.startswith("bark")])
-        if kind in ("party", "intro") and not any(n.startswith(kind) for n in names):
-            return                                       # no music, no introduction: a bark in its place would be odd
+        if kind in ("party", "intro", "sit", "idle", "curious") and not any(n.startswith(kind) for n in names):
+            return                                       # no music, no introduction, a quiet habit: a bark in its place would be odd
         if kind.startswith("hello_") and not any(n.lower().startswith(kind) for n in names):
             kind = "happy"
         if pick:
@@ -1572,8 +1574,8 @@ class Controller:
         out = {"ok": True, "command": cmd, "to_me": to_me}
         if not to_me:
             return out
-        self.heard = (text if isinstance(text, str) else text[0])[:80]
-        self.log("Heard: " + self.heard + (" -> " + cmd if cmd else ""))
+        self.heard = (text if isinstance(text, str) else text[0])[:80] if cmd else ""       # only commands are kept, never what else people say
+        self.log("Heard: " + self.heard + " -> " + cmd if cmd else "Heard my name, listening")
         if cmd is None:
             self.called_until = now + neo.LISTEN_S
             self.hold_until = max(self.hold_until, now + neo.LISTEN_S)       # stands still and listens
@@ -1949,6 +1951,8 @@ class Controller:
                 self._send_stop(force=True)
             self._home_cancel("STOP")
             self._dock_abort("STOP")
+            if self.audio is not None:
+                self.audio.stop()                                    # music, a long sentence
             self.log("STOP - wandering off")
         elif path == "/api/speed":
             with self.lock:
@@ -2029,6 +2033,10 @@ class Controller:
         elif path == "/api/push":
             if self.alerts.push is None or not self.alerts.push.key:
                 return {"ok": False, "error": "Push messages are not set up on the robot"}
+            if body.get("test"):
+                if not self.alerts.push.test():
+                    return {"ok": False, "error": "No phone gets alerts yet"}
+                return {"ok": True}
             if not self.alerts.push.add(body):
                 return {"ok": False, "error": "Not a push address"}
         elif path == "/api/party":
@@ -2126,6 +2134,7 @@ class Controller:
 PHONE = {              # the phone app: only these files are served
     "/": ("phone/index.html", "text/html; charset=utf-8"), "/index.html": ("phone/index.html", "text/html; charset=utf-8"),
     "/classic": ("wander_ui.html", "text/html; charset=utf-8"),
+    "/setup": ("phone/setup.html", "text/html; charset=utf-8"),
     "/app.css": ("phone/app.css", "text/css; charset=utf-8"), "/app.js": ("phone/app.js", "text/javascript; charset=utf-8"),
     "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("phone/manifest.webmanifest", "application/manifest+json"),
@@ -2168,6 +2177,12 @@ def serve(ctl, port, tls=None):
             if file is not None:
                 with open(os.path.join(HERE, file[0]), "rb") as f:
                     self._send(200, file[1], f.read())
+            elif self.path == "/neo-ca.crt" and tls is not None:            # public: what a phone has to trust, see make_cert.sh
+                try:
+                    with open(os.path.join(os.path.dirname(tls[0]), "neo-ca.crt"), "rb") as f:
+                        self._send(200, "application/x-x509-ca-cert", f.read())
+                except OSError:
+                    self._send(404, "text/plain", b"Run ./make_cert.sh on the robot first")
             elif self.path in ("/api/status", "/api/status?panel=1"):      # ?panel=1: panels opened before 2026-12-22
                 self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
             elif self.path == "/api/status?app=1":        # the phone, 4-5 times a second: without what only the old panel draws (76 of 80 KB)

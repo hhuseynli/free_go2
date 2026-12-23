@@ -206,8 +206,8 @@ class AudioPlayer:
             # clip length from the bank file decides; the state only helps for unknown clips
             d["playing"] = d["megaphone"] or time.time() < self._clip_end or bool(self._state.get("is_playing"))
             d["clip"] = self._state.get("current_audio_custom_name", "")
-            d["clips"] = len(self.clips)
-            d["names"] = sorted(self.clips)   # self.clips is only ever replaced, never mutated
+            d["clips"] = len(set(self.clips) | set(self.files))
+            d["names"] = sorted(set(self.clips) | set(self.files))   # both are only ever replaced or grow at the start
             d["queued"] = self.q.qsize()
             return d
 
@@ -295,7 +295,7 @@ class AudioPlayer:
             return
         for fn in sorted(os.listdir(self.bank_dir)):
             name, ext = os.path.splitext(fn)
-            if ext.lower() != ".wav" or name in self.clips:
+            if ext.lower() != ".wav" or name in self.clips or name in self.files:         # ours are streamed: no need for them on the robot
                 continue
             try:
                 self._upload(name, os.path.join(self.bank_dir, fn))

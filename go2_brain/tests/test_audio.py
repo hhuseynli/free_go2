@@ -35,11 +35,10 @@ class StreamTest(unittest.TestCase):
         p.hub = self.hub = Hub()
         p.start()
         self.assertTrue(p.ready.wait(5))
-        self.hub.calls = []
         return p
 
     def apis(self):
-        return [c[1] for c in self.hub.calls]
+        return [c[1] for c in self.hub.calls if c[1] not in (ap.API_LIST, ap.API_SET_MODE)]
 
     def done(self, p, limit=5.):
         t = time.time() + limit
@@ -54,7 +53,7 @@ class StreamTest(unittest.TestCase):
         self.assertTrue(p.status()["playing"])                        # the ears are shut meanwhile
         self.done(p)
         self.assertEqual((self.apis()[0], self.apis()[-1]), (ap.API_MEGA_ENTER, ap.API_MEGA_EXIT))
-        self.assertGreater(self.hub.calls[-1][0] - self.hub.calls[0][0], .6)
+        self.assertGreater(self.hub.calls[-1][0] - [c[0] for c in self.hub.calls if c[1] == ap.API_MEGA_ENTER][0], .6)
         self.assertNotIn(ap.API_PLAY, self.apis())
         self.assertFalse(p.status()["playing"])
 
@@ -72,6 +71,11 @@ class StreamTest(unittest.TestCase):
         time.sleep(.3)
         self.assertEqual(self.apis().count(ap.API_MEGA_ENTER), 2)
         p.stop()
+
+    def test_ours_need_no_place_on_the_robot(self):
+        p = self.player(.2)
+        self.assertEqual(p.status()["names"], ["hi_neo", "theirs"])
+        self.assertNotIn(ap.API_UPLOAD, self.apis())
 
     def test_a_sound_only_the_robot_has(self):
         p = self.player(.2)

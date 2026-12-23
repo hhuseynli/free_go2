@@ -3,11 +3,13 @@ Never blocks the control loop, never raises. Without internet a message waits; a
 import json
 import os
 import socket
+import sys
 import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PUSH_DIR = os.path.join(HERE, "push")
+PUSH_LIB = os.path.expanduser("~/push_lib")      # pip install --target ~/push_lib "pywebpush<2" "py-vapid<1.9": nothing else on the robot changes
 GAP_S = 600.0                # the same thing at most every 10 minutes
 EXPIRE_S = 900.0
 KEEP = 30
@@ -30,6 +32,8 @@ class Push:
                 log("Push messages are off: pywebpush is not installed")
 
     def _setup(self):
+        if os.path.isdir(PUSH_LIB) and PUSH_LIB not in sys.path:
+            sys.path.append(PUSH_LIB)                    # last: what the system has goes first
         import base64
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
         from py_vapid import Vapid01
@@ -79,7 +83,18 @@ class Push:
                         self._save()
                 else:
                     ok = False
+                    self.log("Alert not sent to a phone: %s" % (code or type(e).__name__))
         return ok
+
+    def test(self, wait=10.0):
+        """In a few seconds, so that the app can be closed first. -> to how many phones"""
+        def go():
+            time.sleep(wait)
+            ok = self.send(json.dumps({"title": "Neo", "body": "Test alert: this phone gets my alerts", "tag": "test", "urgent": False}))
+            self.log("Test alert " + ("sent, not confirmed" if ok else "NOT sent to every phone"))
+        if self.subs:
+            threading.Thread(target=go, daemon=True).start()
+        return len(self.subs)
 
 
 class Alerts:

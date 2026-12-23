@@ -106,7 +106,7 @@ function renderAlerts(s) {
     for (const q of a) { const d = document.createElement("div"), b = document.createElement("span"), t = document.createElement("time"); d.className = "alert" + (q.urgent ? " urgent" : ""); b.textContent = q.text;
       t.textContent = new Date(q.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); d.append(b, t); box.append(d); }
   }
-  $("push").hidden = !(s.push_key && window.isSecureContext && "PushManager" in window) || store("push") === s.push_key;
+  const on = !!s.push_key && store("push") === s.push_key; $("push").hidden = !s.push_key || on; $("pushTest").hidden = !on;
 }
 const line = (id, name, sub) => { const t = $(id).querySelector(".tx"); text(t.firstElementChild, name); if (sub !== undefined) text(t.lastElementChild, sub); };
 let sliding = 0;
@@ -377,7 +377,9 @@ function wave(t = 0) {                                    // the O moves with th
 }
 
 // ---------------------------------------------------------------- phone things
+$("pushTest").onclick = async () => { const j = await post("/api/push", { test: true }); toast(j && j.ok ? "Close the app now. The alert comes in 10 seconds." : (j && j.error) || "Neo does not answer"); };
 $("push").onclick = async () => {
+  if (!window.isSecureContext || !("PushManager" in window)) { location.href = "/setup"; return; }
   try {
     if (await Notification.requestPermission() !== "granted") return toast("Notifications are not allowed for this app");
     const w = await navigator.serviceWorker.ready, k = atob(st.push_key.replace(/-/g, "+").replace(/_/g, "/")), old = await w.pushManager.getSubscription(); if (old) await old.unsubscribe();
