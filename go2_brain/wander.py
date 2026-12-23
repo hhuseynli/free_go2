@@ -2150,10 +2150,9 @@ def main():
     if not args.sim:
         ctl.links = alerts.Links(args.stt, ctl.log)
     ctl.alerts = alerts.Alerts(None if args.sim else alerts.Push(log=ctl.log), ctl.log)
-    if args.faces and not args.sim:
-        from faces import FaceID
-        from sight import FaceEyes
-        ctl.faces = FaceID(ctl.log, camera=FaceEyes(ctl.cam.cam, ctl.cam.front) if ctl.cam is not None else None)
+    if args.faces and not args.sim and ctl.cam is not None:
+        from faces import Eyes, FaceID
+        ctl.faces = FaceID(ctl.log, camera=Eyes(ctl.cam))
         ctl.log("Faces: {} people known".format(len(ctl.faces.book.people)))
     if not args.no_dispenser and not args.sim:
         # Wi-Fi only, own thread; --dry-run blocks robot motion, NOT the dispenser

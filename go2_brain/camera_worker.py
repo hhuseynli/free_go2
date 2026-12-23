@@ -98,6 +98,7 @@ class SimCamera(View):
 
 
 class CameraWorker:
+    face, face_until = (0.0, None), -1e9      # newest face for faces.py: (time.time(), 112 x 112 picture)
     STALE = 0.5   # s: camera results older than this are not used
 
     def __init__(self, args, log, sim=False, scan=lambda: None, stand=lambda: (0.0, None), busy=lambda: False):
@@ -157,6 +158,21 @@ class CameraWorker:
 
     def watch(self, seconds=3.0):
         self.watch_t = time.monotonic() + seconds
+
+    def want_face(self, seconds=1.0):
+        self.face_until = time.monotonic() + seconds
+
+    def _keep_face(self, img, people, t):
+        if people and time.monotonic() < self.face_until:
+            from faces import find
+            try:
+                face = find(img, [p for p in people if is_body(p)], self.detector)
+            except Exception as e:  # noqa: BLE001  names are a nicety: finding people must go on
+                self.face_until = -1e9
+                self.log("Faces: {!r}".format(e))
+                return
+            if face is not None:
+                self.face = (t, face)
 
     def _nearest(self, people):
         """The biggest person in the picture; once chosen, stay with that one."""
@@ -273,6 +289,7 @@ class CameraWorker:
             t1 = time.time()
             people = self.detector(color)
             self.det_ms = 0.8 * self.det_ms + 0.2 * (time.time() - t1) * 1000
+            self._keep_face(color, people, t)
             if tracking:
                 target = self.tracker.update(people, color, time.time())
         near = self._nearest([p for p in people if is_body(p)]) if seek else None
@@ -326,7 +343,9 @@ class CameraWorker:
         h, w = img.shape[:2]
         up, height = self.stand()
         pts, res = self.scan(), []
-        for p in self.detector(img):
+        people = self.detector(img)
+        self._keep_face(img, people, t)
+        for p in people:
             if not is_body(p):
                 continue
             a, d, _ = front_place(p["box"], w, h, pts, up, height)
