@@ -263,6 +263,9 @@ class TrustTest(unittest.TestCase):
         self.assertIs(t.old, first)
         t.recent = 0.95
         t.check(none, (2., 1.9, 0.), g, 142.)
+        self.assertIs(t.old, first)                                    # carried just now? some looks have to fit first
+        t.looks += t.PROOF
+        t.check(none, (2., 1.9, 0.), g, 144.)
         self.assertIsNot(t.old, first)
 
     def test_a_new_map_is_not_judged(self):
