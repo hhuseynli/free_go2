@@ -27,9 +27,11 @@ def decode(out, r, dx, dy, conf=0.45):
     return [(KIND[int(c[k])], ((b[k, 0] - dx) / r, (b[k, 1] - dy) / r, (b[k, 0] + b[k, 2] - dx) / r, (b[k, 1] + b[k, 3] - dy) / r), float(s[k])) for k in keep]
 
 
-def distance(depth, box):
+def distance(depth, box, kind=""):
     """The near surface of the thing: the background also shows between the legs of a chair."""
     x1, y1, x2, y2 = box
+    if kind == "plant":                                     # what stands in front of it covers the pot, not the leaves
+        y2 = y1 + .55 * (y2 - y1)
     w, h = x2 - x1, y2 - y1
     p = depth[max(0, int(y1 + .15 * h)):max(1, int(y2 - .1 * h)), max(0, int(x1 + .15 * w)):max(1, int(x2 - .15 * w))]
     p = p[(p > .25) & (p < 6)]
@@ -58,7 +60,7 @@ class Spotter:
         for kind, box, _ in decode(out, r, dx, dy):
             if box[0] < 4 and box[2] > w - 4:              # fills the picture: too near to know where it is
                 continue
-            d = distance(depth, box)
+            d = distance(depth, box, kind)
             if d is not None:
                 res.append((kind, -math.atan2((box[0] + box[2]) / 2 - self.cam.cx, self.cam.fx), d, (box[2] - box[0]) * d / self.cam.fx))
         return res

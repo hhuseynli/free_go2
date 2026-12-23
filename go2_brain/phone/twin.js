@@ -67,19 +67,50 @@ function build(t) {
   else put(slab(l, w, Math.min(.72, .34 + .22 * Math.min(l, w)), .06, .025), C.body, 0, 0, 0);
   g.position.set(t.x, 0, -t.y); g.rotation.y = t.a; g.userData = { t, name: NAME[t.k] || "", h: { table: .95, chair: 1.1, plant: 1.35, sofa: 1, screen: 1.5, fridge: 1.8 }[t.k] || .7 }; return g;
 }
+// A person: a calm human figure (MakeHuman, CC0) with its own small skeleton. All bones are straight in the file,
+// so a turn is always meant in the directions of the body: x to the left, y up, z forward.
+const V = (x, y, z) => new T.Vector3(x, y, z), Q = () => new T.Quaternion(), X = V(1, 0, 0), Y = V(0, 1, 0), Z = V(0, 0, 1), rad = Math.PI / 180;
+const turn = (axis, deg) => Q().setFromAxisAngle(axis, deg * rad), bump = (p, c, w) => { let d = Math.abs(((p - c) % 1 + 1.5) % 1 - .5); return Math.exp(-d * d / (2 * w * w)); };
 class Person {
+  static async load() {
+    const b = await (await fetch("/human.bin")).arrayBuffer(), n = new DataView(b).getUint32(0, true), h = JSON.parse(new TextDecoder().decode(new Uint8Array(b, 4, n))); let o = 4 + n;
+    const u = new Uint16Array(b, o, h.v * 4); o += h.v * 8; const nor = new Int8Array(b, o, h.v * 4); o += h.v * 4; const ji = new Uint8Array(b, o, h.v * 4); o += h.v * 4; const jw = new Uint8Array(b, o, h.v * 4); o += h.v * 4;
+    const pos = new Float32Array(h.v * 3), col = new Float32Array(h.v * 3), TONE = [[.78, .74, .7], [.035, .036, .04], [.5, .54, .58], [.03, .032, .036]];      // skin, hair, clothes, shoes
+    for (let i = 0; i < h.v; i++) for (let k = 0; k < 3; k++) { pos[3 * i + k] = u[4 * i + k] * h.s + h.o[k]; const c = TONE[u[4 * i + 3]]; col[3 * i + k] = c[k] * (u[4 * i + 3] === 2 && pos[3 * i + 1] < .98 ? .26 : 1); }
+    const g = new T.BufferGeometry(); g.setAttribute("position", new T.BufferAttribute(pos, 3)); g.setAttribute("normal", new T.BufferAttribute(nor, 4, true)); g.setAttribute("color", new T.BufferAttribute(col, 3)); g.setAttribute("skinIndex", new T.BufferAttribute(ji, 4)); g.setAttribute("skinWeight", new T.BufferAttribute(jw, 4, true)); g.setIndex(new T.BufferAttribute(new Uint16Array(b, o, h.f * 3), 1));
+    Person.g = g; Person.b = h.b;
+  }
   constructor() {
-    const m = this.mat = std("#dfe4e8", .55, 0, { emissive: WA, emissiveIntensity: .1 }), g = this.g = new T.Group(), put = (geo, x, y, z, p = g) => { const o = new T.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = true; p.add(o); return o; };
-    put(new T.SphereGeometry(.105, 24, 18), 0, 1.6, 0).scale.set(1, 1.16, 1); const body = put(new T.CapsuleGeometry(.155, .36, 8, 20), 0, 1.17, 0); body.scale.set(.72, 1, 1.12);
-    const limb = (r, h, x, y, z) => { const p = new T.Group(); p.position.set(x, y, z); put(new T.CapsuleGeometry(r, h, 6, 14), 0, -h / 2 - r * .4, 0, p); g.add(p); return p; };
-    this.legs = [limb(.075, .7, 0, .9, .085), limb(.075, .7, 0, .9, -.085)]; this.arms = [limb(.045, .5, 0, 1.4, .215), limb(.045, .5, 0, 1.4, -.215)]; this.arms[0].rotation.x = -.12; this.arms[1].rotation.x = .12;
-    const r = new T.Mesh(new T.RingGeometry(.3, .34, 48), new T.MeshBasicMaterial({ color: WA, transparent: true, opacity: .75, depthWrite: false })); r.rotation.x = -Math.PI / 2; r.position.y = .012; g.add(r); this.ring = r; g.scale.setScalar(.01); this.k = 0; this.ph = 0; this.gone = false; g.userData = { name: "Person", h: 1.95 };
+    const B = this.b = {}, L = [], at = {}; for (const [n, p, x, y, z] of Person.b) { const q = new T.Bone(), a = Person.b[p]; q.position.set(x - (a ? a[2] : 0), y - (a ? a[3] : 0), z - (a ? a[4] : 0)); if (a) L[p].add(q); L.push(q); B[n] = q; at[n] = V(x, y, z); }
+    this.mat = new T.MeshStandardMaterial({ vertexColors: true, roughness: .82, metalness: 0, emissive: WA, emissiveIntensity: .012 }); const m = new T.SkinnedMesh(Person.g, this.mat); m.add(L[0]); m.bind(new T.Skeleton(L)); m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
+    const g = this.g = new T.Group(); g.add(m); const r = this.ring = new T.Mesh(new T.RingGeometry(.31, .34, 56), new T.MeshBasicMaterial({ color: WA, transparent: true, opacity: .55, depthWrite: false })); r.rotation.x = -Math.PI / 2; r.position.y = .012; g.add(r); g.scale.setScalar(.01); g.userData = { name: "Person", h: 1.86 };
+    const to = (a, b, d) => Q().setFromUnitVectors(at[b].clone().sub(at[a]).normalize(), d.normalize()); this.rest = {};      // from the pose in the file to standing relaxed
+    for (const [s, k] of [["Left", 1], ["Right", -1]]) { const R = this.rest; R[s + "Arm"] = to(s + "Arm", s + "ForeArm", V(.13 * k, -1, -.02)); R[s + "ForeArm"] = to(s + "ForeArm", s + "Hand", V(.03 * k, -1, .2)); R[s + "UpLeg"] = to(s + "UpLeg", s + "Leg", V(-.012 * k, -1, .02)); R[s + "Leg"] = to(s + "Leg", s + "Foot", V(.0, -1, -.05)); }
+    this.up1 = to("RightArm", "RightForeArm", V(-.62, .72, .3)); this.up2 = to("RightForeArm", "RightHand", V(-.02, 1, .16)); this.at = at;
+    this.k = 0; this.ph = Math.random(); this.t = Math.random() * 9; this.vx = this.vz = this.w = 0; this.amp = 0; this.up = 0; this.gone = false; this.pose(0);
+  }
+  pose() {
+    const B = this.b, k = this.amp, t = this.t, R = this.rest, c = Math.cos(2 * Math.PI * this.ph), s = Math.sin(2 * Math.PI * this.ph), idle = 1 - k, set = (n, q, up) => { B[n].quaternion.copy(up).invert().multiply(q); return q; }, one = Q();
+    const hip = turn(Y, -5 * k * c).multiply(turn(Z, 1.6 * k * s + .7 * idle * Math.sin(.5 * t))), chest = turn(Y, 6 * k * c + 1.2 * idle * Math.sin(.31 * t)).multiply(turn(X, 2.5 * k + .5 * idle * Math.sin(1.5 * t))), mid = hip.clone().slerp(chest, .5);
+    B.Hips.quaternion.copy(hip); set("Spine", mid, hip); set("Spine1", chest, mid); B.Spine2.quaternion.identity(); const head = turn(Y, 1.5 * k * c + 5 * idle * Math.sin(.23 * t)).multiply(turn(X, .8 * Math.sin(.7 * t))), neck = chest.clone().slerp(head, .5); set("Neck", neck, chest); set("Head", head, neck);
+    let low = 9; for (const [side, o] of [["Left", 0], ["Right", .5]]) {
+      const p = this.ph + o, C = Math.cos(2 * Math.PI * (p - .08 * Math.sin(2 * Math.PI * p))), th = k * (22 * C + 3), kn = k * (5 + 13 * bump(p, .12, .07) + 50 * bump(p, .73, .115)) + 2, ft = k * (24 * bump(p, .6, .07) - 13 * bump(p, .98, .06));
+      const a = turn(X, -th).multiply(R[side + "UpLeg"]), b = turn(X, -th + kn).multiply(R[side + "Leg"]), f = turn(X, ft); set(side + "UpLeg", a, hip); set(side + "Leg", b, a); set(side + "Foot", f, b);
+      const A = this.at, y = V(0, 0, 0).copy(A[side + "Leg"]).sub(A[side + "UpLeg"]).applyQuaternion(a).y + V(0, 0, 0).copy(A[side + "Foot"]).sub(A[side + "Leg"]).applyQuaternion(b).y; low = Math.min(low, y + V(0, -.093, -.05).applyQuaternion(f).y, y + V(0, -.093, .14).applyQuaternion(f).y);
+      const S = -C, sw = k * 17 * S; let u = turn(X, -sw).multiply(R[side + "Arm"]), v = turn(X, -sw - k * (9 + 9 * Math.max(0, S))).multiply(R[side + "ForeArm"]);
+      if (side === "Right" && this.up > .002) { const e = this.up * this.up * (3 - 2 * this.up); u.slerp(this.up1, e); v.slerp(turn(Z, 7 * Math.sin(3.2 * t)).multiply(this.up2), e); }
+      u.premultiply(one.clone().slerp(chest, .8)); v.premultiply(one.clone().slerp(chest, .8)); B[side + "Shoulder"].quaternion.identity(); if (side === "Right") B.RightShoulder.quaternion.copy(turn(Z, -14 * this.up)); const sh = chest.clone().multiply(B[side + "Shoulder"].quaternion); set(side + "Arm", u, sh); set(side + "ForeArm", v, u);
+    }
+    const y = -low + (Person.b[0][3] - this.at.LeftUpLeg.y); this.hy = this.hy === undefined ? y : this.hy + (y - this.hy) * .6; B.Hips.position.y = this.hy;
   }
   step(p, dt) {
-    const g = this.g; this.k += ((this.gone ? 0 : 1) - this.k) * Math.min(1, dt * 6); g.scale.setScalar(Math.max(.01, this.k)); const e = Math.min(1, dt * 5);
-    if (p) { g.position.x += (p.x - g.position.x) * e; g.position.z += (-p.y - g.position.z) * e; let d = p.a - g.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); g.rotation.y += d * e; this.v = p.v; this.hand = p.hand; }
-    this.ph += dt * 7 * Math.min(1, (this.v || 0) * 1.2 + .001); const s = Math.min(.5, (this.v || 0) * .55) * Math.sin(this.ph); this.legs[0].rotation.z = s; this.legs[1].rotation.z = -s; this.arms[0].rotation.z = -s * .8;
-    const up = this.hand ? 2.9 : 0; this.up = (this.up || 0) + (up - (this.up || 0)) * e; this.arms[1].rotation.x = .12 - .4 * this.up / 2.9; this.arms[1].rotation.z = s * .8 * (1 - this.up / 2.9) + this.up; this.mat.emissiveIntensity = this.hand ? .4 : .1; this.ring.material.color = this.hand ? EL : WA; this.ring.material.opacity = this.hand ? 1 : .6;
+    const g = this.g; this.k += ((this.gone ? 0 : 1) - this.k) * Math.min(1, dt * 5); g.scale.setScalar(Math.max(.01, this.k)); this.t += dt;
+    if (p) {                                              // like a weight on a spring without bounce: no jumps, whatever arrives
+      const o = 3.6, ax = o * o * (p.x - g.position.x) - 2 * o * this.vx, az = o * o * (-p.y - g.position.z) - 2 * o * this.vz; this.vx += ax * dt; this.vz += az * dt; g.position.x += this.vx * dt; g.position.z += this.vz * dt;
+      let d = p.a + Math.PI / 2 - g.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); const c = 4; this.w += (c * c * d - 2 * c * this.w) * dt; this.w = Math.max(-3, Math.min(3, this.w)); g.rotation.y += this.w * dt; this.hand = p.hand;
+    }
+    const v = Math.hypot(this.vx, this.vz), k = Math.max(0, Math.min(1, (v - .12) / .55)); this.amp += (k - this.amp) * Math.min(1, dt * 4); this.ph += v * dt / (.75 + .6 * Math.min(1, v)); this.up += ((this.hand ? 1 : 0) - this.up) * Math.min(1, dt * 3.5);
+    this.pose(); const on = this.up > .5; this.ring.material.color = on ? EL : WA; this.ring.material.opacity = .5 + .45 * this.up; this.mat.emissiveIntensity = .012 + .1 * this.up;
   }
 }
 const ribbon = (P, w, y, col) => {                         // a flat band on the floor
@@ -121,11 +152,17 @@ class Twin {
     const w = JSON.stringify(P); if (w !== this.wk) { this.wk = w; this.way.geometry.dispose(); this.way.geometry = P.length > 2 ? ribbon(soft(soft(soft(P))), .17, .016, k => { const c = EL.clone().lerp(WA, k); return [c.r, c.g, c.b, .8 * Math.min(1, k * 6) * (1 - .8 * k)]; }) : new T.BufferGeometry(); }
     const f = JSON.stringify(d.lines); if (f !== this.fk) { this.fk = f; this.drop(this.fences); for (const [a, b, c, e] of d.lines || []) { this.fences.add(flat(wallGeo([[a, b], [c, e]], .6, [[1, .25, .3, .5], [1, .25, .3, .04]]), {})); this.fences.add(flat(ribbon([[a, b], [c, e]], .035, .018, () => [1, .25, .3, 1]), {})); } }
     this.pad.visible = !!d.charger; if (d.charger) { this.pad.position.set(d.charger[0], 0, -d.charger[1]); this.pad.rotation.y = d.charger[2]; }
-    const seen = new Set((d.people || []).map(p => p.id)); for (const p of d.people || []) if (!this.people.has(p.id)) { const q = new Person(); q.g.position.set(p.x, 0, -p.y); q.g.rotation.y = p.a; this.live.add(q.g); this.people.set(p.id, q); } for (const [id, q] of this.people) q.gone = !seen.has(id);
+    const seen = new Set((d.people || []).map(p => p.id)); for (const p of d.people || []) if (!this.people.has(p.id)) { const q = new Person(); q.g.position.set(p.x, 0, -p.y); q.g.rotation.y = p.a + Math.PI / 2; this.live.add(q.g); this.people.set(p.id, q); } for (const [id, q] of this.people) q.gone = !seen.has(id);
   }
   drop(g) { for (const o of [...g.children]) { o.traverse(q => { if (q.geometry) q.geometry.dispose(); }); g.remove(o); } }
   build(r) {
-    this.drop(this.room); const s = new T.Shape(); r.floor.forEach(([x, y], i) => i ? s.lineTo(x, y) : s.moveTo(x, y)); const fg = new T.ShapeGeometry(s); fg.rotateX(-Math.PI / 2); const f = new T.Mesh(fg, this.fm || (this.fm = std("#34383c", .62, .1))); f.receiveShadow = true; this.room.add(f);
+    this.drop(this.room); const s = new T.Shape(); r.floor.forEach(([x, y], i) => i ? s.lineTo(x, y) : s.moveTo(x, y)); const fg = new T.ShapeGeometry(s); fg.rotateX(-Math.PI / 2);
+    const X = r.floor.map(p => p[0]), Yy = r.floor.map(p => p[1]), x0 = Math.min(...X) - .2, y0 = Math.min(...Yy) - .2, w = Math.max(...X) + .2 - x0, h = Math.max(...Yy) + .2 - y0, k = 512 / Math.max(w, h), cv = document.createElement("canvas"); cv.width = Math.ceil(w * k); cv.height = Math.ceil(h * k); const c = cv.getContext("2d"), P = (x, y) => [(x - x0) * k, cv.height - (y - y0) * k];
+    c.fillStyle = "#000"; c.fillRect(0, 0, cv.width, cv.height); c.beginPath(); r.floor.forEach((p, i) => c[i ? "lineTo" : "moveTo"](...P(...p))); c.closePath(); c.fillStyle = "#fff"; c.fill();
+    const near = (x, y) => r.walls.some(q => q.some((a, i) => { const b = q[i + 1]; if (!b) return false; const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(a[0] + t * dx - x, a[1] + t * dy - y) < .3; }));
+    c.lineCap = "round"; c.strokeStyle = "rgba(0,0,0,.16)"; for (let i = 0; i < r.floor.length; i++) { const a = r.floor[i], b = r.floor[(i + 1) % r.floor.length], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / .25)); for (let j = 0; j < n; j++) { const p = [a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n], q = [a[0] + (b[0] - a[0]) * (j + 1) / n, a[1] + (b[1] - a[1]) * (j + 1) / n]; if (near((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)) continue; for (let e = 1; e < 13; e++) { c.lineWidth = e * .11 * k; c.beginPath(); c.moveTo(...P(...p)); c.lineTo(...P(...q)); c.stroke(); } } }
+    const uv = fg.attributes.uv, fp = fg.attributes.position; for (let i = 0; i < uv.count; i++) uv.setXY(i, (fp.getX(i) - x0) / w, (-fp.getZ(i) - y0) / h); if (this.fm) { this.fm.alphaMap.dispose(); this.fm.dispose(); } this.fm = std("#34383c", .62, .1, { transparent: true, alphaMap: new T.CanvasTexture(cv) });
+    const f = new T.Mesh(fg, this.fm); f.receiveShadow = true; f.renderOrder = -2; this.room.add(f);
     for (const w of r.walls) { this.room.add(flat(wallGeo(w, .62, [[.5, .56, .6, .5], [.62, .68, .72, .03]]), {})); this.room.add(flat(ribbon(w, .05, .02, () => [.93, .96, .97, .95]), {})); }
     for (const t of r.things) this.room.add(build(t)); this.box = new T.Box3().setFromObject(f);
   }
@@ -174,4 +211,4 @@ class Twin {
   }
   shift = 0;
 }
-try { const t = new Twin(await Neo.load()); window.twin = t; dispatchEvent(new Event("twin")); } catch (e) { console.warn("No 3D here:", e); }
+try { const [n] = await Promise.all([Neo.load(), Person.load()]), t = new Twin(n); window.twin = t; dispatchEvent(new Event("twin")); } catch (e) { console.warn("No 3D here:", e); }

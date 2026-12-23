@@ -9,7 +9,7 @@ import numpy as np
 
 import scene
 import spotter
-from camera_worker import CameraWorker
+from camera_worker import CameraWorker, is_body
 from gridnav import RES, GridMap
 
 
@@ -110,13 +110,34 @@ class PeopleTest(unittest.TestCase):
         p.update(0.0, self.pose, [(2, 0, False)], True, self.none)
         self.assertEqual(p.show(), [])                                   # once can be a mistake
         for k in range(1, 6):
-            p.update(k * .2, self.pose, [(2, .1 * k, k == 5)], True, self.none)
+            p.update(k * .2, self.pose, [(2, .1 * k, k > 3)], True, self.none)
         a = p.show()
         self.assertEqual((len(a), a[0]["hand"]), (1, True))
-        self.assertGreater(a[0]["v"], .2)
         for k in range(1, 9):                                             # in view and no longer there
             p.update(1 + k * .2, self.pose, [], True, self.none)
         self.assertEqual(p.show(), [])
+
+    def test_who_stands_stands_still_and_who_walks_walks(self):
+        for hz, noise in ((5, .12), (12, .15)):
+            r, p, X = np.random.default_rng(1), scene.People(), []
+            for k in range(20 * hz):
+                p.update(k / hz, self.pose, [(2.5 + r.normal(0, noise), .3 + r.normal(0, noise / 3), False)], True, self.none)
+                if k > 3 * hz:
+                    X.append([p.show()[0][n] for n in ("x", "y", "a", "v")])
+            X = np.array(X)
+            self.assertLess(np.abs(np.diff(X[:, :2], axis=0)).sum() / 17, .03, hz)            # m of wandering about per second
+            self.assertEqual((np.ptp(X[:, 2]), X[:, 3].max()), (0, 0))                         # never turns, never steps
+            self.assertLess(abs(X[:, 0].mean() - 2.5), .12)
+            p, X = scene.People(), []
+            for k in range(6 * hz):                                                            # walks across at 1 m/s
+                p.update(k / hz, self.pose, [(3 + r.normal(0, noise), -3 + k / hz + r.normal(0, noise / 3), False)], True, self.none)
+                if k > 3 * hz:
+                    q = p.show()[0]
+                    X.append([q["x"], q["y"] - (-3 + k / hz), q["a"], q["v"]])
+            X = np.array(X)
+            self.assertLess(np.abs(X[:, 1]).max(), .45)
+            self.assertLess(np.abs(X[:, 2] - math.pi / 2).max(), .5)
+            self.assertTrue((X[-hz:, 3] > .6).all() and (X[:, 3] < 1.4).all(), X[:, 3])
 
     def test_the_lidar_keeps_somebody_behind_him(self):
         p = scene.People()
@@ -130,11 +151,44 @@ class PeopleTest(unittest.TestCase):
             p.update(6.4 + k * .2, back, [], True, self.none)
         self.assertEqual(p.show(), [])
 
+    def test_the_lidar_follows_somebody_who_walks_out_of_view(self):
+        r, p = np.random.default_rng(2), scene.People()
+
+        def legs(x, y):
+            a = r.uniform(0, 2 * math.pi, 14)
+            q = np.c_[x + .17 * np.cos(a), y + .17 * np.sin(a)]
+            return q[np.hypot(*q.T) < math.hypot(x, y) + .03] + r.normal(0, .02, (int((np.hypot(*q.T) < math.hypot(x, y) + .03).sum()), 2))
+        for k in range(12):
+            p.update(k * .15, self.pose, [(1.8, 0, False)], True, legs(1.8, 0))
+        n = p.show()[0]["id"]
+        for k in range(12, 60):                                            # around him at 1 m/s, to his back; no camera
+            a = max(0.0, (k - 14) * .15 / 1.8)
+            x, y = 1.8 * math.cos(min(a, 2.4)), 1.8 * math.sin(min(a, 2.4))
+            p.update(k * .15, self.pose, [], True, legs(x, y))
+            q = p.show()
+            self.assertEqual([v["id"] for v in q], [n], k)
+            self.assertLess(math.hypot(q[0]["x"] - x, q[0]["y"] - y), .75, k)              # setting off costs half a second
+        self.assertLess(math.hypot(q[0]["x"] - x, q[0]["y"] - y), .2)
+        self.assertEqual(q[0]["v"], 0)
+
     def test_two_people_stay_two(self):
         p = scene.People()
         for k in range(5):
             p.update(k * .2, self.pose, [(2, .5, False), (2, -.6, False)], True, self.none)
         self.assertEqual(len({q["id"] for q in p.show()}), 2)
+
+
+class MoreTest(unittest.TestCase):
+    def test_one_person_is_one(self):
+        p = scene.People()
+        for k in range(8):
+            p.update(k * .2, (0.0, 0.0, 0.0), [(2.0, 0.0, False)] + ([(2.95, 0.0, False)] if k == 2 else [(2.1, 0.1, False)] if k > 4 else []), True, np.zeros((0, 2)))
+        self.assertEqual(len(p.show()), 1)
+
+    def test_a_sofa_he_can_see_into(self):
+        g = world([(2.0, 4.0, 2.7, 2.8), (2.0, 2.1, 2.7, 3.7), (3.9, 4.0, 2.7, 3.7)])      # an outline with a gap to the wall, its inside seen
+        r = scene.room(g, g.pose)
+        self.assertEqual([(t["k"], round(t["x"])) for t in r["things"]], [("object", 3)])
 
 
 class SceneTest(unittest.TestCase):
@@ -149,6 +203,36 @@ class SceneTest(unittest.TestCase):
         d = s.json(0)
         self.assertEqual(([p["x"] for p in d["people"]], d["room"]["things"]), ([3.1], []))
 
+
+    def test_a_chair_does_not_keep_somebody(self):
+        s, g = scene.Scene(), world(posts=[(3, 2), (3.45, 2), (3, 2.45), (3.45, 2.45)], pose=(1.0, 2.2, 0.0))
+        hit = [[2.0, -.2], [2.45, -.2], [2.0, .25], [2.45, .25]]
+        for k in range(4):
+            s.look(-5.0 + k, g, hit)
+        self.assertEqual([t["k"] for t in s.json(0)["room"]["things"]], ["chair"])
+        for k in range(1, 7):
+            s.look(k * .2, g, hit, dict(t=k, seen=[(0.0, 1.6, False)]))
+        self.assertEqual(len(s.json(0)["people"]), 1)
+        for k in range(7, 20):
+            s.look(k * .2, g, hit, dict(t=k, seen=[]))
+        self.assertEqual(s.json(0)["people"], [])
+
+    def test_somebody_behind_his_back_stays_somebody(self):
+        s, g = scene.Scene(), world([(2.85, 3.15, 1.85, 2.15)], pose=(1.0, 2.0, 0.0))
+        for k in range(12):
+            s.look(k * .3, g, None, dict(t=k, seen=[(0.0, 1.6, False)]))
+        g.pose = (1.0, 2.0, math.pi)                                       # turns round: no camera, no LiDAR there
+        for k in range(12, 40):
+            s.look(k * .3, g, None, dict(t=k, seen=[]))
+        d = s.json(0)
+        self.assertEqual((len(d["people"]), d["room"]["things"]), (1, []))
+
+    def test_a_plant_behind_a_sofa_is_not_on_it(self):
+        n, sofa = scene.Names(), [dict(k="object", x=2.0, y=3.0, a=0.0, l=2.1, w=1.0, sure=True)]
+        for k in (0.0, 1.0, 2.0):
+            n.add(k, "sofa", 2.0, 2.8, 1.8)
+            n.add(k, "plant", 1.2, 2.7)
+        self.assertEqual([t["k"] for t in n.onto(sofa)], ["sofa"])
 
     def test_a_table_stays_a_table(self):
         L, s = [(2.5, 1), (3.9, 1), (2.5, 1.8), (3.9, 1.8)], scene.Scene()
@@ -188,6 +272,7 @@ class CameraTest(unittest.TestCase):
         w.watch_t, w._watched, w.det_ms, w.tracker = -1e9, 0.0, 0.0, Mock(state="", msg="")
         w.cam = Mock(fx=600.0, cx=320.0, points_ground=lambda d: np.zeros((0, 3), np.float32), depth_at_box=lambda d, b: 2.0)
         kp = np.zeros((17, 3))
+        kp[5:13, 2] = .9
         w.detector = Mock(return_value=[dict(box=np.array([300, 100, 340, 400.0]), score=.9, kp=kp)])
         img, depth = np.zeros((480, 640, 3), np.uint8), np.zeros((480, 640), np.float32)
         w._process(img, depth, 1.0, False)
@@ -199,6 +284,11 @@ class CameraTest(unittest.TestCase):
         self.assertEqual(len(b["seen"]), 1)
         for k in set(a) - {"seen", "pts", "obs_xy"}:
             self.assertEqual(a[k], b[k], k)
+
+
+    def test_a_plant_is_nobody(self):
+        self.assertTrue(is_body(dict(kp=np.c_[np.zeros((17, 2)), [.9] * 5 + [.1] * 12])))
+        self.assertFalse(is_body(dict(kp=np.c_[np.zeros((17, 2)), [.9, .7, .55] + [.2] * 14])))
 
 
 if __name__ == "__main__":

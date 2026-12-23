@@ -78,6 +78,16 @@ def _furniture(walls, dom, free):
             j, lo, hi, mid = hit
             things.append(dict(k="object", x=mid[0], y=mid[1], a=dom + ax * math.pi / 2, l=hi[ax] - lo[ax], w=hi[1 - ax] - lo[1 - ax]))
             Q = np.vstack([Q[:i + 1], Q[j:]])
+        lo, hi = Q.min(0), Q.max(0)
+        L, S = sorted(hi - lo, reverse=True)
+        if np.hypot(*np.diff(Q, axis=0).T).sum() < .5:                     # a crumb of something he saw one corner of
+            continue
+        if len(Q) > 2 and L < 2.7 and .3 < S < 1.3:                       # the front of something: a sofa the wall is not connected to
+            mid = (lo + hi) / 2 @ B
+            if not free(*mid):
+                w = hi - lo
+                things.append(dict(k="object", x=mid[0], y=mid[1], a=dom + (math.pi / 2 if w[1] > w[0] else 0.0), l=float(L), w=float(S)))
+                continue
         out.append(Q @ B)
     return out, things
 
@@ -136,9 +146,9 @@ def room(grid, pose):
         if len(walls) > 1 and 0 < math.hypot(*(a[-1] - b[0])) < .4:
             walls[k] = np.vstack([a, b[:1]])
 
-    def free_at(x, y, r=1):                                            # seen, and nothing there
+    def free_at(x, y, r=1):                                            # floor that he can walk to: not what he sees inside a hollow outline
         i, j = int((x - grid.ox) / RES) - i0, int((y - grid.oy) / RES) - j0
-        a = free[max(i - r, 0):i + r + 1, max(j - r, 0):j + r + 1]
+        a = here[max(i - r, 0):i + r + 1, max(j - r, 0):j + r + 1]
         return bool(a.size and a.all())
     walls, against = _furniture(walls, dom, free_at)
 
@@ -165,8 +175,10 @@ def room(grid, pose):
     for t in against:                                                  # the floor goes on under it
         b = cv2.boxPoints((((t["x"] - grid.ox) / RES - i0, (t["y"] - grid.oy) / RES - j0), (t["l"] / RES + 1, t["w"] / RES + 1), math.degrees(t["a"])))
         cv2.fillPoly(inside, [np.round(b[:, ::-1]).astype(np.int32)], 1)
-    edge = max(cv2.findContours(inside, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)
-    return dict(floor=m(cv2.approxPolyDP(edge, 1.2, True)), walls=walls, things=things + against + legs(posts, seen=free_at), dom=dom, seen=free_at)
+    soft = cv2.morphologyEx(inside, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)))      # rays through gaps leave spikes: not a floor plan
+    cs = cv2.findContours(soft if soft.any() else inside, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
+    edge = max(cs, key=cv2.contourArea)
+    return dict(floor=m(cv2.approxPolyDP(edge, 1.8, True)), walls=walls, things=things + against + legs(posts, seen=free_at), dom=dom, seen=free_at)
 
 
 def legs(posts, tol=0.13, seen=lambda x, y: True):
@@ -213,43 +225,94 @@ class People:
         if seen_new:
             left = list(self.list)
             for x, y, hand in seen:
-                p = min(left, key=lambda q: math.hypot(q["x"] - x, q["y"] - y), default=None)
-                if p is not None and math.hypot(p["x"] - x, p["y"] - y) < 0.9:
+                p = min(left, key=lambda q: math.hypot(q["fx"] - x, q["fy"] - y), default=None)
+                if p is not None and math.hypot(p["fx"] - x, p["fy"] - y) < 0.9:
                     left.remove(p)
-                    g = 0.5
-                    vx, vy = (x - p["x"]) / max(now - p["seen"], .05), (y - p["y"]) / max(now - p["seen"], .05)
-                    p.update(x=p["x"] + g * (x - p["x"]), y=p["y"] + g * (y - p["y"]), v=.7 * p["v"] + .3 * min(2.0, math.hypot(vx, vy)))
-                    if p["v"] > .25:
-                        p["a"] = math.atan2(vy, vx)
+                    self._measure(p, x, y, now)
                     p["hits"] += 1
                 else:
                     self.n += 1
-                    p = dict(id=self.n, x=x, y=y, v=0.0, a=math.atan2(pose[1] - y, pose[0] - x), hits=1)
+                    p = dict(id=self.n, x=x, y=y, fx=x, fy=y, vx=0.0, vy=0.0, tm=now, v=0.0, a=math.atan2(pose[1] - y, pose[0] - x), hits=1, walks=False, fast=0, up=0.0)
                     self.list.append(p)
-                p.update(seen=now, near=now, hand=bool(hand))
+                p.update(seen=now, near=now)
+                p["up"] += (float(hand) - p["up"]) * .45
         for p in self.list:
+            self._show(p, dt)
             if now - p["seen"] < .4:
                 continue
-            p["v"] *= .8
-            p["hand"] = False
-            d = np.hypot(pts[:, 0] - p["x"], pts[:, 1] - p["y"]) if len(pts) else np.zeros(0)
-            c = pts[d < .4] if len(pts) else pts
-            if len(c) >= 3:
+            p["up"] *= .9
+            # out of the camera's view: the LiDAR follows the legs, also when they walk
+            t = min(1.0, max(0.0, now - p["tm"]))
+            px, py = p["fx"] + p["vx"] * t, p["fy"] + p["vy"] * t
+            c = pts[np.hypot(pts[:, 0] - px, pts[:, 1] - py) < .5] if len(pts) else pts
+            if len(c) >= 3 and t >= .08:
+                m = np.median(c, axis=0)
+                c = c[np.hypot(*(c - m).T) < .35]
+                u = m - pose[:2]
+                m = c.mean(0) + .08 * u / max(float(np.hypot(*u)), .3)               # it sees the near side of the legs
                 p["near"] = now
-                step = np.clip(c.mean(0) - (p["x"], p["y"]), -1.2 * dt, 1.2 * dt)
-                p["x"], p["y"] = p["x"] + float(step[0]), p["y"] + float(step[1])
+                self._measure(p, float(m[0]), float(m[1]), now, .3)
+            elif t > .5:
+                p["vx"], p["vy"] = p["vx"] * .8, p["vy"] * .8
         keep = []
         for p in self.list:
-            r, b = math.hypot(p["x"] - pose[0], p["y"] - pose[1]), wrap(math.atan2(p["y"] - pose[1], p["x"] - pose[0]) - pose[2])
+            r, b = math.hypot(p["fx"] - pose[0], p["fy"] - pose[1]), wrap(math.atan2(p["fy"] - pose[1], p["fx"] - pose[0]) - pose[2])
             looks = abs(b) < FOV and .6 < r < SEES
-            there = now - p["near"] < (.8 if looks else 2.5)                    # the LiDAR still has something at this place
+            there = now - p["near"] < (.8 if looks else 1.3) or not looks and now - p.get("kept", -1e9) < 2.5                    # the LiDAR still has something at this place
             wait = 1.2 if p["hits"] < 3 or not there else 30.0 if looks else 60.0
             if now - p["seen"] <= max(wait, 1.2):
                 keep.append(p)
-        self.list = keep
+        keep.sort(key=lambda p: p["id"])
+        self.list = []
+        for p in keep:                                                     # nobody stands in somebody
+            o = next((q for q in self.list if math.hypot(q["fx"] - p["fx"], q["fy"] - p["fy"]) < .42), None)
+            if o is None:
+                self.list.append(p)
+            else:
+                o.update(seen=max(o["seen"], p["seen"]), near=max(o["near"], p["near"]), hits=max(o["hits"], p["hits"]))
+
+    @staticmethod
+    def _measure(p, x, y, now, gain=.38):
+        """Position and speed from noisy distances: the depth of a person jumps by 10-20 cm from picture to picture."""
+        dt = min(1.0, max(.05, now - p["tm"]))
+        p["tm"] = now
+        px, py = p["fx"] + p["vx"] * dt, p["fy"] + p["vy"] * dt
+        rx, ry = x - px, y - py
+        p["fx"], p["fy"] = px + gain * rx, py + gain * ry
+        k = gain * .22 / max(dt, .15)
+        p["vx"], p["vy"] = p["vx"] + k * rx, p["vy"] + k * ry
+        v = math.hypot(p["vx"], p["vy"])
+        p["fast"] = p["fast"] + 1 if v > .34 else 0
+        if p["fast"] >= 2:
+            p["walks"] = True
+        elif v < .2:
+            p["walks"] = False
+
+    @staticmethod
+    def _show(p, dt):
+        """What the app gets: somebody who stands, stands still. Only a real walk moves and turns the figure."""
+        ex, ey = p["fx"] - p["x"], p["fy"] - p["y"]
+        e, v = math.hypot(ex, ey), math.hypot(p["vx"], p["vy"])
+        if p["walks"]:
+            g = 1 - math.exp(-7 * dt)
+            p["x"], p["y"] = p["x"] + p["vx"] * dt + ex * g, p["y"] + p["vy"] * dt + ey * g
+            turn = wrap(math.atan2(p["vy"], p["vx"]) - p["a"])
+            p["a"] = wrap(p["a"] + max(-3.0 * dt, min(3.0 * dt, turn * min(1.0, 5 * dt))))
+            p["v"] += (v - p["v"]) * min(1.0, 4 * dt)
+        else:
+            step = 0.0 if e < .12 else min(e - .1, (.12 if e < .5 else .8) * dt)      # slowly to the average, no steps on the spot
+            if e > 0:
+                p["x"], p["y"] = p["x"] + ex / e * step, p["y"] + ey / e * step
+            p["v"] = 0.0
 
     def show(self):
-        return [dict(id=p["id"], x=round(p["x"], 2), y=round(p["y"], 2), a=round(p["a"], 2), v=round(p["v"], 2), hand=p["hand"]) for p in self.list if p["hits"] >= 2]
+        return [dict(id=p["id"], x=round(p["x"], 2), y=round(p["y"], 2), a=round(p["a"], 2), v=round(p["v"], 2), hand=p["up"] > .5) for p in self.list if p["hits"] >= 3]
+
+
+def inside(p, t, more=.05):
+    """Is the point p on the footprint of t?"""
+    c, s, u, v = math.cos(t["a"]), math.sin(t["a"]), p["x"] - t["x"], p["y"] - t["y"]
+    return abs(c * u + s * v) < t["l"] / 2 + more and abs(c * v - s * u) < t["w"] / 2 + more
 
 
 # ------------------------------------------------------------ names from the object model
@@ -272,7 +335,7 @@ class Names:
             self.list = (self.list + [dict(k=kind, x=x, y=y, n=1, t=now, w=wide, sofa=sofa)])[-80:]
         self.list = [s for s in self.list if s["n"] >= 2 or now - s["t"] < 30]
 
-    def onto(self, things, walls=(), dom=0.0):
+    def onto(self, things, walls=(), dom=0.0, free=lambda x, y: False):
         """The names on the shapes of the LiDAR; what the LiDAR has no shape for stands there in its usual size."""
         things, extra = [dict(t) for t in things], []
 
@@ -293,7 +356,8 @@ class Names:
                 if t["w"] > t["l"]:
                     t["l"], t["w"], t["a"] = t["w"], t["l"], t["a"] + math.pi / 2
                 t["l"], t["w"] = max(t["l"], .7 * L), max(t["w"], .7 * W)      # the LiDAR sees only its front
-            elif not any(math.hypot(q["x"] - s["x"], q["y"] - s["y"]) < .5 for q in things + extra):
+            elif not any(inside(s, q) for q in things if q["k"] not in ("object", "post", "table")) and not any(math.hypot(q["x"] - s["x"], q["y"] - s["y"]) < (1.3 if q["k"] == "sofa" and s["k"] in ("sofa", "chair") else .5) for q in things + extra) and \
+                    not all(free(s["x"] + i, s["y"] + j) for i, j in ((0, 0), (.25, 0), (-.25, 0), (0, .25), (0, -.25))):      # the LiDAR looks right through it: a mistake
                 extra.append(dict(k=s["k"], x=s["x"], y=s["y"], a=0.0, l=SIZE[s["k"]][0], w=SIZE[s["k"]][1], named=True, sofa=s["sofa"]))
         seats = [t for t in extra if t["k"] in ("chair", "sofa")]
         for a, b in itertools.combinations(seats, 2):                  # both ends of one sofa
@@ -344,14 +408,18 @@ class Scene:
         c, s = math.cos(pose[2]), math.sin(pose[2])
         return pose[0] + c * fwd - s * left, pose[1] + s * fwd + c * left
 
-    def look(self, now, grid, pts=None, snap=None, cam_x=0.3, spots=None):
-        """pts: LiDAR obstacles now, robot coordinates. snap: camera_worker's last picture. spots: spotter's last result."""
+    def look(self, now, grid, pts=None, snap=None, cam_x=0.3, spots=None, was=None):
+        """pts: LiDAR obstacles now, robot coordinates. snap: camera_worker's last picture. spots: spotter's last result.
+        was(time): where Neo stood when a picture was taken. While he turns, 0.15 s late means somebody jumps by 20 cm."""
         with self.lock:
             pose = grid.pose
             if pose is None:
                 return None
             if pts is not None and len(pts):
-                p = np.asarray(pts, float)
+                p = np.asarray(pts, float)[:, :2]
+                p = p[np.hypot(p[:, 0], p[:, 1]) < 6]
+                if len(p) > 6000:
+                    p = p[::len(p) // 6000 + 1]
                 w = np.stack(self.at(pose, p[:, 0], p[:, 1]), 1)
             else:
                 w = np.zeros((0, 2))
@@ -359,11 +427,12 @@ class Scene:
             seen = []
             if new:
                 self.cam_t = snap["t"]
-                seen = [self.at(pose, cam_x + d, d * math.tan(a)) + (h,) for a, d, h in snap["seen"] if d is not None and d < 6]
+                then = was(snap["t"]) if was is not None else None
+                seen = [self.at(then or pose, cam_x + d, d * math.tan(a)) + (h,) for a, d, h in snap["seen"] if d is not None and d < 6]
                 if self.room is not None:                              # nobody stands in the wall: that was the distance of something behind
                     f = self.room["floor"].astype(np.float32).reshape(-1, 1, 2)
                     seen = [q for q in seen if cv2.pointPolygonTest(f, (float(q[0]), float(q[1])), True) > -.15]
-            self.people.update(now, pose, seen, new, w)
+            self.people.update(now, pose, seen, new, self._loose(w))
             if spots is not None and spots["t"] != self.spot_t:
                 self.spot_t = spots["t"]
                 for k, a, d, wide in spots["list"]:
@@ -372,12 +441,31 @@ class Scene:
                 self.t, r = now, room(grid, pose)
                 if r is not None:
                     self.room = r
+                    for p in self.people.list:                             # behind his back the LiDAR is blind too: what stood there on the map still stands there
+                        if p["v"] == 0 and now - p["seen"] < 40 and any(t["k"] in ("object", "post") and math.hypot(t["x"] - p["x"], t["y"] - p["y"]) < .45 for t in r["things"]):
+                            p["kept"] = now
                     r["things"] = self._keep(self._sure(r["things"], w), r["seen"])
                     out = dict(floor=np.round(r["floor"], 2).tolist(), walls=[np.round(q, 2).tolist() for q in r["walls"]],
-                               things=[dict(k=t["k"], **{n: round(float(t[n]), 2) for n in ("x", "y", "a", "l", "w")}) for t in self._no_people(self.names.onto(r["things"], r["walls"], r["dom"]))])
+                               things=[dict(k=t["k"], **{n: round(float(t[n]), 2) for n in ("x", "y", "a", "l", "w")}) for t in self._no_people(self.names.onto(r["things"], r["walls"], r["dom"], r["seen"]))])
                     if out != self.made:
                         self.made, self.key = out, self.key + 1
             return pose
+
+    def _loose(self, pts):
+        """LiDAR points that can be somebody's legs: not the furniture and the walls. A chair must not keep a person there who walked past it."""
+        if self.room is None or not len(pts):
+            return pts
+        ok = np.ones(len(pts), bool)
+        for t in self.made["things"] if self.made is not None else ():
+            if t["k"] in ("object", "post"):
+                continue
+            c, s, u, v = math.cos(t["a"]), math.sin(t["a"]), pts[:, 0] - t["x"], pts[:, 1] - t["y"]
+            ok &= ~((np.abs(c * u + s * v) < t["l"] / 2 + .2) & (np.abs(c * v - s * u) < t["w"] / 2 + .2))
+        for P in self.room["walls"]:
+            a, d = P[:-1], np.diff(P, axis=0)
+            k = np.clip(((pts[:, None] - a) * d).sum(2) / np.maximum((d * d).sum(1), 1e-9), 0, 1)
+            ok &= np.hypot(*(pts[:, None] - a - k[..., None] * d).transpose(2, 0, 1)).min(1) > .2
+        return pts[ok]
 
     def _sure(self, things, pts, looks=3):
         """People who walk by leave traces on the map. A thing counts when the LiDAR found it there in several looks."""
@@ -414,7 +502,7 @@ class Scene:
         """Somebody who stands still is an obstacle on the map too, but not furniture."""
         things = [t for t in things if t.get("named") or t.get("sure", True)]
         return [t for t in things if t["k"] not in ("object", "post", "chair") or t.get("named") or
-                all(math.hypot(t["x"] - p["x"], t["y"] - p["y"]) > .5 for p in self.people.list if p["hits"] >= 2)]
+                all(math.hypot(t["x"] - p["x"], t["y"] - p["y"]) > .6 for p in self.people.list if p["hits"] >= 2)]
 
     def json(self, have):
         """The room only when the app does not have it yet."""

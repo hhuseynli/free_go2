@@ -34,6 +34,7 @@ import os
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import argparse
+import collections
 import json
 import copy
 import math
@@ -226,7 +227,7 @@ class Controller:
             self.cam = CameraWorker(args, self.log, sim=getattr(args, "sim", False))
             if not self.cam.ok:
                 self.cam = None
-        self.scene, self.spotter = Scene(), None
+        self.scene, self.spotter, self.trace, self.scan_xy = Scene(), None, collections.deque(maxlen=80), None
         if self.cam is not None and not getattr(args, "sim", False):
             from spotter import Spotter
             self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, lambda: self.grid.pose)
@@ -735,6 +736,16 @@ class Controller:
         path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None else None
         return self.grid.render(path, g.goal, charger=self.pad.pose)
 
+    def _was(self, t):
+        """Where it stood at time t (time.time()): the camera's pictures are a moment old."""
+        T = list(self.trace)
+        for (ta, a), (tb, b) in zip(T, T[1:]):
+            if ta <= t <= tb:
+                k = (t - ta) / max(tb - ta, 1e-6)
+                d = (b[2] - a[2] + math.pi) % (2 * math.pi) - math.pi
+                return a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1]), a[2] + k * d
+        return None
+
     def scene_json(self, have=0, me=False):
         """For the app: what is around Neo, Neo himself with his joints, his way. All in map metres. me: only himself, no camera work."""
         now = time.monotonic()
@@ -746,12 +757,11 @@ class Controller:
             self.cam.watch()
         if self.spotter is not None:
             self.spotter.watch()
-        with self.lock:
-            pts = self.status.get("pts")
+        pts = self.scan_xy
         snap = self.cam.latest()[0] if self.cam is not None and self.cam.latest() is not None else None
         if getattr(self.args, "sim", False) and hasattr(self.robot, "visitor"):
             snap = self.robot.visitor()
-        pose = self.scene.look(now, self.grid, pts, snap, getattr(self.args, "cam_x", 0.3), self.spotter.last if self.spotter is not None else None)
+        pose = self.scene.look(now, self.grid, pts, snap, getattr(self.args, "cam_x", 0.3), self.spotter.last if self.spotter is not None else None, self._was)
         out, h, g, pad = self.scene.json(have), self.home, self.gw, self.pad.pose
         path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None and self.state in ("WANDER", "LIFE") else None      # an old way is no way
         out.update(pose=None if pose is None else [round(float(v), 3) for v in pose[:3]], q=q, state=self.state,
@@ -812,7 +822,10 @@ class Controller:
         self.moving = False
 
     def _update_status(self, now, state, info, notes, cmd, obs, remote, sport_mode, resume_at, cam_snap=None):
+        if self.grid.pose is not None:
+            self.trace.append((time.time(), tuple(self.grid.pose[:3])))
         xy = obs.xy
+        self.scan_xy = xy                                  # all of it: legs are only a few points among those of the walls
         if len(xy) > 600:
             xy = xy[np.random.choice(len(xy), 600, replace=False)]
         xy = xy[np.hypot(xy[:, 0], xy[:, 1]) < 4.5] if len(xy) else xy
@@ -1871,7 +1884,7 @@ PHONE = {              # the phone app: only these files are served
     "/app.css": ("phone/app.css", "text/css; charset=utf-8"), "/app.js": ("phone/app.js", "text/javascript; charset=utf-8"),
     "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("phone/manifest.webmanifest", "application/manifest+json"),
-    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"),
+    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"), "/human.bin": ("phone/human.bin", "application/octet-stream"),
     **{"/%s.webp" % n: ("phone/%s.webp" % n, "image/webp") for n in ("logo", "scene", "neo-stand")},
     "/font-latin.woff2": ("phone/font-latin.woff2", "font/woff2"), "/font-latin-ext.woff2": ("phone/font-latin-ext.woff2", "font/woff2"),
     **{"/icon-%s.png" % n: ("phone/icon-%s.png" % n, "image/png") for n in ("180", "192", "512", "maskable")},
