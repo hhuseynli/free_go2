@@ -155,7 +155,9 @@ cd ~/free_go2/go2_brain
 
 - The introduction is `intro*.wav` in `sounds/` (about 15 s, at most 25 s). It plays after the card was taken.
 - Nobody gets two cards: strangers are told apart by the colours they wear, for 20 minutes, in memory only.
-- Faces: `faces.py --get-models`, then `--enroll NAME --consent`. Only with written consent. Stored in `go2_brain/faces/` on the Jetson, not in git.
+- After a greeting he stands still up to 8 s while somebody is within 1.5 m, so that people can stroke him (`PET_S` in `greet.py`).
+- Faces: YOLO (the pose model that finds people) finds eyes and nose, SFace says who it is; works with the Jetson's OpenCV 4.1. On public pictures (LFW)
+  as exact as OpenCV's own face finder: 99.4 %. `faces.py --get-models`, then `--enroll NAME --consent`. Only with written consent. Stored in `go2_brain/faces/` on the Jetson, not in git.
 
 ## Speaking to Neo
 

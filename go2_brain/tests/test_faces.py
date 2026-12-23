@@ -66,6 +66,48 @@ class BookTest(unittest.TestCase):
         self.assertEqual(f.answer(), "unclear")
 
 
+class YoloFaceTest(unittest.TestCase):
+    def person(self, eyes=40., turn=0., at=(300., 200.), sure=.9):
+        """Key points of somebody whose head is tilted by turn."""
+        k = np.zeros((17, 3))
+        q = (faces.PLACE - faces.PLACE.mean(0)) * eyes / 35.24
+        c, s = np.cos(turn), np.sin(turn)
+        k[[2, 1, 0], :2] = q @ np.array([[c, s], [-s, c]]) + at
+        k[:, 2] = sure
+        return dict(kp=k, box=np.array([200., 100., 400., 470.]))
+
+    def test_the_face_comes_out_upright(self):
+        import cv2
+        img = np.zeros((480, 640, 3), np.uint8)
+        p = self.person(turn=.4)
+        for i, col in ((2, (255, 0, 0)), (1, (0, 255, 0)), (0, (0, 0, 255))):
+            cv2.circle(img, tuple(int(round(v)) for v in p["kp"][i, :2]), 5, col, -1)
+        face, eyes = faces.align(img, p["kp"])
+        self.assertAlmostEqual(eyes, 40, delta=.5)
+        for (x, y), ch in zip(faces.PLACE, (0, 1, 2)):                     # right eye, left eye, nose where SFace wants them
+            self.assertGreater(face[int(round(y)), int(round(x)), ch], 150)
+
+    def test_too_small_or_from_the_side_is_no_face(self):
+        img = np.zeros((480, 640, 3), np.uint8)
+        self.assertIsNone(faces.align(img, self.person(eyes=15)["kp"]))
+        self.assertIsNone(faces.align(img, self.person(sure=.3)["kp"]))
+        self.assertIsNone(faces.find(img, [], None))
+
+    def test_the_nearest_face_and_a_second_look_that_finds_nothing(self):
+        img = np.zeros((480, 640, 3), np.uint8)
+        img[:, 320:] = 200
+        both = [self.person(25, at=(100., 200.)), self.person(60, at=(480., 200.))]
+        self.assertGreater(faces.find(img, both, lambda q: []).mean(), 150)
+
+    def test_the_worker_keeps_going_when_faces_fail(self):
+        from camera_worker import CameraWorker
+        w = CameraWorker.__new__(CameraWorker)
+        w.log, w.detector = Mock(), Mock(side_effect=RuntimeError("x"))
+        w.want_face()
+        w._keep_face(np.zeros((480, 640, 3), np.uint8), [self.person()], 1.)
+        self.assertEqual((w.face[1], w.log.call_count), (None, 1))
+
+
 class WhoGetsACardTest(Base):
     meet = _G.meet
     sounds = _G.sounds

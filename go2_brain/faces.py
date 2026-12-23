@@ -3,7 +3,7 @@
 Known people. Runs on the Jetson CPU, needs no network. Never moves the robot.
 
 Only people who agreed in writing are stored (name, date, 128 numbers per picture; no pictures). Everybody else is "new" and
-nothing about their face is kept. Models: YuNet (MIT) and SFace (Apache 2.0) from OpenCV; both may be used commercially.
+nothing about their face is kept. YOLO (the pose model that finds people) finds eyes and nose, SFace (Apache 2.0, OpenCV zoo) tells who it is.
 
     python3 faces.py --get-models                       # once, needs internet
     python3 faces.py --enroll "Leyla" --consent         # stands 1-1.5 m in front of the robot's nose, looks at it
@@ -23,12 +23,12 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS = os.path.join(HERE, "models")
 BOOK = os.path.join(HERE, "faces", "people.json")
-DET, REC = "face_detection_yunet_2023mar.onnx", "face_recognition_sface_2021dec.onnx"
-URLS = {DET: "https://huggingface.co/opencv/face_detection_yunet/resolve/main/" + DET,
-        REC: "https://huggingface.co/opencv/face_recognition_sface/resolve/main/" + REC}
-SAME = 0.40              # cosine; OpenCV gives 0.363 for this model. Higher: rather "new" than the wrong name
-MIN_PX = 55              # narrower faces cannot be told apart
-MIN_PX_SMALL = 45        # the same for the 640 wide picture of the depth camera: sharper per pixel, and the face looks into it
+REC = "face_recognition_sface_2021dec.onnx"
+URLS = {REC: "https://huggingface.co/opencv/face_recognition_sface/resolve/main/" + REC}
+SAME = 0.46              # cosine. 20 known people, 898 strangers (LFW, small faces): 0 strangers taken for somebody; at 0.40 it was 10
+MIN_EYES = 20.0          # pixels between the eyes; smaller faces cannot be told apart (front camera: about 3.5 m)
+SURE = 0.5               # YOLO must see both eyes and the nose: no faces from the side
+PLACE = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366]])      # where SFace wants them
 
 
 class Book:
@@ -70,30 +70,64 @@ class Book:
         return (best[1], best[0]) if best[0] >= SAME else (None, best[0])
 
 
-class Reader:
-    """BGR picture -> face vector of the biggest face, or None."""
+def align(bgr, kp):
+    """The face, turned upright and scaled as SFace wants it. kp: (17, 3) key points from YOLO pose. -> (112 x 112 picture, pixels between the eyes) or None."""
+    import cv2
+    p = np.asarray(kp, np.float64)[[2, 1, 0]]                    # his right eye, his left eye, nose
+    if p[:, 2].min() < SURE:
+        return None
+    eyes = float(np.hypot(*(p[1, :2] - p[0, :2])))
+    if eyes < MIN_EYES:
+        return None
+    A = np.concatenate([[[x, -y, 1, 0], [y, x, 0, 1]] for x, y, _ in p])
+    a, b, tx, ty = np.linalg.lstsq(A, PLACE.ravel(), rcond=None)[0]
+    return cv2.warpAffine(bgr, np.array([[a, -b, tx], [b, a, ty]], np.float32), (112, 112)), eyes
+
+
+def find(bgr, people, detector):
+    """The biggest face of the people YOLO found -> 112 x 112 picture or None. A second look at the head alone places the eyes better:
+    for a face 2-3 m away 98 instead of 95 of 100 were recognised (LFW, see README)."""
+    best = max(((q[1], p) for p in people for q in [align(bgr, p["kp"])] if q is not None), key=lambda q: q[0], default=None)
+    if best is None:
+        return None
+    eyes, p = best
+    c = np.asarray(p["kp"])[:3, :2].mean(0)
+    x0, y0 = np.maximum((c - 3 * eyes).astype(int), 0)
+    x1, y1 = (c + 3 * eyes).astype(int)
+    head = np.ascontiguousarray(bgr[y0:y1, x0:x1])
+    if min(head.shape[:2]) > 20:
+        near = max((q for p in detector(head) for q in [align(head, p["kp"])] if q is not None), key=lambda q: q[1], default=None)
+        if near is not None and .6 < near[1] / eyes < 1.6:
+            return near[0]
+    return align(bgr, p["kp"])[0]
+
+
+class Embed:
+    """112 x 112 face -> 128 numbers. Runs with the old OpenCV of the Jetson (4.1): about 0.13 s, no graphics card."""
 
     def __init__(self, models=MODELS):
         import cv2
-        self.det = getattr(cv2.FaceDetectorYN, "create", None) or cv2.FaceDetectorYN_create
-        self.det = self.det(os.path.join(models, DET), "", (320, 320), 0.8)
-        self.rec = getattr(cv2.FaceRecognizerSF, "create", None) or cv2.FaceRecognizerSF_create
-        self.rec = self.rec(os.path.join(models, REC), "")
+        self.net = cv2.dnn.readNetFromONNX(os.path.join(models, REC))
 
-    def __call__(self, bgr):
+    def __call__(self, face):
         import cv2
-        k = 960.0 / bgr.shape[1]                       # 1920 wide pictures: half size is enough to find faces
-        small = cv2.resize(bgr, None, fx=k, fy=k) if k < 1 else bgr
-        k = min(k, 1.0)
-        self.det.setInputSize((small.shape[1], small.shape[0]))
-        _, found = self.det.detect(small)
-        if found is None:
+        self.net.setInput(cv2.dnn.blobFromImage(face, 1.0, (112, 112), (0, 0, 0), True))
+        return self.net.forward().ravel().copy()
+
+
+class Eyes:
+    """Faces from camera_worker: it runs YOLO on both cameras anyway."""
+
+    def __init__(self, worker):
+        self.worker, self.t = worker, 0.0
+
+    def grab(self):
+        self.worker.want_face()
+        t, face = self.worker.face
+        if face is None or t == self.t or time.time() - t > .8:
             return None
-        f = max(found, key=lambda q: q[2] * q[3]).copy()
-        if f[2] / k < (MIN_PX if bgr.shape[1] > 1000 else MIN_PX_SMALL):
-            return None
-        f[:14] /= k
-        return self.rec.feature(self.rec.alignCrop(bgr, f)).ravel()
+        self.t = t
+        return face
 
 
 class FaceID:
@@ -138,10 +172,7 @@ class FaceID:
             n = self.n
             try:
                 if self.reader is None:
-                    self.reader = Reader()
-                if self.camera is None:
-                    from dock_vision import FrontCamera
-                    self.camera = FrontCamera()
+                    self.reader = Embed()
                 res = self.look()
             except Exception as e:  # noqa: BLE001  no models, no camera: everybody is new, nothing stops
                 self.log("Faces: {!r}".format(e))
@@ -160,6 +191,7 @@ def main():
     ap.add_argument("--delete", metavar="NAME")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--watch", action="store_true")
+    ap.add_argument("--model", default=os.path.join(MODELS, "yolov8n-pose.engine"))
     a = ap.parse_args()
     book = Book()
     if a.get_models:
@@ -185,10 +217,12 @@ def main():
             top = Camera(cam_up=a.cam_up)
         except Exception as e:  # noqa: BLE001
             print("Depth camera: %s. Stop wander.py first (./run_wander.sh stop). Going on with the front camera." % e)
-        cam, reader, got = FaceEyes(top, front), Reader(), []
+        from perception import PoseDetector
+        cam, yolo, embed, got = FaceEyes(top, front), PoseDetector(a.model), Embed(), []
         while a.watch or len(got) < 12:
             img = cam.grab()
-            v = reader(img) if img is not None else None
+            face = find(img, yolo(img), yolo) if img is not None else None
+            v = embed(face) if face is not None else None
             if a.watch:
                 print("no face" if v is None else "%s  %.2f" % book.match(v), flush=True)
             elif v is not None:

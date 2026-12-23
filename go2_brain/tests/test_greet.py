@@ -66,6 +66,18 @@ class GreetTest(Base):
         self.go(ctl, 5)
         self.assertEqual(ctl.state, "WANDER")
 
+    def test_stands_still_to_be_stroked_but_not_forever(self):
+        for dist, lo, hi in ((.8, 7.5, 9.), (1.8, .5, 2.)):
+            g, t = greet.Greet(0., "near"), 0.
+            while g.phase != "level":
+                t += .1
+                g.step(t, (0., dist))
+            t0 = t
+            while g.active():
+                t += .1
+                self.assertEqual(g.step(t, (0., dist))[0], "stop")
+            self.assertTrue(lo < t - t0 < hi, (dist, t - t0))
+
     def test_card_for_a_raised_hand(self):
         ctl, r = self.meet(1)
         self.go(ctl, 20, lambda: ctl.state != "GREET")
