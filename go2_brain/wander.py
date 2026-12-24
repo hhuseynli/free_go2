@@ -1758,7 +1758,7 @@ class Controller:
         if f is None:
             return {"on": False, "people": [], "job": None, "rev": ""}
         f.new.tidy()
-        out = {"on": True, "rev": f.book.rev, "new_rev": f.new.rev, "job": dict(f.job) if f.job is not None else None}
+        out = {"on": True, "rev": f.book.rev, "new_rev": f.new.rev, "job": dict(f.job) if f.job is not None else None, "learning": f.learning()}
         return out if short else dict(out, people=f.book.list())
 
     def new_faces(self):
@@ -1783,6 +1783,10 @@ class Controller:
             self.greeted.pop(name, None)
             f.changed()
             return None
+        if do == "join":                                            # a new face is somebody he knows: that person agreed already
+            return f.join_new(str(body.get("id")), name)
+        if do == "unlearn":
+            return f.book.unlearn(name)
         if do not in ("add", "edit", "upload", "name"):
             return "Unknown request"
         for q in (name, new) if do == "edit" else (name,):
