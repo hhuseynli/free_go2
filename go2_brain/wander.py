@@ -61,6 +61,7 @@ import measure
 import moods
 import dock_space
 import ears
+import gestures
 import greet
 import neo
 import play
@@ -176,7 +177,7 @@ class Controller:
         self.leave_next = 0.0
         self.play_set = play.Switch(None if getattr(args, "sim", False) else play.PATH)
         self.play, self.play_gen, self.play_rest = None, 0, -1e9      # play.Play during a game; no new one before play_rest
-        self.play_temp = None
+        self.play_temp, self.hail, self.paw_rest = None, gestures.Wave(), -1e9      # hail: somebody waves while he walks about
         self.come = None                   # neo.Come while walking to the person who called
         self.come_gen = 0
         self.spot = greet.Spot()
@@ -449,7 +450,9 @@ class Controller:
         elif pl is not None and pl.active():
             state, cmd, info = "PLAY", "stop", pl.info       # "stop": sent once, if he was moving
             self._play_step(pl, cam_snap, gen, now)
-        elif meeting and now >= resume_at and view is not None and obs.has_lidar and self._meets(cam_snap, now):
+        elif meeting and now >= resume_at and view is not None and obs.has_lidar and self._waves(cam_snap, now):
+            state, cmd, info = "PLAY", "stop", self.play.info
+        elif meeting and now >= resume_at and view is not None and obs.has_lidar and not self.hail.maybe(now) and self._meets(cam_snap, now):
             state, cmd, info = "GREET", "stop", self.greet.info
         elif track and now >= resume_at:
             if lying or (a.need_panel and not panel_ok) or cam_snap is None:
@@ -1095,7 +1098,7 @@ class Controller:
     # ------------------------------------------------------------ working hours
     def _check_work(self, charging, lying, busy, now):
         docked = lying and self.dockrun is not None and self.dockrun.phase == "docked" and not self.off_pad
-        busy = busy or self.args.dry_run or self.track or any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come, self.show, self.greet))
+        busy = busy or self.args.dry_run or self.track or any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come, self.show, self.greet, self.play))
         todo = self.work.step(now, self.roam, charging is True and lying or docked, busy)
         if todo == "start":
             with self.lock:
@@ -1259,6 +1262,8 @@ class Controller:
             self._come_end("My legs are hot", ok=None)
         if self.greet is not None and self.greet.active():
             self._greet_end(now)
+        if self.play is not None and self.play.active():
+            self._play_end(now, "hot")
         if self.show is not None and self.show.active():
             self._show_end(False, stopped=True, now=now)
         self._set_track(False, "motors are hot")
@@ -1665,14 +1670,25 @@ class Controller:
             return "beside the charger"
         return None
 
-    def _play_start(self, person, now):
+    def _waves(self, cam_snap, now):
+        """Somebody waves while he walks about: he waves back. Who he has not greeted yet is greeted after that."""
+        if not self.play_set.on or cam_snap is None:
+            return False
+        if not self.hail.look(now, cam_snap.get("hands")):
+            if self.hail.maybe(now):
+                self.spot.look(now, cam_snap.get("persons") or [])       # its clock runs on: a hand that is only raised does not wait twice
+            return False
+        return now >= self.paw_rest and self._play_start(cam_snap.get("near"), now, wave=True)
+
+    def _play_start(self, person, now, wave=False):
         """-> True when a game begins. person: (angle, distance) of who is in front."""
         if not self.play_set.on:
             return False
         a, d = person if person is not None else (0., None)
-        why = (self._no_play(play.START_ROOM) or ("resting" if now < self.play_rest else None)
+        only = wave and (now - self.spot.last > self.spot.AGAIN_S or now < self.play_rest or d is None or d > play.FAR_M)
+        why = (self._no_play(play.START_ROOM) or ("resting" if now < self.play_rest and not wave else None)
                or ("legs are warm" if self.heat.over is not None and self.heat.over > -play.COOLER else None)
-               or ("nobody in the right place" if d is None or not play.NEAR_M <= d <= play.FAR_M or abs(a) > play.ASIDE else None))
+               or ("nobody in the right place" if d is None or not (play.PAW_M if wave else play.NEAR_M) <= d <= (play.PAW_FAR_M if wave else play.FAR_M) or abs(a) > play.ASIDE else None))
         if why is not None:
             self.log("No game: " + why)
             return False
@@ -1680,9 +1696,9 @@ class Controller:
             up = -math.radians(float(self.cam.cam.pitch_deg()))
         except (AttributeError, TypeError, ValueError):
             up = 0.0
-        self.play, self.play_gen = play.Play(now, up), self.gen
+        self.play, self.play_gen = play.Play(now, up, wave=None if not wave else "only" if only else "play", paw=now >= self.paw_rest), self.gen
         self.play_temp = self._thigh()
-        self.log("Playing with a visitor")
+        self.log("Waving back" if wave else "Playing with a visitor")
         return True
 
     def _thigh(self):
@@ -1696,6 +1712,17 @@ class Controller:
                 return
             if kind == "say":
                 self._play_say(what)
+            elif kind == "do":
+                with self.cmd_lock:
+                    if self.gen != gen or self.args.dry_run:
+                        return
+                    self._level()
+                    self.paw_rest, self.trick_until = now + play.PAW_REST_S, pl.until + 0.5
+                    code = self.robot.action(what)
+                if code != 0:
+                    self.trick_until = 0.0
+                    self.log("The robot did not accept '%s' (code %s)" % (what, code))
+                    pl.skip(now)
             elif kind == "body":
                 if max(abs(what[0]), abs(what[1])) > 0.25:
                     self.trick_until = max(self.trick_until, now + pl.HOLD_S + 0.5)      # leaning that far the LiDAR sees the floor as a wall
@@ -1714,10 +1741,16 @@ class Controller:
     def _play_end(self, now, why, remote=False):
         pl, t = self.play, self._thigh()
         pl.phase = "over"
-        self.play_rest = now + play.REST_S
-        self.trick_until = min(self.trick_until, now + 0.8)
+        self.hail.clear()
+        if not pl.short:                                         # only waved back: whoever it was is greeted now
+            self.play_rest = now + play.REST_S
+            self.spot.met(now)
+        if pl.trick and why not in ("remote", "joystick", "STOP", "hot"):
+            with self.lock:                                      # called in the middle of a trick: first the paw comes down
+                self.busy_until, self.busy_name = max(self.busy_until, pl.until), "Hello"
+        else:
+            self.trick_until = min(self.trick_until, now + 0.8)
         self.life.begin(life.LINGER, now, self.mood.name)
-        self.spot.met(now)
         self._level(remote)
         self.log("Game over after %.0f s: %s%s" % (now - pl.began, why, ", front right thigh %s -> %s deg C" % (self.play_temp, t) if t is not None else ""))
 

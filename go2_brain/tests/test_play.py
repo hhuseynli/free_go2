@@ -66,6 +66,35 @@ class ArmsTest(unittest.TestCase):
         self.assertIsNone(s.look(2., None))
 
 
+class WaveTest(unittest.TestCase):
+    def seen(self, x, fps, secs=2.5, noise=.03, phase=0., seed=1):
+        """x(t): where the raised hand is, in shoulder widths. -> when it was called a wave, or None"""
+        w, rnd, t = gestures.Wave(), random.Random(seed), phase
+        while t < secs:
+            v = x(t)
+            if w.look(t, gestures.read(body("down" if v is None else "up", swing=v or 0., noise=noise, rnd=rnd), t)):
+                return t
+            t += 1 / fps
+        return None
+
+    def test_waving_is_seen_soon(self):
+        for hz in (.8, 1.2, 1.7):
+            for fps in (4, 5, 10):                                  # the front camera makes 4 pictures a second
+                hit = [self.seen(lambda t: .4 * math.sin(2 * math.pi * hz * t), fps, 4., phase=k / 37., seed=k) for k in range(20)]
+                self.assertGreaterEqual(sum(h is not None for h in hit), 18, (hz, fps))
+
+    def test_a_hand_that_goes_up_and_stays_is_no_wave(self):
+        for fps in (4, 10):
+            for k in range(40):
+                self.assertIsNone(self.seen(lambda t: None if t < .5 else min(.5, t - .5) - .3, fps, 6., noise=.05, seed=k))
+
+    def test_maybe_ends(self):
+        w = gestures.Wave()
+        for t in range(3):
+            w.look(t / 5, gestures.read(body("up", swing=t * .3), t / 5))
+        self.assertTrue(w.maybe(.4) and w.maybe(1.1) and not w.maybe(1.4))
+
+
 class PlayBase(Base):
     def visitor(self, dist=1.4, sounds=(), **kw):
         """Somebody in front of him. self.arms: what this person does; self.there; self.dist. He sees them five times a second."""
@@ -83,12 +112,13 @@ class PlayBase(Base):
 
         def latest():
             t = math.floor(self.clock.t * 5) / 5
-            a, b = ARMS[self.arms] if not callable(self.arms) else ARMS[self.arms(t)]
+            arms, swing = self.arms(t) if callable(self.arms) else (self.arms, 0.)
+            a, b = ARMS[arms]
             up = (a == UP) + (b == UP)
             me = (self.angle, self.dist)
             blind = bool(r.body.call_args) and r.body.call_args[0][1] <= greet.LOOK_UP      # nose up the camera sees only the ceiling
             return dict(near=me if self.there else None, persons=[me + (up,)] if self.there else [], pts=None, obs_xy=np.zeros((0, 2)), people=int(self.there), search=None,
-                        ang=None, dist=None, msg="", hands=gestures.read(body(a, b, noise=.03, rnd=self.rnd), t) if self.there and not blind else None), 0.
+                        ang=None, dist=None, msg="", hands=gestures.read(body(a, b, noise=.03, rnd=self.rnd, swing=swing), t) if self.there and not blind else None), 0.
         cam.latest = latest
         ctl._room = lambda: 1.5
         ctl.auto = True
@@ -181,6 +211,80 @@ class CopyTest(PlayBase):
         for roll, pitch, yaw in self.poses(r):
             self.assertTrue(abs(roll) <= .25 and roll <= .19 and -.3 <= pitch <= .05 and abs(yaw) <= .36, (roll, pitch, yaw))
         self.assertEqual(self.poses(r)[-1], (0., 0., 0.))
+
+
+class PawTest(PlayBase):
+    def wave(self, t):
+        return "left", .45 * math.sin(2 * math.pi * 1.1 * t)
+
+    def test_waves_back_then_greets_who_is_new(self):
+        n = 0
+        for k in range(10):                                         # wherever in the wave he looks first
+            ctl, r = self.visitor(dist=2.)
+            self.arms = lambda t: self.wave(t + k / 11.)
+            self.go(ctl, 6, lambda: ctl.state in ("PLAY", "GREET"))
+            n += ctl.state == "PLAY"                                # not taken for somebody who asks for a card
+        self.assertGreaterEqual(n, 9)
+        self.arms = None
+        self.go(ctl, 10, lambda: ctl.state == "GREET")
+        self.assertEqual((r.actions, ctl.state), (["hello"], "GREET"))
+
+    def test_a_raised_hand_still_gets_a_card_soon(self):
+        ctl, r = self.visitor(dist=3.2)
+        t0 = self.clock.t
+        self.arms = lambda t: ("left", min(.5, t - t0) - .3)
+        self.go(ctl, 6, lambda: ctl.state == "GREET")
+        self.assertEqual((ctl.state, ctl.greet.why), ("GREET", "hand"))
+        self.assertLess(self.clock.t - t0, 2.)
+
+    def test_from_far_and_not_all_the_time(self):
+        ctl, r = self.visitor(dist=3.5)
+        self.arms = self.wave
+        self.go(ctl, 20)
+        self.assertEqual(r.actions, ["hello"])
+        self.assertGreater(r.odo, .3)
+
+    def test_in_the_game(self):
+        ctl, r = self.playing()
+        self.arms = self.wave
+        self.go(ctl, 4)
+        self.assertEqual(r.actions, ["hello"])
+        self.go(ctl, 14)
+        self.assertEqual(r.actions, ["hello"])                      # the second time he wiggles
+        self.assertEqual(ctl.state, "PLAY")
+
+    def test_nobody_in_front_of_the_paw(self):
+        ctl, r = self.playing(dist=.8)
+        self.arms = self.wave
+        self.go(ctl, 5)
+        self.assertEqual(r.actions, [])
+        self.assertGreater(r.body.call_count, 3)
+
+    def test_interrupted_with_the_paw_up(self):
+        for how, state in (("stop", "STOPPED"), ("joy", "MANUAL"), ("remote", "REMOTE"), ("name", "ACTION")):
+            ctl, r = self.playing()
+            self.arms = self.wave
+            self.go(ctl, 6, lambda: r.actions)
+            self.arms = None
+            self.go(ctl, .5)
+            if how == "stop":
+                ctl.api("/api/stop", {})
+            elif how == "joy":
+                ctl.api("/api/joy", {"vx": .5})
+            elif how == "remote":
+                r.remote = True
+            else:
+                ctl.api("/api/voice", {"text": "Neo"})
+            self.go(ctl, .2)
+            self.assertEqual((ctl.state, ctl.play.active()), (state, False))
+
+    def test_refused(self):
+        ctl, r = self.playing()
+        r.action = Mock(return_value=3203)
+        self.arms = self.wave
+        self.go(ctl, 4)
+        self.assertEqual(ctl.state, "PLAY")
+        self.assertGreaterEqual(self.clock.t, ctl.play.until - 1.)
 
 
 class SaysTest(PlayBase):

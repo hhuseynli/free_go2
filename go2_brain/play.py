@@ -1,6 +1,7 @@
 """Games with a visitor. Neo stays on the spot, only his body moves. Computes only; wander.py sends the poses and sounds.
 
 Copy me: he does what the arms of the person do, as in a mirror. A hand up: he leans to that side. Both: nose up.
+Waving: he waves back with his paw, once in a while; the next time he wiggles.
 Neo says: after a few of those he turns it round. He shows one, then two, then three poses, the person repeats them with the hands.
 
 For his legs (the front right thigh gets hot first): every pose is short, there is a pause between two, a game has an end and then a rest.
@@ -20,6 +21,7 @@ NEAR_M, FAR_M, ASIDE = .7, 2.3, math.radians(32)     # where somebody has to sta
 START_ROOM, ROOM = .8, .6                            # m around his middle: to begin, and to go on
 CHARGER_M, MIN_SOC, COOLER = 1.2, 30, 3.0            # not beside the charger, not with an empty battery, only this far (deg) below "hot"
 
+PAW_M, PAW_FAR_M, PAW_REST_S = 1.0, 4.0, 30.0        # nobody closer than this in front of his paw; he sees waving up to 4 m; a rest between two
 REST_S = 90.0                                        # after a game: walking about, or meeting people as usual
 INSTEAD = {"play_good": "happy", "play_win": "happy"}                     # as long as that sound is not made. The others are left out
 
@@ -50,7 +52,7 @@ class Switch:
 
 
 class Play:
-    """step() -> list of ("body", pose) and ("say", kind)."""
+    """step() -> list of ("body", pose), ("say", kind) and ("do", trick of the Go2)."""
     MAX_S = 75.0                     # the whole of it, both games
     HOLD_S, PAUSE_S = 2.5, .7        # a pose at most, and level again before the next one
     IDLE_S, GONE_S = 9.0, 3.0        # nobody does anything / nobody is there
@@ -60,7 +62,8 @@ class Play:
     ANSWER_S, SURE_S = 7.0, .8       # for each pose / a wrong one counts when it is held this long
     TURN, TURN_EVERY = .25, 1.2      # rad his body turns after the person, s between two such turns
 
-    def __init__(self, now, camera_up=0.0, rnd=random):
+    def __init__(self, now, camera_up=0.0, rnd=random, wave=None, paw=True):
+        """wave: somebody waved, that is how it began. "only": he waves back and that is all, "play": he goes on playing. paw: he may lift it now."""
         self.rnd, self.camera_up = rnd, camera_up
         self.began = self.seen_t = self.act_t = now
         self.signs = gestures.Signs()
@@ -71,8 +74,15 @@ class Play:
         self.done_sign = None                          # shown already: that hand has to come down first
         self.copied, self.last = [], {}
         self.seq, self.hits, self.length, self.rounds, self.misses, self.ready = [], 0, 1, 0, 0, False
-        self.q, self.until = [], now                   # steps to come: (kind, what, seconds)
-        self.q = [("say", "play_start", 0.)] + self.invite()
+        self.q, self.until, self.trick = [], now, False      # steps to come: (kind, what, seconds). trick: the Go2 does one now
+        self.wave, self.paw, self.pawed, self.short = gestures.Wave(), paw, False, wave == "only"
+        if wave is None:
+            self.q = [("say", "play_start", 0.)] + self.invite()
+        else:
+            self.info = "Waving back"
+            self.q = self.hello()
+            if self.short:
+                self.finish("waved back", now, self.q)
 
     def active(self):
         return self.phase != "over"
@@ -86,6 +96,17 @@ class Play:
         """How he stands and looks at the person: nose down only a little, that would be weight on the front legs."""
         d = self.person[1] if self.person is not None else None
         return 0., min(.05, greet.lean(self.camera_up, d)) if d else 0., self.yaw
+
+    def hello(self):
+        d = self.person[1] if self.person is not None else None
+        if not self.paw or d is not None and d < PAW_M:
+            return self.cheer() + [("body", self.base(), .4)]
+        self.paw, self.pawed = False, True
+        return [("body", (0., 0., 0.), .5), ("do", "hello", 5.0), ("body", self.base(), .6)]
+
+    def skip(self, now):
+        """The robot did not accept the trick."""
+        self.until = now
 
     # ---- Neo says
     def _show(self, now, steps=()):
@@ -115,7 +136,7 @@ class Play:
                 self.finish("two mistakes", now, self.bye())
             else:
                 r, p, y = self.base()
-                self._show(now, [("say", "play_again", 0.)] + [("body", (r, p, y + s * .22), .4) for s in (-1, 1, -1, 1)])      # shakes his head
+                self._show(now, [("say", "play_again", 0.)] + [("body", (r, p, max(-.13, min(.13, y)) + s * .22), .4) for s in (-1, 1, -1, 1)])      # shakes his head
             return
         self.hits += 1
         r, p, y = self.at(sign, 0)
@@ -144,7 +165,7 @@ class Play:
         while self.q and now >= self.until:
             kind, what, secs = self.q.pop(0)
             out.append((kind, what))
-            self.until = now + secs
+            self.until, self.trick = now + secs, kind == "do"
         return out
 
     def finish(self, why, now, steps=()):
@@ -154,11 +175,14 @@ class Play:
 
     def step(self, now, person, hands):
         """person: (angle, distance) or None. hands: gestures.read of that person or None."""
-        sign = self.signs.look(now, hands)
+        sign, waved = self.signs.look(now, hands), self.wave.look(now, hands)
         if person is not None:
             self.seen_t = now
             if person[1] is not None:
                 self.person = person
+        if self.trick and now < self.until:                          # his paw is up: let him finish, the camera shakes anyway
+            self.seen_t = now
+            return []
         close = person is not None and person[1] is not None and person[1] < NEAR_M - .1
         self.close_t = (now if self.close_t is None else self.close_t) if close else None
         if self.phase != "end":
@@ -173,6 +197,10 @@ class Play:
         if self.phase == "end":
             self.phase = "over"
             return []
+        if waved and self.phase == "copy":
+            self.pose, self.done_sign, self.act_t = None, sign, now
+            self.q = self.hello()
+            return self._run(now)
         (self._copy if self.phase == "copy" else self._says)(now, sign)
         return self._run(now)
 

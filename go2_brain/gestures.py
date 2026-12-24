@@ -63,3 +63,52 @@ class Signs:
             self.since = self.new_t if s != self.now else self.since
             self.now, self.seen = s, True
         return self.now
+
+
+class Wave:
+    """Waving: the hand goes from side to side beside the shoulder, three times within two seconds."""
+    LONG_S, WIDE, TIMES = 2.2, .4, 3                      # WIDE: in shoulder widths, about 14 cm
+    FIRST_S, MAYBE_S, WAIT_S = 1.0, .8, 2.6
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.seen, self.raw, self.t = {"left": [], "right": []}, dict.fromkeys(("left", "right"), (-1e9, 0.)), None
+        self.swung_t = self.up_t = self.hand_t = -1e9
+
+    def _swings(self, seen):
+        """[time of each swing, when it is wide enough]"""
+        out, way, end = [], 0, seen[0][1]
+        for t, x in seen[1:]:
+            if way and (x - end) * way > 0:
+                end = x
+            elif abs(x - end) >= self.WIDE:
+                way, end = 1 if x > end else -1, x
+                out.append(t)
+        return out
+
+    def look(self, now, hands):
+        """-> True when somebody waves, once."""
+        if hands is None or hands["t"] == self.t:
+            return False
+        self.t = hands["t"]
+        if hands["swing"]:
+            self.up_t, self.hand_t = now if now - self.hand_t > self.MAYBE_S else self.up_t, now
+        for side, seen in self.seen.items():
+            if side in hands["swing"]:
+                x = hands["swing"][side]
+                seen.append((now, (x + self.raw[side][1]) / 2 if now - self.raw[side][0] < .15 else x))      # many pictures a second: less noise
+                self.raw[side] = now, x
+            seen[:] = [q for q in seen if now - q[0] < self.LONG_S]
+            swings = self._swings(seen) if len(seen) > 1 else []
+            if swings:
+                self.swung_t = max(self.swung_t, swings[-1])
+            if len(swings) >= self.TIMES:
+                self.clear()
+                return True
+        return False
+
+    def maybe(self, now):
+        """A hand has just come up, or it moves: it may become a wave, so nobody is greeted yet. Not for long."""
+        return now - self.up_t < (self.WAIT_S if now - self.swung_t < self.MAYBE_S else self.FIRST_S)
