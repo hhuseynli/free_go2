@@ -1,19 +1,45 @@
 "use strict";
 // The Faces page: who Neo knows. Pictures are made small on the phone, turned upright and lose their hidden data (place, time) before they are sent. Uses app.js.
+let fresh = null, guest = null;                          // people he met and does not know: on this phone only while the page is open. guest: the one in the form
 let folk = null, editing = null, folkT = 0, form = false, mine = "", folkBusy = false;       // mine: "" nothing started here, "wait" under way, "send" still on this phone
 const PICS = 6, LONGEST = 1280;
 
 async function people() {
   clearTimeout(folkT);
+  if (page() !== "faces" || document.hidden) dropNew();
   if (page() !== "more" && page() !== "faces" || document.hidden) return;
   if (!folkBusy) {
     folkBusy = true;
     let j = await call("/api/people" + (folk ? "?short=1" : ""));
     if (j && folk && j.rev !== folk.rev) j = await call("/api/people");             // photos are sent only when something changed
+    if (j && j.on && page() === "faces" && !document.hidden && (!fresh || fresh.rev !== j.new_rev)) {
+      const n = await call("/api/people/new");
+      if (n && n.new && page() === "faces" && !document.hidden) fresh = { ...n, at: Date.now() };
+    }
     folkBusy = false;
     if (j) { folk = { people: folk ? folk.people : [], ...j }; drawPeople(); }
   }
   clearTimeout(folkT); folkT = setTimeout(people, looking() ? 400 : 3000);
+}
+function dropNew() { fresh = null; $("fNewGrid").textContent = $("fNewGrid").dataset.key = ""; if (guest) { guest = { id: guest.id }; $("fPics").textContent = ""; if (page() !== "faces") { form = false; guest = null; pageParts(); } } }
+const ago = p => { const m = Math.floor((p.ago + (Date.now() - fresh.at) / 1000) / 60); return m < 1 ? "just now" : m + " min ago"; };
+const often = p => p.times === 1 ? "once" : p.times + " times";
+function drawNew() {
+  const list = fresh ? fresh.new : [], box = $("fNewGrid"), key = fresh ? fresh.rev : "";
+  $("fNew").hidden = !folk.on;
+  if (box.dataset.key !== key) {
+    box.dataset.key = key; box.textContent = "";
+    for (const p of list) {
+      const b = el("button"); b.onclick = () => personForm(null, p);
+      b.append(p.photos.length ? face(p.photos[0]) : el("i", "?"), el("b"), el("small", "Seen " + often(p))); box.append(b);
+    }
+  }
+  list.forEach((p, k) => { const b = box.children[k]; text(b.children[1], ago(p)); b.setAttribute("aria-label", "New face, seen " + ago(p) + ", " + often(p) + ". Give a name"); });
+  const g = guest && list.find(p => p.id === guest.id);
+  if (g && !guest.photos) { guest = g; $("fPics").append(...g.photos.map(face)); }    // the phone was in a pocket meanwhile
+  if (guest && fresh && !g) {                         // forgotten, or named on another phone
+    guest = null; form = false; $("fPics").textContent = ""; text($("fInfo"), "Neo does not keep this face any more");
+  }
 }
 const looking = () => !!(folk && folk.job && folk.job.state === "look");
 const el = (tag, t, cls) => { const e = document.createElement(tag); if (t) e.textContent = t; if (cls) e.className = cls; return e; };
@@ -32,6 +58,7 @@ function drawPeople() {
     }
     if (folk.on) { const b = el("button", "", "add"); b.onclick = () => personForm(null); b.append(el("i", "+"), el("b", "Add")); box.append(b); }
   }
+  drawNew();
   if (!folk.on) text($("fInfo"), "Face recognition is not set up on the robot");
   if (looking()) {
     if (!mine) mine = "wait";                                                       // started on another phone, or before the app was closed
@@ -46,21 +73,21 @@ function drawPeople() {
 }
 function pageParts() {
   $("fBusy").hidden = !mine; $("fForm").hidden = !!mine || !form; $("fList").hidden = !!mine || form;
-  text($("fTitle"), !form ? "Faces" : editing ? editing.name : "Add a person");
+  text($("fTitle"), !form ? "Faces" : guest ? "New face" : editing ? editing.name : "Add a person");
 }
 function busy(what, part, hint) { text($("fWhat"), what); $("fBar").value = part; text($("fHint"), hint); $("fStop").hidden = mine === "send"; }
 
-function personForm(p) {                                 // null: somebody new
-  editing = p; form = true; problem(""); text($("fInfo"), "");
+function personForm(p, g = null) {                       // null: somebody new. g: somebody he met
+  editing = p; guest = g; form = true; problem(""); text($("fInfo"), "");
   $("fName").value = p ? p.name : ""; $("fCall").value = p ? p.call : ""; $("fNote").value = p ? p.note : ""; $("fOk").checked = $("fPhoto").checked = false;
-  $("fPics").textContent = ""; if (p) $("fPics").append(...p.photos.map(face));
-  $("fOkRow").hidden = $("fStand").hidden = !!p; $("fSave").hidden = $("fRemove").hidden = !p; $("fPhotoRow").hidden = !!(p && p.photos.length);
+  $("fPics").textContent = ""; if (p || g) $("fPics").append(...(p || g).photos.map(face));
+  $("fOkRow").hidden = !!p; $("fStand").hidden = !!(p || g); $("fPick").hidden = !!g; $("fSave").hidden = $("fRemove").hidden = !(p || g); text($("fRemove"), g ? "Forget" : "Remove"); $("fPhotoRow").hidden = !!(p && p.photos.length);
   $("fPick").classList.toggle("main", !p); text($("fPick"), p ? "Add photos" : "Choose photos");
-  text($("fHow"), (p ? "Agreed " + p.consent + ". " : "") + "Best are 3 to " + PICS + " photos with only this person, the face from the front." + (p ? "" : " Or the person stands 1 to 1.5 m in front of Neo’s nose."));
+  text($("fHow"), g ? "Without a name and a yes in writing he forgets this face." : (p ? "Agreed " + p.consent + ". " : "") + "Best are 3 to " + PICS + " photos with only this person, the face from the front." + (p ? "" : " Or the person stands 1 to 1.5 m in front of Neo’s nose."));
   pageParts(); $("faces").scrollTop = 0;
 }
-function ready() {                                       // before pictures are chosen or Neo looks
-  const e = !$("fName").value.trim() ? "Write the name first" : !editing && !$("fOk").checked ? "First this person has to agree in writing" : st && (st.auto || st.track) ? "Press STOP first, so that he stands still" : "";
+function ready() {                                       // before pictures are chosen, Neo looks or somebody he met is stored
+  const e = !$("fName").value.trim() ? "Write the name first" : !editing && !$("fOk").checked ? "First this person has to agree in writing" : !guest && st && (st.auto || st.track) ? "Press STOP first, so that he stands still" : "";
   problem(e); return !e;
 }
 const fields = () => ({ name: $("fName").value, call: $("fCall").value, note: $("fNote").value, consent: $("fOk").checked, photo: $("fPhoto").checked });
@@ -101,14 +128,19 @@ $("fFile").onchange = async () => {
 $("fStand").onclick = async () => { if (ready() && await send({ do: "add", ...fields() })) { mine = "wait"; people(); } };
 $("fStop").onclick = async () => { await send({ do: "cancel" }); people(); };
 $("fForm").onsubmit = async e => {
-  e.preventDefault(); if (!editing) return;               // the return key in the form for somebody new
-  const f = fields(); document.activeElement.blur();
+  e.preventDefault(); if (!editing && !guest) return;     // the return key in the form for somebody new
+  const f = fields(), g = guest; document.activeElement.blur();
+  if (g) {
+    if (ready() && await send({ do: "name", id: g.id, ...f })) { guest = null; form = false; text($("fInfo"), "He knows " + f.name.trim() + " now"); buzz(40); pageParts(); people(); }
+    return;
+  }
   if (await send({ do: "edit", name: editing.name, new: f.name, call: f.call, note: f.note })) { form = false; text($("fInfo"), "Saved"); pageParts(); people(); }
 };
-$("fRemove").onclick = () => {
+$("fRemove").onclick = async () => {
+  if (guest) { if (await send({ do: "forget", id: guest.id })) { guest = null; form = false; $("fPics").textContent = ""; text($("fInfo"), "Forgotten"); pageParts(); people(); } return; }
   const n = editing.name;
   ask("Remove " + n + "? Neo forgets the face, the photos and the greeting.", "Remove", async () => { if (await send({ do: "remove", name: n })) { form = false; text($("fInfo"), n + " was removed"); pageParts(); people(); } });
 };
-$("fBack").onclick = () => { if (form && !mine) { form = false; pageParts(); } else show("more"); };
-$("toFaces").onclick = () => { if (!mine) form = false; text($("fInfo"), ""); pageParts(); $("faces").scrollTop = 0; show("faces"); };
+$("fBack").onclick = () => { if (form && !mine) { form = false; guest = null; pageParts(); } else show("more"); };
+$("toFaces").onclick = () => { if (!mine) { form = false; guest = null; } text($("fInfo"), ""); pageParts(); $("faces").scrollTop = 0; show("faces"); };
 document.addEventListener("visibilitychange", people);

@@ -158,6 +158,11 @@ cd ~/free_go2/go2_brain
   The text is used exactly as written in the app. The names of these sounds are numbers, and the app's status does not list them.
 - The introduction is `intro*.wav` in `sounds/` (about 15 s, at most 25 s). It plays after the card was taken.
 - Nobody gets two cards: strangers are told apart by the colours they wear, for 20 minutes, in memory only.
+- New faces: whoever he meets and does not know appears in the app under More, Faces, "New faces", with up to 3 small pictures. Somebody can give the face a name there (only with
+  consent in writing), or press Forget. Until then it is in memory only, never in a file, a log, the status or a push message, and forgotten 30 minutes after he last saw it, at the
+  end of the working hours and at a restart; at most 12. Everybody who opens the page sees these pictures. Limits: top of `faces.py`.
+- He gets better at people he knows: when he is sure (0.60, and 0.20 above the second best), at most 2 new sets of numbers per meeting are kept, 8 in all, apart from those given at
+  the start (`learned` in `people.json`). They count only for a face that resembles the ones given at the start. Older versions of the program ignore them.
 - After a greeting he stands still up to 8 s while somebody is within 1.5 m, so that people can stroke him (`PET_S` in `greet.py`).
 - Faces: YOLO (the pose model that finds people) finds eyes and nose, SFace says who it is; works with the Jetson's OpenCV 4.1. On public pictures (LFW)
   as exact as OpenCV's own face finder: 99.4 %. `faces.py --get-models`, then `--enroll NAME --consent`. Only with written consent. Stored in `go2_brain/faces/` on the Jetson, not in git.

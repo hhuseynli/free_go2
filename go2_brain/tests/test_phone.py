@@ -77,6 +77,12 @@ class ServerTest(Base):
             self.assertIn(path, wander.PHONE)
             self.assertIn(path, kept)
 
+    def test_new_faces_have_their_own_address(self):
+        self.ctl.new_faces = lambda: {"rev": "r", "new": [{"id": "1", "photos": ["JPEG"]}]}
+        self.assertEqual(json.loads(self.ask("GET", "/api/people/new")[2])["rev"], "r")
+        for path in ("/api/status", "/api/status?app=1", "/api/people", "/api/people?short=1", "/api/scene.json?have=0"):
+            self.assertNotIn(b"JPEG", self.ask("GET", path)[2], path)
+
     def test_questions_never_block_stop(self):
         """STOP while a question is open: the page does not freeze, and what was asked is never sent."""
         if not shutil.which("node"):
