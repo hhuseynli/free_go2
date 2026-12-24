@@ -103,6 +103,7 @@ class CameraWorker:
     STALE = 0.5   # s: camera results older than this are not used
     kinds = None  # robots.Kinds: who is a person and who a robot. None: everybody is a person
     was = staticmethod(lambda t: None)
+    _front_judged = 0.0
     last_seen, last_front = None, None        # newest look of each camera for the app: {"t", "list"}. It asks less often than the pictures come
 
     def __init__(self, args, log, sim=False, scan=lambda: None, stand=lambda: (0.0, None), busy=lambda: False, was=lambda t: None):
@@ -296,7 +297,6 @@ class CameraWorker:
             t1 = time.time()
             people = self.detector(color)
             self.det_ms = 0.8 * self.det_ms + 0.2 * (time.time() - t1) * 1000
-            self._keep_face(color, people, t)
             if tracking:
                 target = self.tracker.update(people, color, time.time())
         bodies = [p for p in people if is_body(p)]
@@ -314,7 +314,7 @@ class CameraWorker:
         # "seen" and "front" are for the app only (scene.py). Everything that moves the robot reads "persons", "near", "people"
         if self.front is not None and self.detector is not None and (seek or mono < self.watch_t):
             self._look_front()
-        far = self._front_now(t) if self.front is not None and time.time() - self.front_t < .6 else []       # [(direction, distance, hands up, colours, mark)]
+        far = self._front_now(t) if self.front is not None and time.time() - self.front_t < .6 else []       # [(direction, distance, hands up, colours, mark, number)]
         if seek and far:
             persons = merge(top, [q[:3] for q in far])
             if near is None:                     # too far or too small for the camera that looks up
@@ -322,11 +322,15 @@ class CameraWorker:
             elif near[1] is None:                # it sees him but not how far: the front camera may know
                 j = pairs([near], [q[:2] for q in far])[0][1]
                 near = one(near, far[j][:2]) if j is not None else near
-        who, guests, guest = [None] * len(top), persons, near
+        who, meet = [None] * len(top), dict(guests=persons, guest=near, maybe=persons, only_robot=False)
         if self.kinds is not None and (looked or far):
-            who, guests, guest, colours = self._who(color, bodies, top, far, near, colours, t, seek)
+            try:
+                who, meet, colours = self._who(color, bodies, top, far, near, colours, t, seek)
+            except Exception as e:  # noqa: BLE001  seeing people must go on
+                self._no_kinds(e)
         if looked:
-            self.last_seen = {"t": t, "list": [person_place(cam, depth, p) + (q[2] > 0, k) for p, q, k in zip(bodies, top, who)]}
+            self._keep_face(color, [p for p, k in zip(bodies, who) if k != "robot"], t)
+            self.last_seen = {"t": t, "list": [person_place(cam, depth, p) + (q[2] > 0, None if k is None else k == "robot") for p, q, k in zip(bodies, top, who)]}
         if watch and not (tracking or viewing or seek):
             people = []                # as before: without a reason to look, it knows of nobody
         ang = dist = search = None
@@ -338,9 +342,10 @@ class CameraWorker:
         keep = (pts[:, 2] > OBS_MIN_H) & (pts[:, 2] < OBS_MAX_H) & \
                ~((np.abs(pts[:, 0]) < ROBOT_HALF_LEN) & (np.abs(pts[:, 1]) < ROBOT_HALF_W))
         snap = {"t": t, "pts": pts, "obs_xy": pts[keep, :2], "n_obs": int(keep.sum()),
-                "ang": ang, "dist": dist, "search": search, "near": near, "colours": colours, "persons": persons, "guest": guest, "guests": guests,
+                "ang": ang, "dist": dist, "search": search, "near": near, "colours": colours, "persons": persons,
                 "seen": self.last_seen, "front": self.last_front, "people": max(len(people), len(persons)),
                 "state": self.tracker.state if tracking else "", "msg": self.tracker.msg if tracking else ""}
+        snap.update(meet)
         with self.lock:
             self.snap = snap
         if publish:
@@ -356,26 +361,66 @@ class CameraWorker:
         h, w = img.shape[:2]
         up, height = self.stand()
         pts, res = points_there(self.scan(), step_between(self.was(t), self.was(time.time()))), []       # the LiDAR is newer than the picture
-        people = self.detector(img)
-        self._keep_face(img, people, t)
+        people, real = self.detector(img), []
         for p in people:
             if not is_body(p):
                 continue
             a, d, _ = front_place(p["box"], w, h, pts, up, height)
             if d is not None:
                 a, d = shift(a, d + .08, self.cam_x)
-            res.append((a, d, hands_up(p["kp"], p["box"]), torso_hist(img, p["box"]), self.kinds.mark(img, p) if self.kinds is not None else None))
+            if self.kinds is None or not self.kinds.is_robot(self.was(t), a, d):
+                real.append(p)
+            res.append((a, d, hands_up(p["kp"], p["box"]), torso_hist(img, p["box"]), self._mark(img, p)))
+        self._keep_face(img, real, t)
         self.front_t, self.front_people = t, res
         self.last_front = {"t": t, "list": [(q[0], q[1], q[2] > 0, None) for q in res]}
+
+    def _no_kinds(self, e):
+        self.kinds = None
+        self.log("Person or robot: {!r}. Everybody counts as a person now".format(e))
+
+    def _mark(self, img, p):
+        try:
+            return self.kinds.mark(img, p) if self.kinds is not None else None
+        except Exception as e:  # noqa: BLE001
+            self._no_kinds(e)
+
+    def _who(self, img, bodies, top, far, near, colours, t, seek):
+        """Who is a person, who a robot (robots.py)? -> (kind of everybody in top, {guests: people to greet, guest: the nearest
+        of them, maybe: also those he is not sure about, only_robot: the nearest is a robot and there is nobody to greet}, colours of the guest).
+        "persons" and "near" stay as they are: he is as careful with a robot as with a person."""
+        P, new = pairs(top, [q[:3] for q in far]), self.front_t != self._front_judged
+        marks = [self._mark(img, p) for p in bodies]
+        both = [one(top[i] if i is not None else None, far[j][:3] if j is not None else None) for i, j in P]
+        kinds = self.kinds.judge(t, self.was(t), [(q[0], q[1], ([marks[i]] if i is not None else []) + ([far[j][4]] if j is not None and new else [])) for q, (i, j) in zip(both, P)])
+        if new and far:
+            self._front_judged = self.front_t
+            of = {far[j][5]: k == "robot" for k, (_, j) in zip(kinds, P) if j is not None and k is not None}
+            self.last_front = {"t": self.front_t, "list": [(q[0], q[1], q[2] > 0, of.get(n)) for n, q in enumerate(self.front_people)]}
+        who = [k for k, (i, _) in zip(kinds, P) if i is not None]
+        if not seek:
+            return who, dict(guests=[], guest=None, maybe=[], only_robot=False), colours
+        guests = [(q, ij) for q, ij, k in zip(both, P, kinds) if k == "person"]
+        robot = near is not None and not guests and any(q[0] == near[0] and k == "robot" for q, k in zip(both, kinds))
+        if near is not None and not any(q[0] == near[0] for q, _ in guests):              # the nearest one is a robot, or it is not clear yet
+            q, (i, j) = min((g for g in guests if g[0][1] is not None), key=lambda g: g[0][1], default=(None, (None, None)))
+            unsure = any(q2[0] == near[0] and k is None for q2, k in zip(both, kinds))
+            near = q[:2] if q is not None else near if unsure else None        # not clear yet: a greeting that runs goes on, a new one waits ("guests")
+            if i is not None:
+                from perception import torso_hist
+                colours = torso_hist(img, bodies[i]["box"])
+            elif j is not None:
+                colours = far[j][3]
+        return who, dict(guests=[q for q, _ in guests], guest=near, maybe=[q for q, k in zip(both, kinds) if k != "robot"], only_robot=robot), colours
 
     def _front_now(self, t):
         """The people of the last front picture as seen from where he stands at time t: he may have turned 15 degrees since."""
         step = step_between(self.was(self.front_t), self.was(t))
         out = []
-        for q in self.front_people:
+        for n, q in enumerate(self.front_people):
             at = from_here(q[0], q[1], step, self.cam_x)
             if at is not None:
-                out.append(at + tuple(q[2:]))
+                out.append(at + tuple(q[2:]) + (n,))
         return out
 
     # ------------------------------------------------------------ picture

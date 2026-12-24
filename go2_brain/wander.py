@@ -64,6 +64,7 @@ import dock_space
 import ears
 import greet
 import neo
+import robots
 import undock
 import work
 import walls
@@ -258,6 +259,11 @@ class Controller:
                                     busy=lambda: self.dock_sens is not None and self.dock_sens.enabled.is_set(), was=self._stood)
             if not self.cam.ok:
                 self.cam = None
+        if self.cam is not None and not getattr(args, "sim", False):
+            try:
+                self.cam.kinds = robots.Kinds(self.log)      # who is a person and who a robot: for greeting, faces and the app only
+            except (OSError, ValueError, KeyError) as e:
+                self.log("Person or robot: not told apart, {!r}".format(e))
         self.scene, self.spotter, self.trace = Scene(self.things), None, collections.deque(maxlen=80)
         if self.cam is not None and not getattr(args, "sim", False):
             from spotter import Spotter
@@ -1337,7 +1343,7 @@ class Controller:
     def _rest_step(self, cam_snap, gen, now):
         r = self.rest
         soc = getattr(self.robot, "battery", None)
-        someone = r.notice(now, (cam_snap.get("persons") or []) if cam_snap is not None else [])
+        someone = r.notice(now, self._guests(cam_snap, "maybe") if cam_snap is not None else [])
         wake = (now < self.hold_until or self.pending is not None or isinstance(soc, (int, float)) and soc < life.WAKE_SOC
                 or someone and now - self.spot.last > self.spot.AGAIN_S)
         if self.heat.state == "hot":
@@ -1530,8 +1536,13 @@ class Controller:
         return True
 
     # ------------------------------------------------------------ meeting people
+    @staticmethod
+    def _guests(cam_snap, key="guests"):
+        """The people to greet. Robots and dummies are not among them (robots.py), but they stay in "persons": he is careful with them all the same."""
+        return cam_snap.get(key, cam_snap.get("persons")) or []
+
     def _meets(self, cam_snap, now):
-        why = self.spot.look(now, cam_snap.get("persons") or []) if cam_snap is not None else None
+        why = self.spot.look(now, self._guests(cam_snap)) if cam_snap is not None else None
         if why is None:
             return False
         try:
@@ -1549,9 +1560,14 @@ class Controller:
         return True
 
     def _greet_step(self, gr, cam_snap, obs, view, pose, now):
-        near = cam_snap.get("near") if cam_snap is not None else None
+        near = cam_snap.get("guest", cam_snap.get("near")) if cam_snap is not None else None
         if cam_snap is not None and cam_snap.get("colours") is not None:
             self.colours = cam_snap["colours"]
+        if near is None and cam_snap is not None and cam_snap.get("only_robot") and gr.phase in ("turn", "check", "look"):
+            self.log("That is a robot: no greeting")
+            self._greet_end(now)
+            self.spot.last = now - self.spot.AGAIN_S + 3.0        # a person who comes now does not have to wait
+            return "stop", gr.info, []
         who = self.faces.answer() if self.faces is not None else None
         talking = self.audio is not None and gr.phase == "intro" and self.audio.status().get("playing") is True
         raw, lean, event = gr.step(now, near, who=who, card=self.greet_card, talking=talking)

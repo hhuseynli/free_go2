@@ -159,6 +159,36 @@ cd ~/free_go2/go2_brain
 - Faces: YOLO (the pose model that finds people) finds eyes and nose, SFace says who it is; works with the Jetson's OpenCV 4.1. On public pictures (LFW)
   as exact as OpenCV's own face finder: 99.4 %. `faces.py --get-models`, then `--enroll NAME --consent`. Only with written consent. Stored in `go2_brain/faces/` on the Jetson, not in git.
 
+## People and robots (`robots.py`)
+
+YOLO takes humanoid robots and shop dummies for people. `robots.py` tells them apart. A robot gets no greeting, no card and no question
+about its face, and the app shows it as a robot. For following, coming, docking and obstacles it counts as a person, as before.
+
+- Every picture: how sure YOLO is of eyes and nose, skin colour of head and hands (17 numbers).
+- While it is not decided, about 3 times a second: what SFace makes of the face (its 128 numbers are used once and forgotten; nothing is saved).
+- Several looks at the same place count together. Not decided yet: no new greeting. No SFace model: only a clear robot is a robot.
+
+Both parts are logistic regressions; `robots.json` holds their weights. Learned from pictures with these licences: COCO val2017 (CC BY, CC BY-SA,
+no known restrictions, US government), Open Images V7 classes Robot and Mannequin (CC BY 2.0), Wikimedia Commons and Openverse/Flickr (CC, public domain).
+No picture from the office was used. Result per picture, 8-fold cross-validation, pictures not seen while learning:
+
+| | figures | taken for a person | taken for a robot | open |
+|---|---|---|---|---|
+| people, face visible | 661 | 90.6 % | 6.7 % | 2.7 % |
+| robots, face visible | 140 | 3.6 % | 92.1 % | 4.3 % |
+| dummies, face visible | 133 | 0.8 % | 97.0 % | 2.3 % |
+| dummies, wax and dolls with a lifelike face | 185 | 16.8 % | 74.1 % | 9.2 % |
+| people, no face visible | 561 | 67 % | 5.3 % | 28 % |
+| robots, no face visible | 96 | 8.3 % | 50 % | 42 % |
+| dummies, no face visible | 183 | 3.8 % | 61.7 % | 34 % |
+
+Claude labelled the pictures from contact sheets, so a few labels may be wrong. Still to be confirmed on Neo with the robots of the office, above all the ones in clothes.
+
+## What stays on the map (`memory.py`)
+
+Tables, chairs, sofas, plants, screens, bags and fridges stay in the app's map while he looks elsewhere, and after a restart if the map itself was found again
+(`maps/things.json`, 60 things at most). One goes when he saw its place clearly and empty 5 times. People and robots are never stored. The planner does not use it.
+
 ## Speaking to Neo
 
 - In the app: More, "People he knows": add (only with written consent, wandering off), edit name and note, remove. Names and face numbers stay in

@@ -113,6 +113,22 @@ class Person {
     this.pose(); const on = this.up > .5; this.ring.material.color = on ? EL : WA; this.ring.material.opacity = .5 + .45 * this.up; this.mat.emissiveIntensity = .012 + .1 * this.up;
   }
 }
+// A humanoid robot: hard shells, a dark visor, joints. Not a person, and that must be clear at a glance.
+class Bot {
+  constructor() {
+    const g = this.g = new T.Group(), shell = std("#c9ced2", .38, .35), dark = std("#17191c", .35, .3), put = (geo, mat, x, y, z) => { const m = new T.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; g.add(m); return m; }, rod = (r, h) => new T.CapsuleGeometry(r, h, 6, 16), ball = r => new T.SphereGeometry(r, 20, 14);
+    put(slab(.3, .19, .36, .07, .03), shell, 0, .8, 0); put(slab(.2, .15, .12, .05, .02), dark, 0, .69, 0); put(rod(.035, .05), dark, 0, 1.18, 0);
+    const head = put(ball(.095), shell, 0, 1.3, 0); head.scale.set(.86, 1.15, 1); const face = put(ball(.088), dark, 0, 1.3, .022); face.scale.set(.86, 1.02, 1);
+    for (const k of [-1, 1]) { put(ball(.06), dark, k * .185, 1.09, 0); put(rod(.042, .17), shell, k * .2, .95, 0); put(ball(.042), dark, k * .2, .82, 0); put(rod(.034, .15), shell, k * .2, .71, .03); put(ball(.036), dark, k * .2, .59, .05);
+      put(rod(.062, .2), shell, k * .085, .56, 0); put(ball(.056), dark, k * .085, .39, 0); put(rod(.045, .2), shell, k * .085, .23, 0); put(slab(.085, .2, .055, .035, .012), dark, k * .085, 0, .03); }
+    const r = new T.Mesh(new T.RingGeometry(.31, .34, 56), new T.MeshBasicMaterial({ color: "#8d959c", transparent: true, opacity: .55, depthWrite: false })); r.rotation.x = -Math.PI / 2; r.position.y = .012; g.add(r);
+    g.scale.setScalar(.01); g.userData = { name: "Robot", h: 1.45 }; this.k = 0; this.gone = false; this.bot = true;
+  }
+  step(p, dt) {
+    const g = this.g, e = 1 - Math.exp(-4 * dt); this.k += ((this.gone ? 0 : 1) - this.k) * Math.min(1, dt * 5); g.scale.setScalar(Math.max(.01, this.k)); if (!p) return;
+    g.position.x += (p.x - g.position.x) * e; g.position.z += (-p.y - g.position.z) * e; const d = p.a + Math.PI / 2 - g.rotation.y; g.rotation.y += Math.atan2(Math.sin(d), Math.cos(d)) * e;
+  }
+}
 const ribbon = (P, w, y, col) => {                         // a flat band on the floor
   const n = P.length, pos = [], c = [], ix = []; for (let i = 0; i < n; i++) { const a = P[Math.max(0, i - 1)], b = P[Math.min(n - 1, i + 1)], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / L * w / 2, ny = (b[0] - a[0]) / L * w / 2, k = col(i / Math.max(1, n - 1));
     pos.push(P[i][0] + nx, y, -(P[i][1] + ny), P[i][0] - nx, y, -(P[i][1] - ny)); c.push(...k, ...k); if (i) { const o = 2 * i; ix.push(o - 2, o - 1, o, o, o - 1, o + 1); } }
@@ -152,7 +168,7 @@ class Twin {
     const w = JSON.stringify(P); if (w !== this.wk) { this.wk = w; this.way.geometry.dispose(); this.way.geometry = P.length > 2 ? ribbon(soft(soft(soft(P))), .17, .016, k => { const c = EL.clone().lerp(WA, k); return [c.r, c.g, c.b, .8 * Math.min(1, k * 6) * (1 - .8 * k)]; }) : new T.BufferGeometry(); }
     const f = JSON.stringify(d.lines); if (f !== this.fk) { this.fk = f; this.drop(this.fences); for (const [a, b, c, e] of d.lines || []) { this.fences.add(flat(wallGeo([[a, b], [c, e]], .6, [[1, .25, .3, .5], [1, .25, .3, .04]]), {})); this.fences.add(flat(ribbon([[a, b], [c, e]], .035, .018, () => [1, .25, .3, 1]), {})); } }
     this.pad.visible = !!d.charger; if (d.charger) { this.pad.position.set(d.charger[0], 0, -d.charger[1]); this.pad.rotation.y = d.charger[2]; }
-    const seen = new Set((d.people || []).map(p => p.id)); for (const p of d.people || []) if (!this.people.has(p.id)) { const q = new Person(); q.g.position.set(p.x, 0, -p.y); q.g.rotation.y = p.a + Math.PI / 2; this.live.add(q.g); this.people.set(p.id, q); } for (const [id, q] of this.people) q.gone = !seen.has(id);
+    const seen = new Set((d.people || []).map(p => p.id)); for (const p of d.people || []) { const old = this.people.get(p.id); if (old && !!old.bot === !!p.robot) continue; if (old) { this.live.remove(old.g); if (old.bot) this.drop(old.g); } const q = p.robot ? new Bot() : new Person(); if (old) q.k = old.k; q.g.position.set(p.x, 0, -p.y); q.g.rotation.y = p.a + Math.PI / 2; this.live.add(q.g); this.people.set(p.id, q); } for (const [id, q] of this.people) q.gone = !seen.has(id);
   }
   drop(g) { for (const o of [...g.children]) { o.traverse(q => { if (q.geometry) q.geometry.dispose(); }); g.remove(o); } }
   build(r) {

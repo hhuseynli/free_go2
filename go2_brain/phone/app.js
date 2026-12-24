@@ -221,7 +221,7 @@ async function around() {
     const d = await call("/api/scene.json?" + (all ? "have=" + t.key : "me=1"), undefined, 1500);
     if (d && all) t.set(d); else if (d) t.d = { ...t.d, q: d.q, state: d.state }, t.v = st ? Math.hypot(st.cmd[0], st.cmd[1]) : 0, t.w = st ? Math.abs(st.cmd[2]) : 0;
     if (d && p === "map" && page() === "map") {
-      $("nomap").hidden = !!t.key; const c = d.charger, n = (d.people || []).length, m = c && d.pose ? Math.hypot(c[0] - d.pose[0], c[1] - d.pose[1]) : null;
+      $("nomap").hidden = !!t.key; const c = d.charger, n = (d.people || []).filter(p => !p.robot).length, m = c && d.pose ? Math.hypot(c[0] - d.pose[0], c[1] - d.pose[1]) : null;
       text($("mSub"), n ? n === 1 ? "He sees 1 person" : "He sees " + n + " people" : m == null ? t.key ? "He has not found his charger yet" : "" : st && st.charging || m < .5 ? "At his charger" : m < 1.5 ? "About 1 metre from his charger" : Math.round(m) + " metres from his charger");
     }
   }
