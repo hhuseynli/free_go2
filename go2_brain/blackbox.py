@@ -59,6 +59,12 @@ def frame(ctl, raw, pose, cmd, state, charging, remote):
     sport = getattr(st, "error_code", None)
     if isinstance(sport, int):
         d["sport"] = sport                               # looks like a state, not an error: always 100 so far
+    snap = getattr(ctl, "people_now", None)
+    if snap:
+        d["people"] = snap                               # who he sees: [direction, distance, "greet" or "not" (a robot, or not clear yet)]. No pictures, no names
+    disp = ctl.disp.status() if getattr(ctl, "disp", None) is not None else None
+    if isinstance(disp, dict):
+        d["disp"] = [disp.get("online"), disp.get("phase"), (disp.get("device") or {}).get("uptime_s")]
     if ctl.trust.fit is not None:
         d["fit"] = round(ctl.trust.fit, 2)
     if dr is not None:

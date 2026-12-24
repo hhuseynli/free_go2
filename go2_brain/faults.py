@@ -23,7 +23,7 @@ RPC = {-1: "it refused, or the command failed", 3001: "unknown error", 3102: "co
        3203: "this robot does not know the command", 3204: "wrong parameter", 3205: "somebody else has control", 3206: "no permission to control",
        3207: "somebody else has control", 4101: "wrong path", 4201: "the robot took too long", 4202: "motion service is not ready"}
 CARD = {"exit_blocked": "something is in front of the slot", "unreachable": "it does not answer", "timeout": "it did not finish", "busy": "it is busy",
-        "empty": "no cards left", "no_card_out": "a card is stuck"}
+        "empty": "no cards left", "no_card_out": "a card is stuck", "restarted": "it had no power for a moment"}
 
 
 def go2(source, code, where=""):

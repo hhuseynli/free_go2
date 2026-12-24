@@ -186,6 +186,8 @@ class Controller:
         self.leave_next = 0.0
         self.play_set = play.Switch(None if getattr(args, "sim", False) else play.PATH)
         self.play, self.play_gen, self.play_rest = None, 0, -1e9      # play.Play during a game; no new one before play_rest
+        self.people_now = []               # for the black box
+        self.pass_t, self.pass_said, self.no_paw = None, -1e9, None    # somebody near is not greeted: since, last told; why he keeps his paw down
         self.play_want = -1e9              # asked to play: until then he looks for the person
         self.step_gen = self.gen           # gen when this step began: what the step starts belongs to it, so a STOP in the middle of the step ends it
         self.tilt_t, self.tilt_for, self.tilt_n = None, 0.0, 0         # his head to one side while he listens
@@ -599,6 +601,8 @@ class Controller:
 
         shown = cmd if isinstance(cmd, tuple) else (0.0, 0.0, 0.0)
         if self.box is not None:
+            guests = self._guests(cam_snap) if cam_snap is not None else []
+            self.people_now = [[round(q[0], 2), None if q[1] is None else round(q[1], 1), "greet" if q in guests else "not"] for q in (cam_snap.get("persons") or [])] if cam_snap is not None else []
             self.box.put(blackbox.frame(self, raw_pose, pose, shown, state, charging, remote))
         if now - self.alert_t >= 1.0:
             self.alert_t = now
@@ -1658,7 +1662,22 @@ class Controller:
         if wears is None:                                        # nobody can be told apart (simulator)
             return self.spot.look(now, persons)
         self.met.look(now, wears)
-        return self.spot.look(now, persons, [self.met.knows(q[0], q[1]) for q in persons])
+        known = [self.met.knows(q[0], q[1]) for q in persons]
+        why = self.spot.look(now, persons, known)
+        if why is None:
+            self._passed_by(persons, known, now)
+        return why
+
+    def _passed_by(self, persons, known, now):
+        """Somebody is right there and gets no greeting: one line a minute says why. Otherwise nobody can tell from the log."""
+        there = [(q[1], k) for q, k in zip(persons, known) if q[1] is not None and q[1] < greet.SEE_M]
+        self.pass_t = (now if self.pass_t is None else self.pass_t) if there else None
+        if not there or now - self.pass_t < 3.0 or now - self.pass_said < 60.0:
+            return
+        self.pass_said = now
+        d, k = min(there, key=lambda q: q[0])
+        self.log("Somebody %.1f m away, not greeted: %s" % (d, "greeted a few minutes ago" if k else "%.0f s since the last greeting" % (now - self.spot.last)
+                                                           if now - self.spot.last < self.spot.AGAIN_S else "too far to the side"))
 
     def _card_watch(self, now):
         """The card is really out and waits: he says so. Not before, not when it failed; silent without such a sound."""
@@ -1705,6 +1724,7 @@ class Controller:
             who = "wait"
         talking = self.audio is not None and gr.phase == "intro" and self.audio.status().get("playing") is True
         gr.paw = self._paw_free(self._partner(cam_snap), obs)
+        was = gr.phase
         raw, lean, event = gr.step(now, near, who=who, card=self.greet_card if now - self.card_said >= gr.LOOK_S else None, talking=talking)
         if event == "decide":
             self._decide(gr, who, now)
@@ -1714,6 +1734,8 @@ class Controller:
             gr.pat = self._bark("hi") and self.said.get("hi", "").startswith("hi_pat")
         if event == "paw":
             self._paw(gr, now)
+        elif was == "off" and gr.phase == "look":
+            self.log("Greeting without the paw: " + (self.no_paw or "no clear look at the room"))
         if event == "happy":
             if gr.want_card:
                 self.mood.card_taken(now)
@@ -1739,8 +1761,10 @@ class Controller:
     def _paw_free(self, near, obs):
         """May he lift his paw to greet? Nobody and nothing right in front of it, a little room behind (he rocks back 10 cm), legs not warm."""
         d = near[1] if near is not None else None
-        return (self.heat.state == "ok" and not self.args.dry_run and time.monotonic() >= self.paw_rest and (d is None or d >= greet.Greet.PAW_M)
-                and obs.has_lidar and obs.clear(0.0) >= PAW_CLEAR and self._room() >= PAW_ROOM)
+        self.no_paw = ("legs warm" if self.heat.state != "ok" else "dry run" if self.args.dry_run else "lifted a moment ago" if time.monotonic() < self.paw_rest
+                       else "somebody %.1f m in front" % d if d is not None and d < greet.Greet.PAW_M else "no LiDAR" if not obs.has_lidar
+                       else "%.2f m free ahead" % obs.clear(0.0) if obs.clear(0.0) < PAW_CLEAR else "%.2f m free around" % self._room() if self._room() < PAW_ROOM else None)
+        return self.no_paw is None
 
     def _paw(self, gr, now):
         with self.cmd_lock:

@@ -126,9 +126,10 @@ WIFI_JOIN = 50.0       # s: 20 to try a new network, up to 36 to come back to an
 
 class Dispenser:
     def __init__(self, host=HOST, log=print, on_done=None, client=None, poll=0.3,
-                 result_timeout=10.0, take_timeout=20.0, idle_poll=5.0, reach_timeout=20.0, join_timeout=WIFI_JOIN):
+                 result_timeout=14.0, take_timeout=20.0, idle_poll=5.0, reach_timeout=20.0, join_timeout=WIFI_JOIN):
         self.c = client or DispenserClient(host)
         self.log, self.on_done = log, on_done
+        self._up, self.restarts = None, 0      # (when, its uptime); how often it started again
         self.poll, self.result_timeout, self.take_timeout = poll, result_timeout, take_timeout
         self.idle_poll, self.reach_timeout, self.join_timeout = idle_poll, reach_timeout, join_timeout
         self.q = queue.Queue(maxsize=4)
@@ -223,6 +224,12 @@ class Dispenser:
                 self._set(gone=time.time())
             self._set(online=False, error=str(e))
             return None
+        up, now = s.get("uptime_s"), time.monotonic()
+        if isinstance(up, (int, float)):
+            if self._up is not None and up < self._up[1] + (now - self._up[0]) - 5.0:       # its clock began again
+                self.restarts += 1
+                self.log("[card] the dispenser started again %d s ago, it had run %d s: no power for a moment? (reason %s)" % (up, self._up[1], s.get("reset")))
+            self._up = now, up
         if self._st["online"] is False:
             self.log("[card] dispenser reachable again")
         self._set(online=True, gone=None, device={k: s.get(k) for k in STATUS_KEYS}, error="")
@@ -259,7 +266,7 @@ class Dispenser:
             return done("empty")
         if s.get("exit_state") not in (None, "clear"):
             return done("exit_blocked")      # previous card still there, or something at the exit
-        id0 = s.get("dispense_id", 0)
+        id0, starts = s.get("dispense_id", 0), self.restarts
         try:
             ok, err = self.c.dispense()
         except DispenserError as e:
@@ -271,13 +278,16 @@ class Dispenser:
         if not ok:
             return done(err)
 
-        # wait for the result
-        result = None
-        while time.time() - t0 < self.result_timeout:
+        # wait for the result. Counted from here: the wait for its Wi-Fi above must not use this time up. It may push twice: 6.5 s
+        result, t1 = None, time.time()
+        while time.time() - t1 < self.result_timeout:
             time.sleep(self.poll)
             s = self._read()
             if s is None:
                 continue                      # a lost poll is not a failure; keep trying until timeout
+            if self.restarts != starts:
+                result = "restarted"          # what became of the card nobody knows: not asked for a second one
+                break
             if s.get("dispense_id", id0) != id0 and s.get("state") == "idle":
                 result = s.get("error") or s.get("last_result") or "unknown"
                 break

@@ -108,7 +108,7 @@ function render(s) {
   if (sheetFor) fillSheet();
 }
 function news(on) { $("toMore").classList.toggle("news", on); $("toMore").setAttribute("aria-label", on ? "More, new alert" : "More"); }
-const FAIL = { empty: "The dispenser is empty", exit_blocked: "Something is in front of the slot", unreachable: "The dispenser does not answer", timeout: "The dispenser did not finish", busy: "The dispenser is busy", no_card_out: "A card is stuck. Open the dispenser and take it out" };
+const FAIL = { empty: "The dispenser is empty", exit_blocked: "Something is in front of the slot", unreachable: "The dispenser does not answer", timeout: "The dispenser did not finish", busy: "The dispenser is busy", restarted: "The dispenser had no power for a moment. Check its cable", no_card_out: "A card is stuck. Open the dispenser and take it out" };
 function renderCard(s) {
   const c = s.card, p = c && c.phase, d = c && c.device || {}, L = c && c.last, on = !!(c && c.online), empty = d.cards_available === false;
   const [t, u, out] = !c ? ["No dispenser", "No card dispenser is connected", 105] : !on ? ["Dispenser is offline", "Is it switched on and in the Wi-Fi?", 105]
