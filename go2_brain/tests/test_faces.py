@@ -327,6 +327,279 @@ class UploadTest(PeopleInTheAppTest):
         json.dumps(d)
 
 
+def drawn(k=0):
+    """A sharp made-up picture: bars, nobody's face."""
+    return (np.kron(np.indices((14, 14)).sum(0) % 2, np.ones((8, 8))) * (90 + 40 * (k % 4))).astype(np.uint8)[..., None].repeat(3, 2)
+
+
+def look_of(v, s=.3, n=3):
+    return [(faces.unit(near(v, s)), drawn()) for _ in range(n)]
+
+
+class NewFacesTest(PeopleInTheAppTest):
+    """Whom he met and does not know. A picture here is (numbers, drawing); the reader takes the numbers."""
+
+    def setUp(self):
+        super().setUp()
+        self.f.changed = Mock()
+        self.f.reader = lambda q: q[0] if isinstance(q, tuple) else q
+        self.dir = os.path.dirname(os.path.dirname(self.path))
+
+    def meet(self, *sets, img=None):
+        """One look, through the real thread's round. -> the answer"""
+        self.shots = [(v, drawn() if img is None else img) for v in sets]
+        with patch.object(self.f, "TIME_S", .3), patch("time.monotonic", lambda c=time.perf_counter, t=self.clock.t, z=time.perf_counter(): t + c() - z), \
+                patch.object(faces, "sharp", lambda q, r=faces.sharp: r(q[1])), patch.object(faces, "small_photos", lambda s, most=1, r=faces.small_photos: r([q[1] for q in s], most)):
+            res = self.f.look()
+            self.f._after_look(res, self.f.seen)
+        return res
+
+    def new(self):
+        return self.ctl.new_faces()["new"]
+
+    def test_a_stranger_is_kept_and_joins_himself(self):
+        r0 = self.ctl.people(short=True)["new_rev"]
+        self.assertEqual(self.meet(*[near(A) for _ in range(3)]), "new")
+        self.assertNotEqual(self.ctl.people(short=True)["new_rev"], r0)
+        r1 = self.ctl.new_faces()["rev"]
+        self.assertEqual(self.ctl.new_faces()["rev"], r1)                             # nothing changed: the app does not ask again
+        first, = self.new()
+        for _ in range(8):
+            self.meet(*[near(A) for _ in range(3)])
+        c, = self.new()
+        self.assertEqual((c["id"], c["times"], len(c["photos"]), len(self.f.new.all[0]["v"])), (first["id"], 9, faces.SHOWN, faces.SETS))
+        self.assertEqual(set(c), {"id", "ago", "times", "photos"})                    # never the numbers
+        json.dumps(self.ctl.new_faces())
+
+    def test_two_people_are_never_mixed(self):
+        self.meet(near(A), near(B), near(A), near(B))                                 # three of four in one look; one alone is no candidate
+        self.meet(*[near(B) for _ in range(3)])
+        self.meet(*[near(C) for _ in range(3)])
+        for c in self.f.new.all:
+            self.assertGreater((c["v"] @ c["v"].T).min(), .5)
+        self.assertEqual(len(self.f.new.all), 3)
+        self.f.new.clear()
+        self.f.new.met(look_of(A) + look_of(B), self.f.book)
+        self.assertEqual([len(c["v"]) for c in self.f.new.all], [3, 3])
+
+    def test_somebody_a_little_like_him_is_another_one(self):
+        a, b = faces.unit(A), faces.unit(B)
+        b = faces.unit(b - (b @ a) * a)
+        for like, n in ((.35, 2), (.46, 2), (.6, 1)):                                 # below, SAME is not enough either, clearly above
+            self.f.new.clear()
+            self.f.new.met(look_of(a, 0), self.f.book)
+            self.f.new.met(look_of(like * a + (1 - like ** 2) ** .5 * b, 0), self.f.book)
+            self.assertEqual(len(self.f.new.all), n, like)
+
+    def test_one_picture_unclear_or_known_is_no_new_face(self):
+        self.assertEqual(self.meet(near(A), near(A)), "unclear")
+        self.f.new.met(look_of(A, n=1), self.f.book)
+        self.add("Leyla", [near(A) for _ in range(12)])
+        self.assertEqual(self.meet(*[near(A) for _ in range(3)]), ("known", "Leyla"))
+        self.f.new.met(look_of(A), self.f.book)
+        self.assertEqual(self.new(), [])
+
+    def test_forgotten_by_time_by_hand_and_when_there_are_too_many(self):
+        self.meet(*[near(A) for _ in range(3)])
+        self.clock.t += faces.FORGET_S - 60
+        self.meet(*[near(B) for _ in range(3)])
+        self.assertEqual([c["ago"] // 60 for c in self.new()], [0, 29])
+        rev = self.ctl.people(short=True)["new_rev"]
+        self.clock.t += 61
+        self.assertNotEqual(self.ctl.people(short=True)["new_rev"], rev)              # an open page hears of it
+        self.assertEqual(len(self.f.new.all), 1)                                      # really gone, not only hidden
+        self.assertIsNone(self.ask(do="forget", id=self.new()[0]["id"]))
+        self.assertEqual(self.f.new.all, [])
+        for k in range(faces.STRANGERS + 3):
+            self.clock.t += 1
+            self.f.new.met(look_of(rng.normal(size=128), .1), self.f.book)
+            first = self.f.new.all[0]["id"] if k == 0 else first
+        self.assertEqual(len(self.new()), faces.STRANGERS)
+        self.assertNotIn(first, [c["id"] for c in self.new()])
+
+    def test_the_own_thread_forgets_without_the_app(self):
+        self.f.new.met(look_of(A), self.f.book)
+        self.clock.t += faces.FORGET_S + 1
+        self.f.wake = Mock(wait=Mock(side_effect=[False, SystemExit]))
+        with self.assertRaises(SystemExit):
+            self.f._run()
+        self.assertEqual(self.f.new.all, [])
+
+    def test_forgotten_at_the_end_of_the_working_hours(self):
+        self.f.new.met(look_of(A), self.f.book)
+        with patch.object(self.ctl.work, "off", return_value=False):
+            self.go(self.ctl, .3)
+        self.assertEqual(len(self.new()), 1)
+        with patch.object(self.ctl.work, "off", return_value=True):
+            self.go(self.ctl, .3)
+        self.assertEqual(self.new(), [])
+
+    def files(self):
+        return [os.path.join(d, f) for d, _, fs in os.walk(self.dir) for f in fs]
+
+    def test_nothing_on_disk_in_the_log_or_the_status_and_gone_after_a_restart(self):
+        self.meet(*[near(A) for _ in range(3)])
+        c = self.new()[0]
+        self.assertEqual(self.files(), [])
+        self.add("Farid", [near(B) for _ in range(12)])                               # a file is written now, for somebody else
+        self.meet(*[near(A) for _ in range(3)])
+        marks = [c["id"], c["photos"][0][:60], json.dumps(np.round(self.f.new.all[0]["v"][0], 5).tolist()[:4])[1:-1]]
+        for path in self.files():
+            with open(path) as f:
+                text = f.read()
+            for m in marks:
+                self.assertNotIn(m, text, path)
+        out = json.dumps(self.ctl.api("/api/status", {})) + json.dumps(self.ctl.people()) + json.dumps(self.ctl.people(short=True)) + repr(self.f.log.mock_calls) + repr(self.ctl.events)
+        for m in marks:
+            self.assertNotIn(m, out)
+        with patch.object(threading.Thread, "start"):
+            g = faces.FaceID(Mock(), faces.Book(self.path), lambda v: v, Mock())
+        self.assertEqual((g.new.all, list(g.book.people)), ([], ["Farid"]))
+
+    def test_what_goes_wrong_after_the_look_is_logged_without_the_face(self):
+        self.f.log.reset_mock()
+        self.f.wake = Mock(wait=Mock(side_effect=[True, SystemExit]))
+        self.f.res = "wait"
+        with patch.object(self.f, "look", return_value="new"), patch.object(self.f.new, "met", side_effect=ValueError("SECRET")), self.assertRaises(SystemExit):
+            self.f._run()
+        self.assertEqual(self.f.answer(), "new")                                      # the greeting has its answer
+        self.assertNotIn("SECRET", repr(self.f.log.mock_calls))
+
+    def test_the_greeting_has_its_answer_before_the_face_is_kept(self):
+        self.f.wake = Mock(wait=Mock(side_effect=[True, SystemExit]))
+        self.f.res, had = "wait", []
+        with patch.object(self.f, "look", return_value="new"), patch.object(self.f, "_after_look", lambda *a: had.append(self.f.answer())), self.assertRaises(SystemExit):
+            self.f._run()
+        self.assertEqual(had, ["new"])
+
+    def name(self, cid, name, **kw):
+        return self.ask(**dict(dict(do="name", id=cid, name=name, consent=True), **kw))
+
+    def test_a_name_needs_consent_and_makes_him_known(self):
+        self.meet(*[near(A) for _ in range(3)])
+        c = self.new()[0]["id"]
+        for bad in (None, False, "yes", 1):
+            self.assertIn("in writing", self.name(c, "Leyla", consent=bad))
+        self.assertIn("letters", self.name(c, "<b>"))
+        self.assertEqual((self.files(), len(self.new())), ([], 1))
+        self.ctl.auto = True                                                          # he may walk on: no camera is needed
+        self.assertIsNone(self.name(c, "Leyla", call="Leyla  xanım", note="sales"))
+        p, = faces.Book(self.path).list()
+        self.assertEqual((p["name"], p["call"], p["note"], p["photos"], self.new()), ("Leyla", "Leyla xanım", "sales", [], []))
+        self.f.changed.assert_called_once()                                           # the greeting is made
+        self.assertEqual(self.meet(*[near(A) for _ in range(3)]), ("known", "Leyla"))
+        self.assertIn("forgotten", self.name(c, "Other"))
+
+    def test_photos_only_with_their_own_yes(self):
+        self.meet(*[near(A) for _ in range(3)])
+        self.assertIsNone(self.name(self.new()[0]["id"], "Leyla", photo=True))
+        self.assertEqual(len(self.f.book.list()[0]["photos"]), 3)
+
+    def test_a_name_that_is_taken_or_a_face_he_knows(self):
+        self.meet(*[near(A) for _ in range(3)])
+        self.add("Farid", [near(B) for _ in range(12)])
+        c = self.new()[0]["id"]
+        self.assertIn("There is a Farid already", self.name(c, "Farid"))
+        self.assertEqual(self.f.book.match(near(B))[0], "Farid")
+        self.assertEqual(len(self.new()), 1)
+        self.add("Leyla", [near(A) for _ in range(12)])
+        self.assertEqual(self.new(), [])                                              # stored another way: not new any more
+
+
+class LearningTest(unittest.TestCase):
+    def setUp(self):
+        self.path = os.path.join(tempfile.mkdtemp(), "people.json")
+        self.book = faces.Book(self.path)
+        self.a = faces.unit(A)
+        b = faces.unit(B)
+        self.b = faces.unit(b - (b @ self.a) * self.a)
+        self.book.add("Leyla", [self.a, self.a], True)
+        self.book.add("Farid", [self.b, self.b], True)
+
+    def mix(self, like):
+        return like * self.a + (1 - like ** 2) ** .5 * self.b
+
+    def other(self, like):
+        """So much like Leyla, the rest like nobody."""
+        r = rng.normal(size=128)
+        r = faces.unit(r - (r @ self.a) * self.a - (r @ self.b) * self.b)
+        return like * self.a + (1 - like ** 2) ** .5 * r
+
+    def test_only_when_sure_and_only_what_is_new(self):
+        for v in (self.other(.58), self.other(.95), self.mix(.7), self.b):            # not sure, nothing new, as much like Farid
+            self.assertEqual(self.book.learn("Leyla", [v]), 0)
+        self.assertEqual(self.book.learn("Nobody", [self.a]), 0)
+        rev = self.book.rev
+        self.assertEqual(self.book.learn("Leyla", [self.other(.75) for _ in range(5)]), faces.AT_ONCE)
+        self.assertEqual(self.book.rev, rev)                                          # nothing the app shows
+        for _ in range(10):
+            self.book.learn("Leyla", [self.other(.75) for _ in range(5)])
+        p = faces.Book(self.path).people["Leyla"]
+        self.assertEqual((len(p["v"]), len(p["learned"])), (2, faces.LEARNED))
+        np.testing.assert_allclose(p["v"], [self.a, self.a], atol=1e-4)               # what was given at the start stays
+
+    def test_it_never_moves_towards_somebody_else(self):
+        for like in np.linspace(1, 0, 200):                                           # a slow walk from Leyla to Farid
+            self.book.learn("Leyla", [self.mix(like)])
+            self.book.learn("Farid", [self.mix(1 - like)])
+        self.assertTrue(len(self.book.people["Leyla"]["learned"]))
+        for v in self.book.people["Leyla"]["learned"]:
+            self.assertGreater(v @ self.a - v @ self.b, faces.CLEAR - .01)
+        self.assertEqual((self.book.match(self.a)[0], self.book.match(self.b)[0]), ("Leyla", "Farid"))
+
+    def test_a_learned_set_does_not_open_the_door_for_the_next(self):
+        q, _ = np.linalg.qr(np.stack([self.a, self.b] + [rng.normal(size=128) for _ in range(4)], 1))
+        a, _, c, *r = q.T * np.sign(q.T @ self.a + 1e-9)[:, None]                      # c: a stranger, nothing like Leyla
+        for k in r:
+            self.assertEqual(self.book.learn("Leyla", [.75 * a + .661 * (.75 * c + .661 * k)]), 1)
+        half = .5 * a + .866 * c                                                      # like the learned ones, too little like Leyla herself
+        self.assertGreater(faces.likeness(self.book.people["Leyla"]["learned"], half), .75)
+        self.assertEqual(self.book.learn("Leyla", [half]), 0)
+        self.assertGreater(faces.likeness(self.book.people["Leyla"]["learned"], c), faces.SAME)      # and what they have in common is a stranger:
+        self.assertIsNone(self.book.match(c)[0])                                      # still not Leyla
+        self.assertEqual(self.book.match(.75 * a + .661 * r[0])[0], "Leyla")
+
+    def test_never_more_numbers_than_the_limit(self):
+        self.book.learn("Leyla", [self.other(.75), self.other(.75)])
+        self.book.more("Leyla", [self.other(.9) for _ in range(faces.NUMBERS - 3)])
+        p = self.book.people["Leyla"]
+        self.assertEqual((len(p["v"]), len(p["learned"])), (faces.NUMBERS - 1, 1))     # given ones first
+        self.book.more("Leyla", [self.other(.9)] * 6)
+        p = self.book.people["Leyla"]
+        self.assertEqual((len(p["v"]), len(p["learned"])), (faces.NUMBERS, 0))
+        self.assertEqual(self.book.learn("Leyla", [self.other(.75)]), 0)
+
+    def test_old_and_new_files(self):
+        self.book.learn("Leyla", [self.other(.75)])
+        self.book.edit("Leyla", "Leyla", "x")
+        with open(self.path) as f:
+            d = json.load(f)
+        self.assertEqual((len(d["Leyla"]["v"]), len(d["Leyla"]["learned"])), (2, 1))   # an older version reads "v" and nothing else
+        for bad in ("gone", None, "x", [[1, 2]], 5):
+            if bad == "gone":
+                del d["Leyla"]["learned"]
+            else:
+                d["Leyla"]["learned"] = bad
+            with open(self.path, "w") as f:
+                json.dump(d, f)
+            b = faces.Book(self.path)
+            self.assertEqual((b.match(self.a)[0], b.match(self.b)[0], len(b.people["Leyla"]["learned"])), ("Leyla", "Farid", 0))
+            self.assertEqual(b.learn("Leyla", [self.other(.75)]), 1)
+
+    def look(self, votes):
+        with patch.object(threading.Thread, "start"):
+            f = faces.FaceID(Mock(), self.book, None, Mock())
+        f._after_look(("known", "Leyla"), votes)
+        return len(self.book.people["Leyla"]["learned"])
+
+    def test_only_sharp_pictures_and_only_when_nobody_else_was_seen(self):
+        import cv2
+        v, blurred = self.other(.75), cv2.GaussianBlur(drawn(), (0, 0), 9)
+        self.assertEqual(self.look([(v, blurred, "Leyla")] * 3), 0)
+        self.assertEqual(self.look([(v, drawn(), "Leyla")] * 3 + [(self.b, drawn(), None)]), 0)
+        self.assertEqual(self.look([(v, drawn(), "Leyla")] * 3), 1)                    # three times the same: kept once
+
+
 class HelloTest(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.join(tempfile.mkdtemp(), "hello")

@@ -68,7 +68,9 @@
 <main id="faces" class="page">
   <header><button class="ib" id="fBack" aria-label="Back"><svg class="i" width="26" height="26" aria-hidden="true"><use href="#i-caret-left"/></svg></button></header>
   <h1 id="fTitle">Faces</h1>
-  <div id="fList"><p class="mut">Neo greets these people by name. They get no card.</p><p id="fInfo" role="status"></p><div id="fGrid"></div></div>
+  <div id="fList"><p id="fInfo" role="status"></p>
+    <section id="fNew" hidden><h2>New faces</h2><p class="mut">Neo forgets a new face after 30 minutes, unless somebody gives it a name.</p><div id="fNewGrid" class="faceg"></div></section>
+    <h2>People he knows</h2><p class="mut">Neo greets these people by name. They get no card.</p><div id="fGrid" class="faceg"></div></div>
   <div id="fBusy" hidden><p id="fWhat" role="status"></p><progress id="fBar" max="1" value="0" aria-label="Progress"></progress><p class="mut" id="fHint"></p><button type="button" class="wide" id="fStop">Cancel</button></div>
   <form id="fForm" hidden autocomplete="off" novalidate>
     <div id="fPics"></div>

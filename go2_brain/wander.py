@@ -1133,6 +1133,8 @@ class Controller:
                     self.stay = True
                 self.log("Working hours are over: he stays on the charger")
         self.over_t = (self.over_t or now) if self.work.off() else None
+        if self.over_t is not None and self.faces is not None:     # the day is over: whoever nobody named is forgotten
+            self.faces.new.clear()
         busy = busy or now - max(self.last_manual, self.last_remote) < 10.0      # somebody was driving just now
         busy = busy or self.rest is not None or self.heat.state == "hot"         # lying down to cool: that comes first
         busy = busy or self.args.dry_run or self.track or any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come, self.show, self.greet, self.play))
@@ -1652,8 +1654,13 @@ class Controller:
         f = self.faces
         if f is None:
             return {"on": False, "people": [], "job": None, "rev": ""}
-        out = {"on": True, "rev": f.book.rev, "job": dict(f.job) if f.job is not None else None}
+        f.new.tidy()
+        out = {"on": True, "rev": f.book.rev, "new_rev": f.new.rev, "job": dict(f.job) if f.job is not None else None}
         return out if short else dict(out, people=f.book.list())
+
+    def new_faces(self):
+        """People he met and does not know, with small pictures: asked for by the page Faces only, while it is open."""
+        return self.faces.new.list() if self.faces is not None else {"rev": "", "new": []}
 
     def _people(self, body):
         """Store (standing in front of him, or from pictures), change, remove. -> error or None. No motion."""
@@ -1664,13 +1671,16 @@ class Controller:
         if do == "cancel":
             f.cancel()
             return None
+        if do == "forget":
+            f.new.forget(str(body.get("id")))
+            return None
         if do == "remove":
             if not f.book.delete(name):
                 return "He does not know %s" % name
             self.greeted.pop(name, None)
             f.changed()
             return None
-        if do not in ("add", "edit", "upload"):
+        if do not in ("add", "edit", "upload", "name"):
             return "Unknown request"
         for q in (name, new) if do == "edit" else (name,):
             if not 1 <= len(q) <= 30 or not all(c.isalnum() or c in " -'." for c in q):
@@ -1687,6 +1697,8 @@ class Controller:
         more = do == "upload" and body.get("more") is True           # of somebody he knows: that person agreed already
         if not more and body.get("consent") is not True:
             return "First this person has to agree in writing"
+        if do == "name":                                            # he met this person already: no camera needed, he may walk on
+            return f.name_new(str(body.get("id")), name, note, call, body.get("photo") is True)
         if self.auto or self.track:
             return "Press STOP first, so that he stands still"
         if do == "upload":
@@ -2586,6 +2598,8 @@ def serve(ctl, port, tls=None):
                 self._send(200, "application/json", json.dumps(d).encode())
             elif self.path in ("/api/people", "/api/people?short=1"):              # names are not in the status, that everybody asks for all the time
                 self._send(200, "application/json", json.dumps(ctl.people(self.path.endswith("=1"))).encode())
+            elif self.path == "/api/people/new":
+                self._send(200, "application/json", json.dumps(ctl.new_faces()).encode())
             elif self.path.startswith("/api/map.png"):
                 self._send(200, "image/png", ctl.map_png())
             elif self.path.startswith("/api/scene.json"):

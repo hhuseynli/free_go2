@@ -3,7 +3,8 @@
 Known people. Runs on the Jetson CPU, needs no network. Never moves the robot.
 
 Only people who agreed in writing are stored (name, how to greet them, date, 128 numbers per picture; up to three small photos only if they agreed to that too).
-They stand in front of him, or pictures are uploaded in the app: those are never kept. Everybody else is "new" and nothing about their face is kept. YOLO (the pose model that finds people) finds eyes and nose, SFace (Apache 2.0, OpenCV zoo) tells who it is.
+They stand in front of him, or pictures are uploaded in the app: those are never kept. Everybody else is "new": the app shows them for FORGET_S so that somebody can
+give them a name (they agree in writing first). Until then they are in memory only (Strangers), never in a file, a log or the status. YOLO (the pose model that finds people) finds eyes and nose, SFace (Apache 2.0, OpenCV zoo) tells who it is.
 
     python3 faces.py --get-models                       # once, needs internet
     python3 faces.py --enroll "Leyla" --consent         # stands 1-1.5 m in front of the robot's nose, looks at it
@@ -15,6 +16,7 @@ import argparse
 import base64
 import json
 import os
+import secrets
 import threading
 import time
 import urllib.request
@@ -32,7 +34,32 @@ SURE = 0.5               # YOLO must see both eyes and the nose: no faces from t
 PHOTOS, NUMBERS = 3, 24   # kept for one person: small photos (about 5 kB each), and faces as numbers. The uploaded pictures are never stored
 UPLOAD, BYTES, SIDE = 6, 1500000, 4000      # pictures at once, size of one, longest side in pixels. The phone sends 1280 pixels, 0.2-0.6 MB
 WORK = 1280              # pixels: bigger pictures are made smaller at once
+# People he does not know, until somebody names them. In memory only
+FORGET_S, STRANGERS = 1800.0, 12         # after he last saw them; at most so many, oldest out first
+SETS, SHOWN = 12, 3      # faces as numbers and small pictures of one of them
+OTHER = 0.35             # cosine to the mean: below it two pictures show different people. LFW, faces 22 pixels wide: 0.1 % of others pass, 0.5 % of the same do not
+JOIN = 0.50              # the same stranger again: stricter than SAME, because two people in one are worse than one person shown twice. LFW, 3 pictures against 3: 0 of 62250 pairs of different people, 0 of 250 split
+# He gets better at people he knows, by himself
+LEARN, CLEAR = 0.60, 0.20                # so sure (0 of 48000 strangers in LFW), and so far above the second best
+LEARNED, AT_ONCE = 8, 2  # sets kept for one person besides those given at the start; new ones from one meeting
+TWIN = 0.85              # so much like a set he has: nothing new in it
+SHARP = 40.0             # variance of the Laplacian: 95 of 100 small LFW faces have more, no blurred one has (up to 30)
 PLACE = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366]])      # where SFace wants them
+
+
+def unit(v):
+    v = np.asarray(v, np.float32).ravel()
+    return v / max(float(np.linalg.norm(v)), 1e-9)
+
+
+def likeness(sets, v):
+    """Of one face to the sets of one person: the three best count."""
+    return float(np.sort(sets @ v)[-3:].mean())
+
+
+def sharp(face):
+    import cv2
+    return float(cv2.Laplacian(face, cv2.CV_64F).var())
 
 
 class Book:
@@ -44,23 +71,43 @@ class Book:
         self.rev = str(time.time())              # another one after every change: the app asks for the photos only then
         try:
             with open(path) as f:
-                self.people = {n: dict(consent=p["consent"], note=str(p.get("note", "")), call=str(p.get("call", "")), photos=list(p.get("photos") or [q for q in [p.get("photo")] if q]), v=np.array(p["v"], np.float32)) for n, p in json.load(f).items()}
+                self.people = {n: dict(consent=p["consent"], note=str(p.get("note", "")), call=str(p.get("call", "")), photos=list(p.get("photos") or [q for q in [p.get("photo")] if q]), v=np.array(p["v"], np.float32), learned=self._learned(p)) for n, p in json.load(f).items()}
         except (OSError, ValueError, KeyError):
             pass
 
-    def _save(self):
+    @staticmethod
+    def _learned(p):
+        """A list of its own in the file: an older version of the program reads "v", the sets given at the start, and does not see this one."""
+        try:
+            return np.array(p.get("learned") or [], np.float32).reshape(-1, len(p["v"][0]))
+        except (ValueError, TypeError, IndexError):          # not worth losing the people for
+            return np.zeros((0, 128), np.float32)
+
+    @staticmethod
+    def sets(p):
+        return np.concatenate([p["v"], p["learned"]]) if len(p.get("learned", ())) else p["v"]
+
+    def like(self, p, v):
+        """Learned sets can only help, and only a face that is a little like those given at the start: they never let somebody else in by themselves."""
+        own = likeness(p["v"], v)
+        return max(own, likeness(self.sets(p), v)) if own >= OTHER else own
+
+    def _save(self, seen=True):
+        """seen: something changed that the app shows."""
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = self.path + ".tmp"
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump({n: dict(consent=p["consent"], note=p.get("note", ""), call=p.get("call", ""), photos=p.get("photos", []), v=np.round(p["v"], 5).tolist()) for n, p in self.people.items()}, f)
+            json.dump({n: dict(consent=p["consent"], note=p.get("note", ""), call=p.get("call", ""), photos=p.get("photos", []), v=np.round(p["v"], 5).tolist(),
+                              learned=np.round(p["learned"], 5).tolist()) for n, p in self.people.items()}, f)
         os.replace(tmp, self.path)
-        self.rev = str(time.time())
+        if seen:
+            self.rev = str(time.time())
 
     def add(self, name, vectors, consent, note="", photos=(), call=""):
         if not consent:
             raise ValueError("written consent is needed")
         v = np.array(vectors, np.float32)
-        p = dict(consent=time.strftime("%Y-%m-%d"), note=note, call=call, photos=list(photos)[:PHOTOS], v=v / np.linalg.norm(v, axis=1, keepdims=True))
+        p = dict(consent=time.strftime("%Y-%m-%d"), note=note, call=call, photos=list(photos)[:PHOTOS], v=v / np.linalg.norm(v, axis=1, keepdims=True), learned=np.zeros((0, v.shape[1]), np.float32))
         with self.lock:
             self.people = {**self.people, name: p}           # a new dict: another thread may be reading the old one
             self._save()
@@ -72,9 +119,28 @@ class Book:
                 return False
             p, v = self.people[name], np.array(vectors, np.float32)
             v = np.concatenate([v / np.linalg.norm(v, axis=1, keepdims=True), p["v"]])[:NUMBERS]
-            self.people = {**self.people, name: dict(p, v=v, photos=(list(photos) + p["photos"])[:PHOTOS])}
+            self.people = {**self.people, name: dict(p, v=v, learned=p["learned"][:NUMBERS - len(v)], photos=(list(photos) + p["photos"])[:PHOTOS])}
             self._save()
         return True
+
+    def learn(self, name, vectors):
+        """Somebody he is sure of: what looks new is kept beside the sets given at the start. Only those count for being sure,
+        so one learned set never opens the door for the next, further away. -> how many were kept"""
+        with self.lock:
+            p, got = self.people.get(name), []
+            if p is None:
+                return 0
+            for v in map(unit, vectors):
+                own = likeness(p["v"], v)
+                second = max((self.like(q, v) for n, q in self.people.items() if n != name), default=0.0)
+                if len(got) < AT_ONCE and own >= LEARN and own - second >= CLEAR and max(float(q @ v) for q in [*self.sets(p), *got]) < TWIN:
+                    got.append(v)
+            room = min(LEARNED, NUMBERS - len(p["v"]))
+            if not got or room < 1:
+                return 0
+            self.people = {**self.people, name: dict(p, learned=np.array([*got, *p["learned"]], np.float32)[:room])}
+            self._save(seen=False)
+            return len(got)
 
     def delete(self, name):
         with self.lock:
@@ -101,10 +167,83 @@ class Book:
 
     def match(self, v):
         """(name or None, likeness)"""
-        v = np.asarray(v, np.float32).ravel()
-        v = v / max(float(np.linalg.norm(v)), 1e-9)
-        best = max(((float(np.sort(p["v"] @ v)[-3:].mean()), n) for n, p in self.people.items()), default=(0.0, None))
+        v = unit(v)
+        best = max(((self.like(p, v), n) for n, p in self.people.items()), default=(0.0, None))
         return (best[1], best[0]) if best[0] >= SAME else (None, best[0])
+
+
+class Strangers:
+    """People he met and does not know, for the page Faces. In memory only: nothing here may write a file or a log line."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.all = []                            # dicts: id, v (newest first), photos [(sharpness, JPEG)], t (last seen), times
+        self.rev = str(time.time())
+
+    def _changed(self, left):
+        self.all, self.rev = left, secrets.token_hex(4)
+
+    def tidy(self):
+        """Forgets who was not seen for a while."""
+        with self.lock:
+            left = [c for c in self.all if time.monotonic() - c["t"] < FORGET_S]
+            if len(left) < len(self.all):
+                self._changed(left)
+
+    def clear(self):
+        with self.lock:
+            if self.all:
+                self._changed([])
+
+    def forget(self, cid):
+        with self.lock:
+            left = [c for c in self.all if c["id"] != cid]
+            if len(left) < len(self.all):
+                self._changed(left)
+
+    def get(self, cid):
+        self.tidy()
+        return next((c for c in self.all if c["id"] == cid), None)
+
+    def list(self):
+        """For the page. Never the numbers."""
+        self.tidy()
+        with self.lock:
+            return dict(rev=self.rev, new=[dict(id=c["id"], ago=round(time.monotonic() - c["t"]), times=c["times"], photos=[q for _, q in c["photos"]])
+                                           for c in sorted(self.all, key=lambda c: -c["t"])])
+
+    def met(self, shots, book):
+        """shots: [(numbers, 112 x 112 picture)] of one look that ended with "new". Two people in one look are kept apart."""
+        groups = []
+        for v, img in shots:
+            g = max(groups, key=lambda g: float(np.mean([q[0] for q in g], 0) @ v), default=None)
+            if g is None or float(np.mean([q[0] for q in g], 0) @ v) < OTHER:
+                g = []
+                groups.append(g)
+            g.append((v, img))
+        for g in groups:
+            m = unit(np.mean([v for v, _ in g], 0))
+            if len(g) > 1 and book.match(m)[0] is None:          # one picture alone: somebody walked through
+                self._join(g, m)
+
+    def _join(self, g, m):
+        photos = [(sharp(img), small_photos([img])[0]) for _, img in g]
+        with self.lock:
+            self.tidy()
+            c = max(self.all, key=lambda c: likeness(c["v"], m), default=None)
+            if c is not None and (likeness(c["v"], m) < JOIN or min(float(c["v"].mean(0) @ v) for v, _ in g) < OTHER):
+                c = None
+            old = c or dict(id=secrets.token_hex(4), v=np.zeros((0, len(m)), np.float32), photos=[], times=0)
+            new = dict(old, v=np.concatenate([[v for v, _ in g], old["v"]])[:SETS].astype(np.float32), t=time.monotonic(), times=old["times"] + 1,
+                       photos=sorted(photos + old["photos"], key=lambda q: -q[0])[:SHOWN])
+            self._changed([new] + sorted((q for q in self.all if q is not c), key=lambda q: -q["t"])[:STRANGERS - 1])
+
+    def known(self, book):
+        """Somebody was stored: he is not shown as new any more."""
+        with self.lock:
+            left = [c for c in self.all if book.match(c["v"].mean(0))[0] is None]
+            if len(left) < len(self.all):
+                self._changed(left)
 
 
 def small_photos(shots, most=1):
@@ -249,6 +388,8 @@ class FaceID:
         self.log = log
         self.book = book or Book()
         self.reader, self.camera = reader, camera
+        self.new = Strangers()
+        self.seen = []                           # the last look: (numbers, picture, who)
         self.wake = threading.Event()
         self.res, self.n = "unclear", 0
         threading.Thread(target=self._run, name="faces", daemon=True).start()
@@ -291,6 +432,32 @@ class FaceID:
         self.job = j
         self.wake.set()
 
+    def name_new(self, cid, name, note, call, photo=False):
+        """Somebody he met agreed in writing and gets a name. -> error or None"""
+        if self.job is not None and self.job["state"] == "look":
+            return "He is still looking at %s" % self.job["name"]
+        with self.new.lock, self.book.lock:      # two phones at once
+            c = self.new.get(cid)
+            if c is None:
+                return "Neo has forgotten this face by now. He has to meet this person again"
+            if name in self.book.people:
+                return "There is a %s already" % name
+            who = self.book.match(c["v"].mean(0))[0]
+            if who is not None:
+                return "He knows this face already: %s" % who
+            self.book.add(name, c["v"], True, note, [q for _, q in c["photos"]] if photo else [], call)
+            self.new.forget(cid)
+            self.new.known(self.book)
+        self.log("Faces: somebody new was stored")
+        self.changed()
+
+    def _after_look(self, res, seen):
+        """The answer is out already: the greeting does not wait for this."""
+        if res == "new":
+            self.new.met([(v, img) for v, img, who in seen if who is None], self.book)
+        elif isinstance(res, tuple) and all(who == res[1] for _, _, who in seen):
+            self.book.learn(res[1], [v for v, img, _ in seen if sharp(img) >= SHARP])
+
     def _upload(self, j):
         (owner, imgs), self.imgs = self.imgs, (None, [])
         if owner is not j:                       # stopped, and others were uploaded in the meantime
@@ -332,6 +499,7 @@ class FaceID:
             self.book.add(j["name"], got, True, j["note"], small, j["call"])
         j.update(state="done", text="He knows %s now, from %d picture%s%s" % (j["name"], len(got), "" if len(got) == 1 else "s", note))
         self.log("Faces: stored from pictures")
+        self.new.known(self.book)
         self.changed()
 
     def cancel(self):
@@ -353,7 +521,7 @@ class FaceID:
                 time.sleep(0.05)
                 continue
             v = v / max(float(np.linalg.norm(v)), 1e-9)
-            if got and float(np.mean(got, 0) @ v) < 0.35:
+            if got and float(np.mean(got, 0) @ v) < OTHER:
                 other += 1
                 if other > 4:
                     return j.update(state="failed", text="He sees two different people. One at a time, please")
@@ -370,11 +538,12 @@ class FaceID:
             self.book.add(j["name"], got, True, j["note"], small_photos(shots), j["call"])
             j.update(state="done", text="He knows %s now" % j["name"])
             self.log("Faces: somebody new was stored")
+            self.new.known(self.book)
             self.changed()
 
     def look(self):
         """One question: several pictures must agree."""
-        votes, t0, self.like = [], time.monotonic(), None
+        votes, t0, self.like, self.seen = [], time.monotonic(), None, []
         while time.monotonic() - t0 < self.TIME_S:
             img = self.camera.grab()
             v = self.reader(img) if img is not None else None
@@ -384,6 +553,7 @@ class FaceID:
             who, like = self.book.match(v)
             self.like = max(like, self.like or 0.0)
             votes.append(who)
+            self.seen.append((unit(v), img, who))
             for who in set(votes):
                 if votes.count(who) >= self.LOOKS:
                     return ("known", who) if who is not None else "new"
@@ -391,7 +561,9 @@ class FaceID:
 
     def _run(self):
         while True:
-            self.wake.wait()
+            if not self.wake.wait(20.0):
+                self.new.tidy()                  # also while nobody looks at the page
+                continue
             self.wake.clear()
             n, j = self.n, self.job
             try:
@@ -409,6 +581,12 @@ class FaceID:
                 res = "unclear"
             if n == self.n:
                 self.res = res
+            seen, self.seen = self.seen, []
+            try:
+                self._after_look(res, seen)
+            except Exception as e:  # noqa: BLE001  a nicety. Only the kind of error: no picture, no numbers in the log
+                self.log("Faces: %s after a look" % type(e).__name__)
+            del seen
 
 
 def main():
@@ -431,7 +609,7 @@ def main():
             urllib.request.urlretrieve(url, os.path.join(MODELS, name))
     if a.list:
         for n, p in sorted(book.people.items()):
-            print("%-20s consent %s, %d pictures" % (n, p["consent"], len(p["v"])))
+            print("%-20s consent %s, %d pictures, %d learned" % (n, p["consent"], len(p["v"]), len(p["learned"])))
     if a.delete:
         print("deleted" if book.delete(a.delete) else "not found")
     if a.enroll and not a.consent:
