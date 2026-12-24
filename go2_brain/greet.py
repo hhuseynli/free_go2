@@ -113,6 +113,15 @@ class Met:
             main["until"] = max(main["until"], now + self.KEEP_S)
         return main
 
+    def knows(self, a, d):
+        """Who stands there in the last picture: greeted a while ago (True), not (False), or cannot tell (None). The place need not be exactly the same:
+        the distances of two cameras may have been joined."""
+        there = [(abs(w[0] - a), i) for i, w in enumerate(self.wears or []) if abs(w[0] - a) < self.ASIDE and (d is None or w[1] is None or abs(w[1] - d) < self.STEP_M)]
+        if not there:
+            return None
+        i = min(there)[1]
+        return True if self.who[i] is not None else False if self.wears[i][2] is not None else None
+
     def at(self, near):
         """Who of the last picture is there."""
         there = [(abs(w[0] - near[0]), i) for i, w in enumerate(self.wears or []) if self.who[i] is not None] if near is not None else []

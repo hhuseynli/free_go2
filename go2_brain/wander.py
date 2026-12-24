@@ -1572,8 +1572,8 @@ class Controller:
         persons, wears = cam_snap.get("persons") or [], cam_snap.get("wears")
         if wears is None:                                        # nobody can be told apart (simulator)
             return self.spot.look(now, persons)
-        there = {w[:2]: True if p is not None else False if w[2] is not None else None for w, p in zip(wears, self.met.look(now, wears))}
-        return self.spot.look(now, persons, [there.get(tuple(q[:2])) for q in persons])
+        self.met.look(now, wears)
+        return self.spot.look(now, persons, [self.met.knows(q[0], q[1]) for q in persons])
 
     def _card_watch(self, now):
         """The card is really out and waits: he says so. Not before, not when it failed; silent without such a sound."""

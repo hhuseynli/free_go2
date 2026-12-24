@@ -94,6 +94,12 @@ class MetTest(unittest.TestCase):
         a, b = m.look(.4, [(0., 1.5, "red", "top"), (.1, 1.5, "red", "top")])  # the same shirt
         self.assertEqual([a is None, b is None].count(True), 1)
 
+    def test_place_need_not_be_exactly_the_same(self):
+        m = greet.Met(like)
+        m.greeted(0., [(0., 1.5, "red", "top")], (0., 1.5))
+        m.look(2., [(0., 1.5, "red", "top"), (.4, 1.5, "blue", "top"), (-.4, 1.5, None, "top")])
+        self.assertEqual([m.knows(a, d) for a, d in ((.03, 1.7), (.4, 1.5), (-.4, 1.5), (.03, 3.), (1., 1.5))], [True, False, None, None, None])
+
     def test_who_stands_beside_is_greeted_after_a_minute(self):
         m = greet.Met(like)
         m.greeted(0., [(0., 1.5, "red", "top"), (.5, 1.8, "blue", "top"), (.5, 4.5, "far", "top")], (0., 1.5))
