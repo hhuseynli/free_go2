@@ -5,13 +5,14 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import gridnav
 import mapfind
+import walls
 import wander
 
 
@@ -209,6 +210,32 @@ class RestartTest(unittest.TestCase):
         c.reset_map()
         self.assertIsNone(c.finder)
         self.assertIsNone(self.controller().finder)
+
+    def test_reset_forgets_the_charger_and_does_not_go_on_to_it(self):
+        c = self.controller()
+        c.pad.move((1., 2., 0.), "lidar")
+        c.home = Mock(active=Mock(return_value=True))
+        with patch.object(c, "_home_cancel") as stop:
+            c.reset_map()
+        stop.assert_called_once()
+        self.assertIsNone(c.pad.pose)
+        self.assertIsNone(self.controller().pad.pose)                       # also after the next start
+
+    def test_a_fresh_map_keeps_its_own_lines_and_not_the_old_ones(self):
+        old = self.controller()
+        old.walls.add((5., 5., 0.))
+        old.pad.move((1., 2., 0.), "lidar")
+        old._save_map()
+        a = SimpleNamespace(sim=False, auto=False, speed=.3, manual_speed=.5, fresh_map=True, no_camera=True)
+        c = wander.Controller(a, Mock(motion_mode=Mock(return_value="?")))
+        self.assertEqual((c.walls.lines, c.pad.pose), ([], None))
+        self.assertEqual(len(walls.Walls(old.walls.path).lines), 1)          # nothing lost by a mere start
+        c._save_map()
+        n = self.controller()
+        self.assertEqual((n.walls.lines, n.pad.pose), ([], None))            # the new map comes without the old place
+        c.walls.add((0., 0., 0.))
+        self.assertEqual(self.controller().walls.lines, c.walls.lines)       # a line drawn on the fresh map stays
+        self.assertEqual(len([f for f in os.listdir(wander.MAP_DIR) if f.endswith("_walls.json")]), 1)
 
     def test_not_while_going_home(self):
         c = self.controller()

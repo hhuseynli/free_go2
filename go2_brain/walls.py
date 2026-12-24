@@ -2,14 +2,18 @@
 import json
 import math
 import os
+import time
 
 AHEAD_M, WIDE_M, STEP_M = 0.65, 1.2, 0.05      # the line is drawn this far in front of the body centre, this wide
 
 
 class Walls:
-    def __init__(self, path=None):
+    def __init__(self, path=None, fresh=False):
+        """fresh: a new map is started. The lines on the disk belong to another one: put into the archive at the first save."""
         self.path, self.lines, self.old = path, [], []      # old: they belong to the map it is looking for (mapfind.py)
-        self.t = -1e9
+        self.t, self.fresh = -1e9, fresh
+        if fresh:
+            return
         try:
             with open(path) as f:
                 d = json.load(f)
@@ -20,6 +24,9 @@ class Walls:
     def save(self):
         if self.path:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            if self.fresh and os.path.exists(self.path):
+                os.replace(self.path, os.path.join(os.path.dirname(self.path), time.strftime("old_%Y%m%d_%H%M%S_walls.json")))
+            self.fresh = False
             with open(self.path + ".tmp", "w") as f:
                 json.dump(dict(lines=self.lines, old=self.old), f)
             os.replace(self.path + ".tmp", self.path)

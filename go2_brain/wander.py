@@ -165,7 +165,7 @@ class Controller:
         self.map_pending = False            # the map loaded from the disk has not been checked yet
         self.map_saved_t = now
         self.pad = homing.Pad(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "dock.json"), self.log)
-        self.walls = walls.Walls(None if getattr(args, "sim", False) or getattr(args, "fresh_map", False) else os.path.join(MAP_DIR, "walls.json"))
+        self.walls = walls.Walls(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "walls.json"), fresh=getattr(args, "fresh_map", False))
         self.home = None                   # homing.Homing while going back to the charger
         self.low_since = None
         self.low_tries = 0
@@ -772,6 +772,10 @@ class Controller:
     def _save_map(self):
         try:
             os.makedirs(MAP_DIR, exist_ok=True)
+            if self.walls.fresh:                     # --fresh-map: lines and charger of the old place must not come back with the new map
+                self.walls.save()
+                if self.pad.pose is None:
+                    self.pad.forget()
             self.grid.save(MAP_FILE)
         except Exception as e:  # noqa: BLE001
             print("map not saved:", e, flush=True)
@@ -826,7 +830,10 @@ class Controller:
         return out
 
     def reset_map(self):
+        if self.home is not None and self.home.active():
+            self._home_cancel("the map was cleared")
         self._drop_aside()
+        self.pad.forget()                            # its place was written in the numbers of the old map
         self.trust, self.home_wanted = mapfind.Trust(), False
         self.grid.clear()
         self.walls.clear()
