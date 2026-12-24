@@ -188,7 +188,7 @@ class RulesTest(unittest.TestCase):
         self.assertIn("charging", self.ctl._go_home())
         self.r.charging = lambda: False
         self.ctl.pad.forget()
-        self.assertIn("not on the map", self.ctl._go_home())
+        self.assertIn("where his charger is", self.ctl._go_home())
 
     def test_wandering_stays_on_when_battery_is_fine(self):
         self.ctl.auto = True

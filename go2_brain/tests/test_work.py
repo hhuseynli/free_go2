@@ -198,7 +198,7 @@ class OnTheRobotTest(Base):
         ctl._go_home.assert_not_called()
         self.assertTrue(ctl.auto)
         ctl.heat.state = "ok"
-        self.go(ctl, 90)
+        self.go(ctl, 400, lambda: ctl._go_home.called)                              # how long he lies there is random
         ctl._go_home.assert_called()
 
     def test_lost_at_closing_time_he_looks_for_his_place_first(self):

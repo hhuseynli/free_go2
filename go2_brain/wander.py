@@ -403,7 +403,7 @@ class Controller:
                 dr.lidar_off = False                   # someone drives it off the pad: LiDAR at once
                 self._dock_action("lidar_on")
         if remote:
-            state, info = "REMOTE", "The remote is in use - the program sends no commands"
+            state, info = "REMOTE", "The app waits until the remote is put down"
             self.moving = False          # the remote has control, no StopMove from here
         elif busy:
             state, info = "ACTION", busy_name + " in progress"
@@ -447,7 +447,7 @@ class Controller:
             if lying or (a.need_panel and not panel_ok) or cam_snap is None:
                 state, cmd = "WAITING", "stop"
                 if lying:
-                    info = "The robot is lying down - press 'Stand up'"
+                    info = "He is lying down. He has to stand up first"
                 elif cam_snap is None:
                     info = "No camera data - following stopped"
                 else:
@@ -465,7 +465,7 @@ class Controller:
         elif auto and now >= resume_at and (lying or (a.need_panel and not panel_ok) or not obs.has_lidar):
             state, cmd = "WAITING", "stop"
             if lying:
-                info = "The robot is lying down - press 'Stand up'"
+                info = "He is lying down. He has to stand up first"
             elif not obs.has_lidar:
                 info = "No LiDAR data"
             else:
@@ -959,6 +959,8 @@ class Controller:
                 "mood": self.mood.name if getattr(self.args, "moods", False) else "",
                 "demo_gestures": getattr(self.args, "demo_gestures", False), "heard": self.heard, "listening": now < self.called_until,
                 "work": self.work.status(), "roam": self.roam, "undock_soc": getattr(self.args, "undock_soc", UNDOCK_SOC),
+                # why he stands: on the charger, told to stay there, lying down
+                "pad": charging is True or self.dockrun is not None and self.dockrun.phase == "docked" and not self.off_pad, "stay": self.stay, "lying": bool(self.was_lying),
             }
 
     # ------------------------------------------------------------ dock (shadow)
@@ -1018,7 +1020,7 @@ class Controller:
             st = self.robot.state
             if (st is None or self.robot.age(self.robot.state_t) > 0.5 or not st.body_height >= 0.2
                     or self._sport_mode() in LYING_MODES):
-                return "Stand the robot up first"
+                return "He is lying down. Stand him up first"
             if self.robot.charging() is not False:
                 return "Already charging or battery data unavailable"
             if self.robot.age(self.robot._cloud_t) > 0.5:
@@ -1049,14 +1051,14 @@ class Controller:
             return "Already charging" if charging else "No battery data"
         if self.pad.pose is None:
             return ("Still finding my place on the old map. Let me wander a bit first." if self.finder is not None and self.finder.pad is not None
-                    else "Charger not on the map yet. Dock once, then it knows the place.")
+                    else "He does not know where his charger is yet. Drive him in front of it, then More, Dock from here")
         if self.view is None or self.pose is None or self.map_pending or self.pose[3] != self.pad.src:
             return "No map position yet"
         if self.robot.remote_active() or time.monotonic() < self.busy_until:
             return "Stop other movement first"
         st = self.robot.state
         if st is not None and (not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES):
-            return "Stand the robot up first"
+            return "He is lying down. Stand him up first"
         with self.cmd_lock:
             with self.lock:
                 self.auto = self.track = False
@@ -1305,7 +1307,7 @@ class Controller:
             self.busy_until, self.busy_name = now + 3.0, "Lying down"
 
     def _too_hot(self):
-        return "The leg motors are hot (%s, %s deg C). Let him cool down lying" % (self.heat.name, self.heat.max) if self.heat.state == "hot" else None
+        return "His legs are hot. Let him lie and cool down" if self.heat.state == "hot" else None
 
     def _rest_down(self, kind, now):
         if self.args.dry_run:
@@ -1409,22 +1411,22 @@ class Controller:
         home = self.home
         for kind, bad, secs, urgent, text in (
                 ("fell", fell, 15 if trick else 2, True, "Neo fell over"),
-                ("hot", self.heat.state == "hot", 0, True, "Leg motors are hot (%s, %s deg C): Neo lies down until they are cool" % (self.heat.name, self.heat.max)),
-                ("warm", self.heat.state == "warm", 0, False, "Leg motors are getting warm (%s, %s deg C): no tricks" % (self.heat.name, self.heat.max)),
-                ("battery", soc is not None and soc <= 15 and charging is False, 20, True, "Battery at %s%% and not charging" % soc),
+                ("hot", self.heat.state == "hot", 0, True, "His legs are hot, so he lies down. He needs at least 5 minutes"),
+                ("warm", self.heat.state == "warm", 0, False, "His legs are getting warm: no tricks until they cool down"),
+                ("battery", soc is not None and soc <= 15 and charging is False, 20, True, "Battery %s%%: %s" % (soc, "he is on his way to the charger" if home is not None and home.active() else "tap Charge or carry him to the charger")),
                 ("home", home is not None and home.phase in ("wait", "failed") and charging is not True
-                 and not str(home.result).startswith("Aborted"), 60, True, "Neo cannot get to its charger"),
+                 and not str(home.result).startswith("Aborted"), 60, True, "He cannot reach his charger. Clear the way, then tap Charge"),
                 ("closing", self.closed_err is not None, 0, True, "Working hours are over, but Neo is not on his charger: %s" % self.closed_err),
-                ("no temps", self.roam and not (hasattr(self.robot, "temps") and self.robot.temps() is not None), 10, False, "No motor temperatures: Neo cannot tell when his legs are too hot"),
-                ("leaving", self.leaving and self.leave_next > now and self.dockrun is None, 1, True, "Neo cannot leave its charger: something is behind it"),
-                ("lidar", self.roam and not obs.has_lidar and not lying, 15, True, "No LiDAR data: Neo stands still"),
-                ("empty", dev.get("cards_available") is False, 5, False, "The card dispenser is empty"),
-                ("jam", (d.get("last") or {}).get("result") == "no_card_out", 1, False, "A card is stuck in the dispenser"),
-                ("cards", d.get("online") is False, 60, False, "The card dispenser is not reachable"),
+                ("no temps", self.roam and not (hasattr(self.robot, "temps") and self.robot.temps() is not None), 10, False, "He cannot feel how warm his legs are. Restart him if this stays"),
+                ("leaving", self.leaving and self.leave_next > now and self.dockrun is None, 1, True, "Something is behind him. Clear 1.5 m so he can get off the charger"),
+                ("lidar", self.roam and not obs.has_lidar and not lying, 15, True, "He cannot see around him, so he stands still. Restart him if this stays"),
+                ("empty", dev.get("cards_available") is False, 5, False, "No cards left. Fill the dispenser"),
+                ("jam", (d.get("last") or {}).get("result") == "no_card_out", 1, False, "A card is stuck. Open the dispenser and take it out"),
+                ("cards", d.get("online") is False, 60, False, "The card dispenser does not answer. Is it switched on and in the Wi-Fi?"),
                 ("cam", bool(cam_err), 10, False, "Depth camera: %s" % cam_err),
                 ("sound", bool(sound_err), 3, False, "Speaker: %s" % sound_err),
-                ("mode", mode.startswith("error:"), 20, True, "Motion service: " + mode),
-                ("stt", self.links is not None and self.links.state.get("stt") is False, 60, False, "The speech-to-text does not answer")):
+                ("mode", mode.startswith("error:"), 20, True, "He cannot walk now. Restart him if this stays (motion service: %s)" % mode[6:].strip()),
+                ("stt", self.links is not None and self.links.state.get("stt") is False, 60, False, "He does not understand speech now. Use the buttons in the app")):
             if not bad:
                 if self.alert_since.pop(kind, None) is not None:
                     self.alerts.over(kind)
@@ -1449,7 +1451,7 @@ class Controller:
             return "Stop other movement first"
         st = self.robot.state
         if st is not None and not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES:
-            return "Stand the robot up first"
+            return "He is lying down. Stand him up first"
         if self._room() < DANCE_ROOM:
             return "Not enough room here"
         if self.args.dry_run:
@@ -1814,7 +1816,7 @@ class Controller:
 
     def _start_come(self, bearing, now):
         if self.cam is None or not self.cam.can_track():
-            return "I cannot see people: no camera or no pose model"
+            return "His camera is off, so he cannot find you"
         if self._too_hot():
             return self._too_hot()
         if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)):
@@ -1823,7 +1825,7 @@ class Controller:
             return "Stop other movement first"
         st = self.robot.state
         if st is None or not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES:
-            return "Stand the robot up first"
+            return "He is lying down. Stand him up first"
         self.cam.set_seek(True)
         with self.cmd_lock:
             with self.lock:
@@ -1905,7 +1907,7 @@ class Controller:
             return "Not ready: position, remote or another action"
         st = self.robot.state
         if st is None or not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES:
-            return "Stand the robot up first"
+            return "He is lying down. Stand him up first"
         with self.cmd_lock:
             with self.lock:
                 self.auto = self.track = False
@@ -2099,10 +2101,10 @@ class Controller:
         self.heartbeat = now
         if (path in ("/api/auto", "/api/track") and body.get("on")) or path == "/api/action":
             if (self.dockrun is not None and self.dockrun.active()) or (self.home is not None and self.home.active()):
-                return {"ok": False, "error": "Abort docking first"}
+                return {"ok": False, "error": "He is busy with the charger. Cancel that first"}
         what = str(body.get("name", "")) if path == "/api/action" else ""
         if self.heat.state != "ok" and (path == "/api/party" and body.get("on") is not False or what in TRICKS):
-            return {"ok": False, "error": self._too_hot() or "The leg motors are warm: no tricks until they cool down"}
+            return {"ok": False, "error": self._too_hot() or "His legs are warm: no tricks until they cool down"}
         if self._too_hot() and (what not in ("", "sit") or path == "/api/undock"
                                 or path in ("/api/auto", "/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on")):
             return {"ok": False, "error": self._too_hot()}
@@ -2141,8 +2143,7 @@ class Controller:
         elif path == "/api/track":
             on = bool(body.get("on"))
             if on and (self.cam is None or not self.cam.can_track()):
-                return {"ok": False, "error": "Cannot follow: " + (
-                    "no camera" if self.cam is None else "pose model not loaded")}
+                return {"ok": False, "error": "His camera is off, so he cannot follow" if self.cam is None else "He cannot recognise people now, so he cannot follow"}
             if on:
                 with self.lock:
                     was_auto, self.auto = self.auto, False
@@ -2300,7 +2301,7 @@ class Controller:
         if name in ("heart", "dance", "hello", "stretch"):
             st = self.robot.state
             if st is not None and not st.body_height >= 0.2:
-                return "Stand the robot up first"
+                return "He is lying down. Stand him up first"
         if name == "dance":
             v, p = self.view, self.pose
             if v is None or p is None or float(v.dist_at(np.array(p[0]), np.array(p[1]))) < DANCE_ROOM:

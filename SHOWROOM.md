@@ -60,7 +60,7 @@ MIC=plughw:2,0
 
 ## Every day
 
-- Start: `./run_showroom.sh`, look at the app: it finds Neo, no "No LiDAR data", cards are there. Press "Let him live".
+- Start: `./run_showroom.sh`, look at the app: it finds Neo, no "He cannot see", cards are there. Press "Let him live".
 - Fill the cards. In the evening: "Go charge", then `./run_showroom.sh stop`.
 - The remote is always within reach. STOP in the app needs Wi-Fi, the remote does not.
 
@@ -68,8 +68,8 @@ MIC=plughw:2,0
 
 | What | Do |
 |---|---|
-| Alert "Leg motors are hot" | leave him lying until it goes away. If it keeps coming: walk less, have the motor checked |
-| Stands still, "No LiDAR data" | `./run_showroom.sh stop`, start again |
+| Alert "His legs are hot" | leave him lying until it goes away. If it keeps coming: walk less, have the motor checked |
+| Stands still, "He cannot see" | `./run_showroom.sh stop`, start again |
 | Cannot find the charger | nobody in front of it? Else drive it there, "Dock from here" |
 | Does not know where it is | let it walk a few minutes. Else Clear map, dock once, draw the lines again |
 | Looks down at people instead of up | `LOOK_UP` in `greet.py`: other sign |

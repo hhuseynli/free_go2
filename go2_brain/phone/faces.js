@@ -105,9 +105,9 @@ $("fForm").onsubmit = async e => {
   const f = fields(); document.activeElement.blur();
   if (await send({ do: "edit", name: editing.name, new: f.name, call: f.call, note: f.note })) { form = false; text($("fInfo"), "Saved"); pageParts(); people(); }
 };
-$("fRemove").onclick = async () => {
-  const n = editing.name; if (!confirm("Remove " + n + "? Neo forgets the face, the photos and the greeting.")) return;
-  if (await send({ do: "remove", name: n })) { form = false; text($("fInfo"), n + " was removed"); pageParts(); people(); }
+$("fRemove").onclick = () => {
+  const n = editing.name;
+  ask("Remove " + n + "? Neo forgets the face, the photos and the greeting.", "Remove", async () => { if (await send({ do: "remove", name: n })) { form = false; text($("fInfo"), n + " was removed"); pageParts(); people(); } });
 };
 $("fBack").onclick = () => { if (form && !mine) { form = false; pageParts(); } else show("more"); };
 $("toFaces").onclick = () => { if (!mine) form = false; text($("fInfo"), ""); pageParts(); $("faces").scrollTop = 0; show("faces"); };
