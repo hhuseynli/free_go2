@@ -1,6 +1,6 @@
 "use strict";
 const $ = id => document.getElementById(id), body = document.body;
-const SAY = { WANDER: "Exploring the room", LIFE: "Out and about", REST: "Having a rest", SHOW: "Showing off", GREET: "Meeting somebody", COME: "Coming to you",
+const SAY = { WANDER: "Exploring the room", LIFE: "Out and about", REST: "Having a rest", SHOW: "Showing off", GREET: "Meeting somebody", PLAY: "Playing", COME: "Coming to you",
   FOLLOW: "Following somebody", DOCK: "Getting onto the charger", HOME: "Going back to the charger", MANUAL: "You are driving", REMOTE: "The remote is driving",
   ACTION: "Doing a trick", MEASURE: "Measuring", WAITING: "Waiting", STOPPED: "Standing still" };
 let st = null, okT = 0, sheetFor = null, seenAlert = +(store("alert") || 0), readAlert = +(store("read") || 0), wake = null;
@@ -55,7 +55,7 @@ function sentence(s) {
   if (s.state === "WAITING" && s.listening) return "Listening";
   if (s.pad) return "On the charger";
   if (s.state === "WAITING" && blind(s)) return "He cannot see";
-  if ((s.state === "REST" || s.state === "SHOW") && s.info) return s.info;
+  if (["REST", "SHOW", "PLAY"].includes(s.state) && s.info) return s.info;
   const q = window.twin && twin.d && twin.d.q;                        // his real knees: all four folded = he lies
   if (["STOPPED", "WAITING", "ACTION"].includes(s.state) && (s.lying || q && [2, 5, 8, 11].every(k => q[k] < -2.45))) return "Lying down";
   return SAY[s.state] || s.state;
@@ -151,7 +151,7 @@ $("wSave").onclick = async () => { const from = $("wFrom").value, to = $("wTo").
 function renderMore(s, busy) {
   renderAlerts(s); renderWork(s); $("sLive").checked = !!(s.auto || s.roam && !s.stay);
   if (performance.now() - sliding > 1500) for (const [r, v, k] of [["sAuto", "vAuto", "auto_speed"], ["sMan", "vMan", "manual_speed"]]) { $(r).max = s.max_speed; $(r).value = s[k]; text($(v), s[k].toFixed(2) + " m/s"); }
-  $("guard").checked = s.guard; $("camobs").checked = s.cam_obs;
+  $("guard").checked = s.guard; $("sPlay").checked = !!s.play; $("camobs").checked = s.cam_obs;
   const c = s.cam, run = s.dock && s.dock.run, docking = !!(run && run.active);
   $("track").disabled = !(c && c.detector); $("track").classList.toggle("on", s.track); line("track", s.track ? "Stop following" : "Follow a person", s.track ? "He walks after somebody now" : c && c.detector ? "Whoever raises a hand" : "His camera is off");
   $("undock").hidden = !(s.charging || run && run.phase === "docked");
@@ -324,6 +324,7 @@ $("wAdd").onclick = async () => { const r = await post("/api/wall", {}); if (r &
 $("wUndo").onclick = () => post("/api/wall", { undo: true });
 $("mClear").onclick = () => { ask("Clear the map? Neo has to learn the room and the charger again.", "Clear map", () => post("/api/map/reset")); };
 $("guard").onchange = e => { if (e.target.checked) return post("/api/guard", { on: true }); e.target.checked = true; ask("Switch the guard off? Then you can drive Neo into people and things.", "Switch off", () => post("/api/guard", { on: false })); };
+$("sPlay").onchange = e => post("/api/play", { on: e.target.checked });
 $("camobs").onchange = e => post("/api/camobs", { on: e.target.checked });
 for (const [r, v, k] of [["sAuto", "vAuto", "auto"], ["sMan", "vMan", "manual"]]) { $(r).oninput = e => { sliding = performance.now(); text($(v), (+e.target.value).toFixed(2) + " m/s"); }; $(r).onchange = e => post("/api/speed", { [k]: +e.target.value }); }
 $("track").onclick = follow;

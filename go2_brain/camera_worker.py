@@ -13,6 +13,7 @@ import time
 import cv2
 import numpy as np
 
+import gestures
 from sight import FrontEye, View, front_place, merge, shift
 from nav import OBS_MAX_H, OBS_MIN_H, ROBOT_HALF_LEN, ROBOT_HALF_W
 
@@ -108,7 +109,7 @@ class CameraWorker:
         self.log, self.scan, self.stand = log, scan, stand
         self.cam_x = getattr(args, "cam_x", 0.30)
         self.front = None if sim or getattr(args, "no_front_camera", False) else FrontEye(log, busy=busy)
-        self.front_t, self.front_people = 0.0, []       # [(direction, distance, hands up, colours)] of the newest front picture
+        self.front_t, self.front_people = 0.0, []       # [(direction, distance, hands up, colours, gestures.read)] of the newest front picture
         self.lock = threading.Lock()
         self.cam = None
         self.detector = None
@@ -325,9 +326,10 @@ class CameraWorker:
             if tracking:
                 target = self.tracker.update(people, color, time.time())
         near = self._nearest([p for p in people if is_body(p)]) if seek else None
-        colours = None
+        colours = hands = None
         if near is not None:
             from perception import torso_hist
+            hands = gestures.read(near, t)
             colours = torso_hist(color, near["box"])
             near = place(cam, depth, near)
         persons = []
@@ -347,6 +349,9 @@ class CameraWorker:
                 if near is None and far:             # too far or too small for the camera that looks up
                     q = min(far, key=lambda q: q[1])
                     near, colours = (q[0], q[1]), q[3]
+                if hands is None and near is not None:      # close by the camera that looks up shows only a head, 3 m away nothing below it
+                    same = [q for q in self.front_people if abs(q[0] - near[0]) < math.radians(15)]
+                    hands = min(same, key=lambda q: abs(q[0] - near[0]))[4] if same else None
         if watch and not (tracking or viewing or seek):
             people = []                # as before: without a reason to look, it knows of nobody
         ang = dist = search = None
@@ -358,7 +363,7 @@ class CameraWorker:
         keep = (pts[:, 2] > OBS_MIN_H) & (pts[:, 2] < OBS_MAX_H) & \
                ~((np.abs(pts[:, 0]) < ROBOT_HALF_LEN) & (np.abs(pts[:, 1]) < ROBOT_HALF_W))
         snap = {"t": t, "pts": pts, "obs_xy": pts[keep, :2], "n_obs": int(keep.sum()),
-                "ang": ang, "dist": dist, "search": search, "near": near, "colours": colours, "persons": persons, "seen": seen, "front": front, "people": max(len(people), len(persons)),
+                "ang": ang, "dist": dist, "search": search, "near": near, "hands": hands, "colours": colours, "persons": persons, "seen": seen, "front": front, "people": max(len(people), len(persons)),
                 "state": self.tracker.state if tracking else "", "msg": self.tracker.msg if tracking else ""}
         with self.lock:
             self.snap = snap
@@ -383,9 +388,9 @@ class CameraWorker:
             a, d, _ = front_place(p["box"], w, h, pts, up, height)
             if d is not None:
                 a, d = shift(a, d + .08, self.cam_x)
-            res.append((a, d, hands_up(p["kp"], p["box"]), torso_hist(img, p["box"])))
+            res.append((a, d, hands_up(p["kp"], p["box"]), torso_hist(img, p["box"]), gestures.read(p, t)))
         self.front_t, self.front_people = t, res
-        return {"t": t, "list": [(a, d, up > 0) for a, d, up, _ in res]}
+        return {"t": t, "list": [(a, d, up > 0) for a, d, up, _, _ in res]}
 
     # ------------------------------------------------------------ picture
     def _render(self, color, depth, people, target, dist, tracking):

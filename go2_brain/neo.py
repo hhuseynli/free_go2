@@ -30,6 +30,7 @@ PHRASES = {
     "card": ("card", "give a card", "give me a card", "give card", "карту", "дай карту", "карточку", "карточка", "дай карточку", "визитку",
              "дай визитку", "kart ver", "kart", "vizitka ver", "vizitka"),
     "speak": ("speak", "bark", "голос", "hür", "səs ver"),
+    "play": ("play", "let's play", "play with me", "play a game", "поиграем", "давай играть", "давай поиграем", "oynayaq", "gəl oynayaq", "mənimlə oyna", "oyun"),
     "follow": ("follow me", "follow", "за мной", "следуй за мной", "ardımca gəl", "arxamca gəl"),
 }
 

@@ -73,5 +73,7 @@ MIC=plughw:2,0
 | Cannot find the charger | nobody in front of it? Else drive it there, "Dock from here" |
 | Does not know where it is | let it walk a few minutes. Else Clear map, dock once, draw the lines again |
 | Looks down at people instead of up | `LOOK_UP` in `greet.py`: other sign |
+| In a game he leans away from the raised hand | `POSES` in `play.py`: other sign of the first number |
+| No game after the greeting | Events in the app say why ("No game: ..."). Off/on: More, Games with visitors |
 | Too lazy, too busy | the tables at the top of `life.py` |
 | One module makes trouble | start without its option (see `run_showroom.sh`), the rest goes on |
