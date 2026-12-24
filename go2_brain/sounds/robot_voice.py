@@ -2,14 +2,12 @@
 """
 Makes a spoken recording sound like a robot, with cuts. Used on the PC to make the files in this folder, not on the robot.
 
-    python3 robot_voice.py in.wav out.wav [--strength 1.0] [--seed 1] [--clear 0.2 0.8]      16 kHz mono in and out
+    python3 robot_voice.py in.wav out.wav [--strength 0.45] [--stutter 1]      16 kHz mono in and out
 
-1. one flat pitch: the phase of every short piece is thrown away, one pulse per piece is left
-2. a metal tail: two short echoes, and a small part of the clean voice, so that the words stay clear
+1. one flat pitch: the phase of every short piece is thrown away, one pulse per piece is left; mixed with the clean voice
+2. a metal tail: one short echo
 3. coarse steps in time and loudness, as from an old chip
-4. cuts: a syllable starts twice (stutter), or the voice drops out for a moment
---clear: from, to in seconds: a name that must be understood. More of the clean voice there, and no cuts.
-The same file and seed always give the same result.
+4. the first syllable starts twice; the rest is never cut
 """
 import argparse
 import wave
@@ -21,7 +19,7 @@ FS = 16000
 PITCH = 100              # Hz, his one note
 
 
-def flat(x, pitch=PITCH, win=512):
+def flat(x, pitch=PITCH, win=400):
     hop = FS // pitch
     w = np.hanning(win)
     y, norm = np.zeros(len(x) + 2 * win), np.zeros(len(x) + 2 * win)
@@ -57,56 +55,32 @@ def loud_starts(x):
     return sorted((i + 2) * 80 for i in out)
 
 
-def cuts(x, strength, seed, clear=None):
-    """Stutters at the start of syllables, drop-outs in the middle of others. Short fades: no clicks."""
-    rng = np.random.default_rng(seed)
-    a, b = [int(FS * t) for t in clear] if clear else (0, 0)
-    starts = [s for s in loud_starts(x) if not a - 2600 < s < b]
-    if not starts:
+def stutter(x, times):
+    """The first syllable starts twice ("M-Men Neoyam"). Nothing is taken away, and no word after it is touched:
+    cuts inside the words made him hard to understand in the room."""
+    first = loud_starts(x)[:1]
+    if not first or times < 1:
         return x
-    n = max(1, int(round(len(starts) * .34 * strength)))
-    twice = set(rng.permutation(starts)[:n].tolist())
-    fade = np.linspace(0, 1, 32)
-
-    def piece(a, b):
-        q = x[a:b].copy()
-        if len(q) > 64:
-            q[:32] *= fade
-            q[-32:] *= fade[::-1]
-        return q
-    out, last = [], 0
-    for s in starts:
-        if s in twice:
-            d = int(rng.integers(900, 1300))          # 56-81 ms, said again after a short gap
-            out += [piece(last, s)]
-            for _ in range(int(rng.integers(1, 3))):
-                out += [piece(s, s + d), np.zeros(int(rng.integers(320, 560)))]
-            last = s
-        elif rng.random() < .6 * strength:
-            a = s + int(rng.integers(1500, 2100))     # the syllable is already understood by now
-            if a + 500 < len(x):
-                out += [piece(last, a), np.zeros(480)]
-                last = a + 480                        # 30 ms are gone
-    return np.concatenate(out + [piece(last, len(x))])
+    s, d, fade = max(first[0] - 160, 0), 1120, np.linspace(0, 1, 48)      # 70 ms, then a gap of 45 ms
+    q = x[s:s + d].copy()
+    q[:48] *= fade
+    q[-48:] *= fade[::-1]
+    rest = x[s:].copy()
+    rest[:48] *= fade
+    return np.concatenate([x[:s]] + [q, np.zeros(720)] * times + [rest])
 
 
-def robot(x, strength=1.0, seed=1, clear=None):
+def robot(x, strength=.45, times=1):
+    """strength: 0 the clean voice, 1 all robot."""
     x = np.asarray(x, float) / max(np.abs(x).max(), 1e-9)
-    y = like(flat(x), x)
-    fx = np.ones(len(x))
-    if clear:
-        fx[int(FS * clear[0]):int(FS * clear[1])] = .45
-        fx = np.convolve(np.pad(fx, 400, "edge"), np.ones(801) / 801, "valid")
-    clean = 1 - .75 * min(strength, 1.2) * fx
-    y = (1 - clean) * y + clean * x
-    for d, g in ((.011, .45), (.023, .28)):
-        k = int(d * FS)
-        y[k:] += g * strength * fx[k:] * y[:-k]
+    y = strength * like(flat(x), x) + (1 - strength) * x
+    k = int(.009 * FS)
+    y[k:] += .35 * strength * y[:-k]
     y = y / np.abs(y).max()
-    y = .55 * y + .45 * crush(y, 6, 3)
-    y = cuts(y, strength, seed, clear)
+    y = (1 - .3 * strength) * y + .3 * strength * crush(y, 6, 2)
+    y = stutter(y, times)
     y = sosfiltfilt(butter(2, [220, 6500], "bandpass", fs=FS, output="sos"), y)      # below that his speaker only rattles
-    y = np.tanh(1.8 * y / np.abs(y).max())
+    y = np.tanh(1.5 * y / np.abs(y).max())
     y = y / np.abs(y).max() * .7
     return np.r_[np.zeros(1600), y, np.zeros(4800)]
 
@@ -129,8 +103,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("src")
     ap.add_argument("dst")
-    ap.add_argument("--strength", type=float, default=1.0)
-    ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--clear", type=float, nargs=2)
+    ap.add_argument("--strength", type=float, default=.45)
+    ap.add_argument("--stutter", type=int, default=1)
     a = ap.parse_args()
-    save(a.dst, robot(load(a.src), a.strength, a.seed, a.clear))
+    save(a.dst, robot(load(a.src), a.strength, a.stutter))
