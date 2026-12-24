@@ -94,6 +94,7 @@ ACTIONS = {
 }
 TRICKS = ("hello", "stretch", "heart", "dance")       # the body leaves its normal pose
 DANCE_ROOM = 0.8       # m, robot centre to the nearest obstacle
+CROSS_ROOM, CROSS_AWAY = 0.6, 0.35      # m: the cross step ends when something is this close, or when he has wandered this far off
 UNDOCK_SOC = 90        # %, then it leaves the charger and goes on wandering
 VOICE = {              # command -> (request path, body)
     "stop": ("/api/stop", {}), "walk": ("/api/auto", {"on": True}), "charge": ("/api/home", {"on": True}),
@@ -193,6 +194,7 @@ class Controller:
         self.show = None                   # moods.Show: party mode or an idle habit
         self.show_gen = 0
         self.body_t, self.body_on, self.body_want = 0.0, False, None
+        self.cross_at = None             # where the cross step began; None: it is off
         self.hold_until = 0.0              # stand still and listen before going on
         self.called_until = 0.0
         self.heard = ""
@@ -1369,12 +1371,45 @@ class Controller:
             self._start_show("party", moods.party(getattr(self.args, "demo_gestures", False)), now)
         return None
 
+    def _cross_off(self):
+        if self.cross_at is not None:
+            self.cross_at = None
+            self.robot.action("crossstep_off")
+
+    def _cross_watch(self, sh, now):
+        """He steps on the spot by himself: nobody checks a speed. So watch the place and the room."""
+        p, at = self.pose, self.cross_at
+        away = math.hypot(p[0] - at[0], p[1] - at[1]) if p is not None and p[3:4] == at[3:4] else None
+        if away is None or away > CROSS_AWAY or self._room() < CROSS_ROOM:
+            self.log("Cross step ended early: " + ("no position" if away is None else "moved %.2f m, %.2f m of room" % (away, self._room())))
+            sh.skip(now)
+
     def _show_step(self, sh, gen, now):
+        if self.cross_at is not None:
+            self._cross_watch(sh, now)
         for kind, what in sh.step(now):
+            with self.cmd_lock:
+                self._cross_off()                        # whatever comes next
             if kind == "sound":
                 self._bark(what)
             elif kind == "body":
+                if max(map(abs, what)) > 0.25:
+                    self.trick_until = max(self.trick_until, sh.until + 0.5)      # leaning that far the LiDAR sees the floor as a wall
                 self._lean(what, now)
+            elif kind == "cross":
+                with self.cmd_lock:
+                    if self.gen != gen or self.args.dry_run:
+                        return
+                    self._level()
+                    if self.pose is None or self._room() < DANCE_ROOM:
+                        self.log("No cross step: not enough room")
+                        sh.skip(now)
+                        continue
+                    self.cross_at, code = self.pose, self.robot.action("crossstep")
+                    if code != 0:
+                        self._cross_off()
+                        self.log("The robot did not accept the cross step (code %s)" % code)
+                        sh.skip(now)
             else:
                 with self.cmd_lock:
                     if self.gen != gen or self.args.dry_run:
@@ -1389,6 +1424,7 @@ class Controller:
                     sh.skip(now)
         self._lean(None, now)
         if not sh.active():
+            self._cross_off()
             self._level()
 
     def _show_end(self, remote, stopped, now):
@@ -1398,7 +1434,8 @@ class Controller:
         if sh.name == "party" and self.audio is not None:
             self.audio.stop()
         self.trick_until = 0.0
-        self._level(remote or stopped)
+        self._cross_off()                                    # also when the remote took over: it is no motion, it ends one
+        self._level(remote or stopped and sh.name != "party")            # after STOP he stands straight, not leaning far over
         if not sh.sitting or remote or stopped or self.args.dry_run:
             return False
         with self.lock:

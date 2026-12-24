@@ -286,7 +286,7 @@ function goHome() {
   if (confirm("Go back to the charger and dock? Neo walks there by itself. STOP, the joystick or the remote cancels.")) post("/api/home", { on: true });
 }
 function follow() { const on = !st.track; if (!on || confirm("Follow: Neo walks after the person who raises a hand. STOP, the joystick or the remote ends it. Turn on?")) post("/api/track", { on }); }
-function party() { if (confirm("Party: hello, stretch, heart and more, about a minute. Is there 1 m of free space all around Neo?")) post("/api/party", { on: true }); }
+function party() { if (confirm("Party: hello, a wild dance on the spot, cross step and heart, about 35 seconds. Is there 1 m of free space all around Neo?")) post("/api/party", { on: true }); }
 async function card() { buzz(40); const j = await post("/api/card"); if (j && j.ok && page() !== "card") toast("Card is coming"); }
 $("live").onclick = () => post("/api/auto", { on: true });
 $("sLive").onchange = e => post("/api/auto", { on: e.target.checked });

@@ -30,6 +30,7 @@ class Mood:
 
 
 # steps: ("do", action, seconds) · ("body", (roll, pitch, yaw), seconds) · ("sound", start of the name)
+#        ("cross", True, seconds): the cross step, a gait that goes on until it is switched off; the caller does that, whatever happens
 LEVEL = ("body", (0.0, 0.0, 0.0), 0.8)
 
 
@@ -37,9 +38,28 @@ def wiggle(seconds, roll=0.18):
     return [("body", (roll if k % 2 else -roll, 0.0, 0.0), 0.35) for k in range(int(seconds / 0.35))] + [LEVEL]
 
 
+BEAT = 60 / 124              # s, of our party tune
+SIDE, NOD, TURN = 0.45, 0.35, 0.30       # rad: how far he leans in the party. The Go2 takes up to 0.75
+
+
+def side_to_side(n):
+    return [("body", (SIDE if k % 2 else -SIDE, 0.0, 0.0), BEAT) for k in range(n)]
+
+
+def up_and_down(n):
+    return [("body", (0.0, NOD if k % 2 else -NOD, 0.0), BEAT) for k in range(n)]
+
+
+def crazy(n):
+    """Everything at once: from corner to corner, and the nose goes round."""
+    corners = ((-1, -1, -1), (1, 1, 1), (1, -1, 1), (-1, 1, -1))
+    return [("body", (.8 * SIDE * r, .8 * NOD * p, TURN * y), BEAT) for r, p, y in (corners[k % 4] for k in range(n))]
+
+
 def party(dance):
-    steps = [("sound", "party"), ("do", "hello", 5.0)] + wiggle(2.0) + [("do", "stretch", 6.0), ("do", "heart", 8.0)] + wiggle(2.0)
-    return steps + ([("do", "dance", 25.0)] if dance else []) + [("sound", "happy")]
+    """On the beat of the music, which is over after 20 s: just before the heart."""
+    steps = [("sound", "party"), ("do", "hello", 5.0)] + side_to_side(8) + up_and_down(8) + [LEVEL, ("cross", True, 4.0), ("do", "balancestand", 0.8)]
+    return steps + crazy(8) + [LEVEL, ("do", "heart", 8.0)] + ([("do", "dance", 25.0)] if dance else []) + [("sound", "happy")]
 
 
 HABITS = {
@@ -99,6 +119,7 @@ class Show:
             if s[0] == "do":
                 self.sitting = s[1] == "sitdown"
             if s[0] != "sound":
-                self.until = now + s[2]
+                late = now - self.until              # the loop runs at 10 Hz: without this it falls behind the beat
+                self.until = now + s[2] - (late if s[0] == "body" and 0 <= late < 0.15 else 0.0)
                 break
         return out

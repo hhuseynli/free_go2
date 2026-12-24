@@ -62,7 +62,7 @@ def quat_to_rot(q):
     ], np.float32)
 
 
-TRICKS = ("hello", "stretch", "heart", "dance")       # the Go2 answers these only when they are over
+TRICKS = ("hello", "stretch", "heart", "dance", "crossstep", "crossstep_off")       # the Go2 answers these only when they are over (the cross step: not known)
 
 
 class RobotIO:
@@ -332,12 +332,20 @@ class RobotIO:
             print("builtin avoid:", e)
             return None
 
+    crossing = False         # the cross step goes on until it is switched off
+
     def stop(self):
+        if self.crossing:
+            self.action("crossstep_off")
         return self._code("stop", nowait.call(self.sport.StopMove, refused=lambda c: self._code("stop", c)))
 
     def body(self, roll, pitch, yaw):
         """Lean the standing body (rad). Only while no Move is sent."""
         return self._code("lean", nowait.call(self.sport.Euler, float(roll), float(pitch), float(yaw), refused=lambda c: self._code("lean", c)))
+
+    def _cross(self, on):
+        fn = getattr(self.sport, "CrossStep", None)          # depends on the SDK version
+        return None if fn is None else lambda: fn(on)
 
     def action(self, name):
         fn = {
@@ -351,9 +359,13 @@ class RobotIO:
             "situp": self.sport.RiseSit,
             "heart": getattr(self.sport, "Heart", None),        # depends on the SDK version
             "dance": getattr(self.sport, "Dance1", None),
+            "crossstep": self._cross(True),
+            "crossstep_off": self._cross(False),
         }.get(name)
         if fn is None:
             return self._code(name, -1)
+        if name in ("crossstep", "crossstep_off"):
+            self.crossing = name == "crossstep"
         return self._code(name, nowait.call(fn, refused=lambda c: self._code(name, c)) if name in TRICKS else fn())
 
     def motion_mode(self):

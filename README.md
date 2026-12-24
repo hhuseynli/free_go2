@@ -143,7 +143,7 @@ cd ~/free_go2/go2_brain
 - `--moods`: sleepy (battery at 35% or less: slower), excited (1 min after a card was taken: faster), curious (30 s after meeting somebody).
   Sounds named `<kind>_<mood>*` are preferred, e.g. `hi_sleepy1.wav`, else any `<kind>*`.
 - `--idle-habits`: every 45-100 s, when nobody was seen for 8 s and there is 0.8 m of room: look around, tilt the head, stretch or sit.
-- Party button / "Neo, party": hello, wiggle, stretch, heart; the dance too with `--demo-gestures`. Music: `party*.wav` in `sounds/`.
+- Party button / "Neo, party": hello, side to side, up and down, cross step, both at once, heart (on the beat of our tune); the dance too with `--demo-gestures`. Music: `party*.wav` in `sounds/`.
   A move the firmware does not know is skipped. STOP, joystick and remote end it.
 
 ## New and known people

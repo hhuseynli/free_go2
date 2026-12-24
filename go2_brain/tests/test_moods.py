@@ -1,7 +1,7 @@
 """Moods, idle habits, party mode. No network, no robot."""
 import random
 import unittest
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 
@@ -49,7 +49,14 @@ class ShowTest(Base):
             self.assertTrue(ctl.api("/api/voice", {"text": "Neo, party time"})["ok"])
             x = r.x
             self.go(ctl, 90, lambda: ctl.state == "WANDER" and ctl.show and not ctl.show.active())
-            self.assertEqual(r.actions, ["hello", "stretch", "heart"] + ["dance"] * demo)
+            self.assertEqual(r.actions, ["hello", "crossstep", "crossstep_off", "balancestand", "heart"] + ["dance"] * demo)
+            leans = [c[0] for c in r.body.call_args_list]
+            side, nod = [q[0] for q in leans if q[0] and not q[1]], [q[1] for q in leans if q[1] and not q[0]]
+            for w in (side, nod):
+                self.assertEqual(len(w), 8)                                   # none is lost on the way
+                self.assertTrue(all(a == -b for a, b in zip(w, w[1:])))
+            self.assertLess(leans.index((-moods.SIDE, 0., 0.)), leans.index((0., -moods.NOD, 0.)))
+            self.assertLessEqual(max(abs(v) for q in leans for v in q), .5)
             self.assertEqual(ctl.state, "WANDER")
             self.assertLess(abs(r.x - x), .3)
             self.assertEqual(r.body.call_args[0], (0., 0., 0.))
@@ -60,7 +67,84 @@ class ShowTest(Base):
         t0 = self.clock.t
         ctl.api("/api/party", {"on": True})
         self.go(ctl, 60, lambda: not ctl.show.active())
-        self.assertLess(self.clock.t - t0, 20)
+        self.assertLess(self.clock.t - t0, 25)                                   # 31 s with the heart
+
+    def cross(self, **kw):
+        ctl, r = self.start(**kw)
+        ctl._start_show("party", [("cross", True, 4.), ("do", "balancestand", .8), ("do", "heart", 8.)], self.clock.t)
+        self.go(ctl, 1)
+        self.assertEqual(r.actions, ["crossstep"])
+        return ctl, r
+
+    def test_the_cross_step_always_ends(self):
+        for how in ("stop", "joy", "remote", "away", "close", "lost"):
+            ctl, r = self.cross()
+            if how == "stop":
+                ctl.api("/api/stop", {})
+            elif how == "joy":
+                ctl.api("/api/joy", {"vx": .5})
+            elif how == "remote":
+                r.remote = True
+            elif how == "away":
+                ctl.cross_at = (ctl.pose[0] + .5,) + tuple(ctl.pose[1:])
+            elif how == "close":
+                ctl._room = lambda: .4
+            else:
+                ctl.cross_at = tuple(ctl.cross_at[:3]) + ("other",)
+            self.go(ctl, .3)
+            self.assertEqual(r.actions[:2], ["crossstep", "crossstep_off"], how)
+            self.assertEqual(r.actions.count("crossstep_off"), 1, how)
+            self.assertIsNone(ctl.cross_at)
+
+    def test_refused_or_no_room_no_cross_step(self):
+        ctl, r = self.start()
+        r.action = Mock(side_effect=lambda n: 3203 if n == "crossstep" else 0)
+        ctl.api("/api/party", {"on": True})
+        self.go(ctl, 60, lambda: not ctl.show.active())
+        self.assertIn("heart", [c[0][0] for c in r.action.call_args_list])       # the party goes on
+        ctl, r = self.start()
+        ctl._room = lambda: .7
+        ctl._start_show("party", moods.party(False), self.clock.t)
+        self.go(ctl, 60, lambda: not ctl.show.active())
+        self.assertNotIn("crossstep", r.actions)
+
+    def test_the_robot_ends_the_cross_step_at_every_stop(self):
+        import importlib
+        import sys
+        names = ["unitree_sdk2py" + n for n in ("", ".core", ".core.channel", ".go2", ".go2.sport", ".go2.sport.sport_client", ".idl", ".idl.sensor_msgs",
+                 ".idl.sensor_msgs.msg", ".idl.sensor_msgs.msg.dds_", ".idl.unitree_go", ".idl.unitree_go.msg", ".idl.unitree_go.msg.dds_",
+                 ".idl.geometry_msgs", ".idl.geometry_msgs.msg", ".idl.geometry_msgs.msg.dds_", ".idl.std_msgs", ".idl.std_msgs.msg", ".idl.std_msgs.msg.dds_",
+                 ".idl.nav_msgs", ".idl.nav_msgs.msg", ".idl.nav_msgs.msg.dds_", ".comm", ".comm.motion_switcher", ".comm.motion_switcher.motion_switcher_client")]
+        with patch.dict(sys.modules, {**{n: MagicMock() for n in names}, "robot_io": None}):
+            del sys.modules["robot_io"]
+            robot_io = importlib.import_module("robot_io")
+        io = object.__new__(robot_io.RobotIO)
+        io.sport, io.lock, io._refused = Mock(), __import__("threading").Lock(), []
+        for f in ("CrossStep", "StopMove"):
+            getattr(io.sport, f).return_value = 0
+        io.stop()
+        io.sport.CrossStep.assert_not_called()
+        io.action("crossstep")
+        io.stop()
+        io.stop()
+        self.assertEqual([c[0][0] for c in io.sport.CrossStep.call_args_list], [True, False])
+
+    def test_after_stop_he_does_not_stay_leaning(self):
+        ctl, r = self.start()
+        ctl.api("/api/party", {"on": True})
+        self.go(ctl, 6.5)
+        self.assertGreater(abs(r.body.call_args[0][0]), .4)
+        ctl.api("/api/stop", {})
+        self.go(ctl, .3)
+        self.assertEqual(r.body.call_args[0], (0., 0., 0.))
+
+    def test_on_the_beat(self):
+        s, t, at = moods.Show(0., "party", moods.side_to_side(8)), 0., []
+        while s.active() and t < 9:
+            at += [t] * len(s.step(t))
+            t += .1
+        self.assertEqual(len(at), 8)
+        self.assertTrue(all(0 <= a - k * moods.BEAT < .11 for k, a in enumerate(at)), at)
 
     def test_no_room_no_party(self):
         ctl, r = self.start()
