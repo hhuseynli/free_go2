@@ -186,6 +186,7 @@ class Old:
 
 class Finder:
     EVERY_S, MOVED_M, STILL_S, TRIES = 6.0, 0.7, 30.0, 60
+    LATER_S = 30.0                 # after TRIES looks it goes on, only less often: he may have walked in one corner all the time
 
     def __init__(self, old, pad, log=print):
         """old: GridMap the robot does not recognise now, pad: the charger on it or None."""
@@ -198,7 +199,7 @@ class Finder:
         self.wrong = []                                                     # [(T, until)]: the charger was not there
 
     def due(self, pose, now, charging):
-        if self.busy or self.result is not None or self.tries >= self.TRIES or now - self.t < self.EVERY_S:
+        if self.busy or self.result is not None or now - self.t < (self.EVERY_S if self.tries < self.TRIES else self.LATER_S):
             return False
         moved = self.at is None or math.hypot(pose[0] - self.at[0], pose[1] - self.at[1]) > self.MOVED_M
         return moved or now - self.t > self.STILL_S or (charging and self.tries < 5)      # it may be stuck in a small place
@@ -291,6 +292,69 @@ def merge(old, new, T):
     old.pose = None
 
 
+def snapshot(grid):
+    """A full copy that later changes of the map do not touch."""
+    g = copy.copy(grid)
+    for k, v in list(g.__dict__.items()):
+        if isinstance(v, (np.ndarray, list)):
+            setattr(g, k, v.copy())
+    return g
+
+
+class Jump:
+    """Put down somewhere else and the odometry did not notice. Trust needs a map it knows well and ground it has seen; on a
+    young map that never came true, and the new place was drawn over the old one for good. But from one second to the next
+    the LiDAR always sees nearly the same walls: when it does not, several seconds in a row, it is not there any more.
+    The copy from before is kept meanwhile: that is the map to look for the place on."""
+    EVERY_S, OLD_S, AWAY_M = 1.0, 30.0, 1.5      # no look for a while (docking, no LiDAR): a copy this old, or from this far away, says nothing
+    LOW, LOOKS = 0.62, 4            # how well the walls fit the copy, so many looks in a row. Simulated: carried 0.25-0.54, nine people round him never below 0.79
+    MIN_PTS, REACH = 80, 5.0
+
+    def __init__(self):
+        self.rng = np.random.RandomState(0)
+        self.reset()
+
+    def reset(self):
+        self.old = self.grid = self.fit = None
+        self.t = self.made = -1e9
+        self.at, self.low = None, 0
+
+    def check(self, pts, pose, grid, now):
+        """pts, pose: on the map, before they are drawn into it. -> True when it is somewhere else; grid: the map from before."""
+        if now - self.t < self.EVERY_S or grid.ground_z is None:
+            return False
+        self.t = now
+        h, r = pts[:, 2] - grid.ground_z, np.hypot(pts[:, 0] - pose[0], pts[:, 1] - pose[1])
+        p = pts[(h > 0.15) & (h < 0.75) & (r > 0.5) & (r < 4.0), :2]
+        if len(p) < self.MIN_PTS:
+            return False
+        if self.old is not None and now - self.made <= self.OLD_S and math.hypot(pose[0] - self.at[0], pose[1] - self.at[1]) < self.AWAY_M:
+            q = p[self.rng.choice(len(p), 200, replace=False)] if len(p) > 200 else p
+            self.fit = self._fits(q, pose)
+            if self.fit < self.LOW:
+                self.low += 1
+                return self.low >= self.LOOKS
+        self.low = 0
+        self._copy(grid, pose, now)
+        return False
+
+    def _fits(self, q, pose):
+        knew = Trust._knew(self.old, q)
+        return float(self.old.score(Trust._near(pose), q[knew], q[:0]).max()) if knew.any() else 0.0
+
+    def _copy(self, grid, pose, now):
+        m = copy_map(grid)
+        self.old = None
+        if m is None or m["occ"].sum() < MIN_WALLS / 2:
+            return
+        i, j = int((pose[0] - m["ox"]) / RES), int((pose[1] - m["oy"]) / RES)
+        k = int(self.REACH / RES)
+        a, b = max(i - k, 0), max(j - k, 0)
+        m = dict(occ=m["occ"][a:max(i + k, 1), b:max(j + k, 1)], known=m["known"][a:max(i + k, 1), b:max(j + k, 1)], ox=m["ox"] + a * RES, oy=m["oy"] + b * RES)
+        if m["occ"].any():
+            self.old, self.grid, self.made, self.at = Old(m), snapshot(grid), now, pose[:2]
+
+
 class Trust:
     """Is the robot still where it thinks? Compares every second what the LiDAR sees with a copy of the map from a while
     ago. Carried without noticing, or on the wrong old map: the walls stop falling on walls, wherever it walks.
@@ -339,11 +403,7 @@ class Trust:
             if self.before is None:                  # nothing to compare with yet
                 self.take(grid, now)
                 return
-            g = copy.copy(grid)
-            for k, v in list(g.__dict__.items()):
-                if isinstance(v, (np.ndarray, list)):
-                    setattr(g, k, v.copy())
-            self.next = g, self.moves
+            self.next = snapshot(grid), self.moves
 
     @staticmethod
     def _near(at):

@@ -247,6 +247,7 @@ class Controller:
         self.work = work.Work(None if getattr(args, "sim", False) else work.PATH)            # manual, or by itself between two times of the day
         self.over_t = self.closed_err = None         # after working hours: since when, and why he is not on his charger
         self.stay = False                  # somebody sent it to the charger: it stays there until somebody wants it to walk
+        self.jump = mapfind.Jump()         # put down somewhere else, also on a map too young for trust
         self.home_wanted = False           # lost on the way home: go on as soon as it knows the place again
         self.pause_until = 0.0
         self.next_pause = now + random.uniform(20, 45)
@@ -626,9 +627,10 @@ class Controller:
                     continue
             elif cp[3:4] == (self.grid.src,):
                 lk.update(pts, cp, now, hold=docking)
-            if not self.map_pending and cp[3:4] == (self.grid.src,) and (not docking or self.dockrun.phase == "search") and self._stands() and self.trust.check(
-                    pts, cp, self.grid, now, keep=self.joined is not None):
-                self._lost(now)
+            looks = not self.map_pending and cp[3:4] == (self.grid.src,) and (not docking or self.dockrun.phase == "search") and self._stands()
+            moved = looks and self.jump.check(pts, cp, self.grid, now)
+            if moved or looks and self.trust.check(pts, cp, self.grid, now, keep=self.joined is not None):
+                self._lost(now, self.jump.grid if moved else None)
                 self.view, self.pose = None, None                    # one step without a map, then a new start
                 return None
             self.grid.update(pts, cp, now)
@@ -670,6 +672,7 @@ class Controller:
             self.lock_map.reset()
             self.pad.forget()
             self.trust = mapfind.Trust()
+            self.jump.reset()
             self.log("The saved map does not fit here ({:.0f}%): {}".format(
                 score * 100, "looking around to find my place on it" if self.finder else "starting a new one"))
 
@@ -721,9 +724,10 @@ class Controller:
         st = self.robot.state
         return st is None or st.body_height >= 0.2
 
-    def _lost(self, now):
+    def _lost(self, now, before=None):
         """What it sees does not fit the map any more. The old map was the wrong one: take them apart. Or somebody carried
-        it: keep the map as it was before, start a new one and look for the place on the old one while wandering."""
+        it: keep the map as it was before, start a new one and look for the place on the old one while wandering.
+        before: it changed from one second to the next (mapfind.Jump), this is the map up to then."""
         going = self.home is not None and self.home.active()
         if self.dockrun is not None and self.dockrun.active():
             going = True
@@ -731,18 +735,23 @@ class Controller:
         if self.home is not None and self.home.active():
             self._home_cancel("not where I thought")
         self.home_wanted = self.home_wanted or going
-        if self.joined is not None:
+        self.jump.reset()
+        if self.joined is not None and before is None:
             self.log("This is not the place on the old map I took it for - looking around again")
             self._take_apart(now)
             return
         self.log("I am not where I thought (carried?) - looking around to find my place")
         f, pad = self.finder, self.pad.pose
-        if f is not None and f.pad is not None and pad is None:       # the older map knows the charger, this one is worth nothing
+        if self.joined is not None and self.joined["finder"].pad is not None:      # not proved by charging yet: back to the old map as it was
+            f, self.joined = self.joined["finder"], None
+            self.finder = mapfind.Finder(f.grid, f.pad)
+            self._lost_places(keep=True)                              # the lines are in the numbers of that map
+        elif f is not None and f.pad is not None and pad is None:       # the older map knows the charger, this one is worth nothing
             self.finder = mapfind.Finder(f.grid, f.pad)
             self._lost_places(keep=False)
         else:
             self._lost_places(keep=True)
-            old = self.trust.grid                                     # the copy from before
+            old = before if before is not None else self.trust.grid   # the copy from before
             self._drop_aside()
             try:
                 os.makedirs(MAP_DIR, exist_ok=True)
@@ -806,6 +815,7 @@ class Controller:
     def _swap_map(self, grid, T):
         """Another map from now on; T: numbers of the present one -> of that one."""
         version = self.grid.version
+        self.jump.reset()
         self.grid.__dict__.update(grid.__dict__)
         self.grid.version = version + 1
         fix = mapfind.apply(T, self.lock_map.fix)
@@ -925,6 +935,7 @@ class Controller:
         self._drop_aside()
         self.pad.forget()                            # its place was written in the numbers of the old map
         self.trust, self.home_wanted = mapfind.Trust(), False
+        self.jump.reset()
         self.grid.clear()
         self.walls.clear()
         self.things.clear()

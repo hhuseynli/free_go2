@@ -290,6 +290,37 @@ class RestartTest(unittest.TestCase):
         c._find_map((0., 0., 0., "lidar"), 1.)
         self.assertIsNotNone(c.finder)
 
+    def test_the_map_from_before_the_jump_is_looked_for(self):
+        c = self.controller()
+        c.walls.add((1., 1., 0.))
+        c.pad.move((1., 3., 0.), "lidar")
+        before = world()
+        c.trust = mapfind.Trust()                                             # too young a map: it has no copy at all
+        c._lost(10., before)
+        self.assertIs(c.finder.grid, before)
+        self.assertEqual((c.finder.pad, c.pad.pose, len(c.walls.old)), ((1., 3., 0.), None, 1))
+
+    def test_carried_before_the_join_was_proved(self):
+        """Not the join was wrong: the same old map again, with its lines, and the place on it is not ruled out."""
+        c = self.controller()
+        c.walls.add((1., 1., 0.))
+        self.misfit(c)
+        c.grid.__dict__.update(world(T, lambda x, y: x > 1.5).__dict__)
+        f, c.finder.result = c.finder, mapfind.inverse(T)
+        c._find_map(mapfind.apply(T, (4., 1., 1.)) + ("lidar",), 100.)
+        lines = list(c.walls.lines)
+        self.assertEqual(len(lines), 1)
+        c._lost(200., world())
+        self.assertIsNone(c.joined)
+        self.assertIs(c.finder.grid, f.grid)
+        self.assertEqual((c.finder.pad, c.finder.wrong, c.walls.old, c.walls.lines), ((1., 3., 0.), [], lines, []))
+
+    def test_after_many_looks_it_goes_on_looking_only_less_often(self):
+        f = mapfind.Finder(world(), None)
+        f.t, f.at, f.tries = 100., (0., 0.), f.TRIES
+        self.assertFalse(f.due((5., 5., 0.), 110., False))
+        self.assertTrue(f.due((5., 5., 0.), 131., False))
+
 
 class TrustTest(unittest.TestCase):
     def walk(self, off, n=25):
@@ -345,6 +376,49 @@ class TrustTest(unittest.TestCase):
         t = mapfind.Trust()
         self.assertFalse(t.check(np.zeros((300, 3)), (2., 1.9, 0.), world(), 0.))
         self.assertIsNone(t.fit)
+
+
+class JumpTest(unittest.TestCase):
+    """Put down somewhere else, on a map only seconds old: Trust says nothing there."""
+    def scan(self, g, at, believed, extra=None):
+        i, j = np.nonzero(g.ev > 3)
+        w = np.stack([g.ox + (i + .5) * gridnav.RES, g.oy + (j + .5) * gridnav.RES], 1)
+        q = w[np.hypot(*(w - at[:2]).T) < 3.8] if extra is None else np.concatenate([w[np.hypot(*(w - at[:2]).T) < 3.8], extra])
+        T = mapfind.between(at, believed)
+        return np.array([mapfind.apply(T, p) + (0.,) for p in q])
+
+    def looks(self, places, crowd=False):
+        """places: (where it is, where it thinks it is) each second. -> number of the look that noticed, the map it kept."""
+        g, jump, r = world(), mapfind.Jump(), np.random.RandomState(3)
+        for k, (at, believed) in enumerate(places):
+            people = None
+            if crowd:
+                a, d = r.uniform(0, 6.28, 6), r.uniform(.6, 1.3, 6)
+                people = np.array([(at[0] + d_ * math.cos(a_) + .2 * math.cos(b), at[1] + d_ * math.sin(a_) + .2 * math.sin(b)) for a_, d_ in zip(a, d) for b in np.arange(0, 6.28, .4)])
+            if jump.check(self.scan(world(), at, believed, people), believed, g, k * 1.1):
+                return k, jump
+        return None, jump
+
+    def test_walking_and_turning_is_no_jump(self):
+        self.assertIsNone(self.looks([((2. + .2 * k, 1.9, .5 * k),) * 2 for k in range(12)])[0])
+
+    def test_people_round_him_are_no_jump(self):
+        self.assertIsNone(self.looks([((2. + .1 * k, 1.9, .2 * k),) * 2 for k in range(15)], crowd=True)[0])
+
+    def test_carried_is_noticed_within_seconds_and_the_map_from_before_is_kept(self):
+        here, there = (2., 1.9, 0.), (4.9, 2.9, 2.)
+        k, jump = self.looks([(here, here)] * 5 + [(there, here)] * 10)
+        self.assertEqual(k, 5 + mapfind.Jump.LOOKS - 1)
+        self.assertEqual(jump.made, 4 * 1.1)
+
+    def test_no_look_for_a_while_is_no_jump_but_a_short_pause_does_not_hide_one(self):
+        g, here = world(), (2., 1.9, 0.)
+        for pause, found in ((20., True), (60., False)):
+            jump = mapfind.Jump()
+            jump.check(self.scan(g, here, here), here, g, 0.)
+            got = [jump.check(self.scan(g, (4.9, 2.9, 2.), here), here, g, pause + 1.1 * k) for k in range(4)]
+            self.assertEqual(any(got), found)
+
 
 if __name__ == "__main__":
     unittest.main()
