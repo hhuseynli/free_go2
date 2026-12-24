@@ -155,12 +155,13 @@ function renderMore(s, busy) {
   const c = s.cam, run = s.dock && s.dock.run, docking = !!(run && run.active);
   $("track").disabled = !(c && c.detector); $("track").classList.toggle("on", s.track); line("track", s.track ? "Stop following" : "Follow a person", s.track ? "He walks after somebody now" : c && c.detector ? "Whoever raises a hand" : "His camera is off");
   $("undock").hidden = !(s.charging || run && run.phase === "docked");
-  text($("dockInfo"), (run ? docking ? run.info : run.result || run.phase : "Place Neo about 1.5 m in front of the tag, with room to turn.") + (s.battery_ma == null ? "" : " · " + (s.battery_ma / 1000).toFixed(1) + " A"));
+  text($("dockInfo"), (run ? docking ? run.info : run.result || run.phase : "Place Neo about 1.5 m in front of the tag, with room to turn."));
   $("dock").disabled = !docking && (busy || s.charging !== false || !!s.sim); line("dock", docking ? "Cancel docking" : "Dock from here", docking ? "" : s.pad ? "He is on the charger already" : busy ? "He is busy with the charger" : s.charging == null ? "No battery data yet" : "");
   $("shadow").disabled = docking || !!s.sim; line("shadow", s.dock && s.dock.shadow ? "Hide the dock tag" : "Show the dock tag");
   line("measure", s.measure && s.measure.active ? "Stop measuring" : "Measure how he moves", s.measure && s.measure.active ? s.measure.text : "Takes about 4 minutes");
   const L = s.links || {}, yn = v => v == null ? "unknown" : v ? "yes" : "no";
   const rows = [["State", s.state], ["LiDAR points", s.lidar || "none"], ["Free ahead", s.front == null ? "unknown" : s.front + " m"], ["Depth camera", !c ? "none" : c.fps + " fps, " + (c.people || 0) + " people"],
+    ["Warmest leg motor", s.motors && s.motors.max != null ? s.motors.name + ", " + s.motors.max + " °C" : "unknown"], ["Battery current", s.battery_ma == null ? "unknown" : (s.battery_ma / 1000).toFixed(1) + " A"],
     ["Internet", yn(L.internet)], ["Speech server", L.stt == null ? "not set up" : yn(L.stt)], ["Card dispenser", s.card ? (s.card.online ? "online" : "offline") : "none"], ["Command", s.cmd.map(v => v.toFixed(2)).join(" / ")],
     ["Motion service", s.motion_mode || "unknown"], ["Loop", s.loop_ms + " ms"]];
   const dl = $("diag"); if (dl.childElementCount !== rows.length * 2) { dl.textContent = ""; for (const r of rows) dl.append(document.createElement("dt"), document.createElement("dd")); }
@@ -209,7 +210,7 @@ $("pForm").onsubmit = async e => {
 // ---------------------------------------------------------------- pages and views
 function show(p) {
   release(); talkEnd(); closeSheet(); body.dataset.page = p; $("control").style.display = "";
-  if (p === "more") { placeAlerts(); news(false); $("more").scrollTop = 0; people(); }
+  if (p === "more") { $("eng").open = false; placeAlerts(); news(false); $("more").scrollTop = 0; people(); }
   if (p === "talk") talkPage();
   views(); keepAwake(); if (st) render(st); connection();
 }
@@ -304,8 +305,7 @@ const MENU = {
   Neo: () => [["Tricks"], ["Hello", act("hello")], ["Stretch", act("stretch")], ["Heart", act("heart")], ...(st.demo_gestures ? [["Dance", () => ask("Dance? He needs 1 m of free space all around him.", "Dance", act("dance"))]] : []), ["Party", party], ["Lie down", act("sit")], ["Stand up", act("stand")], ...(st.charging ? [["Get off the charger", getOff]] : []),
     ["Give card", card, false, st.card && st.card.online ? "" : "The card dispenser does not answer"],
     ["Who leads"], ["You drive", () => post("/api/auto", { on: false }), !st.auto && !st.track], ["Let him live", () => post("/api/auto", { on: true }), st.auto], ["Follow", follow, st.track, st.cam && st.cam.detector ? "" : "His camera is off, so he cannot follow"],
-    [busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), busyNow() ? "" : noCharge(st)],
-    ...(st.audio && st.audio.names && st.audio.names.length ? [["Sounds"]] : []), ...((st.audio && st.audio.names) || []).map(n => [n[0].toUpperCase() + n.slice(1).replace(/_/g, " "), () => post("/api/sound", { name: n })])] };
+    [busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), busyNow() ? "" : noCharge(st)]] };
 function fillSheet() {
   const items = MENU[sheetFor](), blocked = busyNow(), key = sheetFor + blocked + JSON.stringify(items.map(i => [i[0], !!i[2], !!i[3]])), e = $("sheet");
   if (e.dataset.key === key) return;
