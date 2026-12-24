@@ -2,7 +2,7 @@
 import math
 
 LOOK_UP = -0.30              # rad body pitch, nose up (about 17 deg): as far as it leans back
-SEE_M, SEE_DEG = 2.5, 35     # somebody this close and in front is greeted
+SEE_M, SEE_DEG = 3.2, 60     # somebody this close and roughly in front is greeted: he turns to them first. 2.5 m and 35 deg made him walk past people (2026-12-24)
 HAND_M = 4.0                 # a raised hand counts from further away
 
 
@@ -15,9 +15,9 @@ def lean(camera_up, dist, face=1.15):
 class Spot:
     """Decides when to greet: a person in front for a moment, or one raised hand. Who was greeted already (Met) is left in peace."""
     SEEN_S, HAND_S = 0.8, 0.7
-    AGAIN_S, HAND_AGAIN_S = 60.0, 10.0       # after one meeting: nobody is greeted / a raised hand counts again
+    AGAIN_S, HAND_AGAIN_S = 30.0, 10.0       # after one meeting: nobody is greeted / a raised hand counts again
 
-    NEW_S, SURE_S = 15.0, 1.5    # somebody who was certainly not greeted yet: so soon after the last meeting (at 0.3 m/s he is 4.5 m further, out of SEE_M), seen this long
+    NEW_S, SURE_S = 15.0, 1.5    # somebody who was certainly not greeted yet: so soon after the last meeting (at 0.3 m/s he is 4.5 m further, out of SEE_M: 3.2), seen this long
 
     def __init__(self):
         self.near_t = self.new_t = self.hand_t = None
@@ -48,7 +48,7 @@ class Spot:
 class Met:
     """Who was greeted a while ago: told apart by the colours they wear, and by standing where they stood a moment ago (somebody who turns
     round or steps into other light looks different: that look is learned too). In memory only, no face, forgotten after KEEP_S."""
-    KEEP_S, BESIDE_S = 900.0, 60.0     # greeted / only stood beside somebody who was
+    KEEP_S, BESIDE_S = 240.0, 60.0     # greeted / only stood beside somebody who was
     HEARD_M = 4.0
     GONE_S, ASIDE, STEP_M, LOOKS = 1.0, math.radians(15), 0.7, 6
 

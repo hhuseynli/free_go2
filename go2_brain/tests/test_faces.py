@@ -506,6 +506,105 @@ class NewFacesTest(PeopleInTheAppTest):
         self.assertEqual(self.new(), [])                                              # stored another way: not new any more
 
 
+class JoinTest(NewFacesTest):
+    """A new face is somebody he knows, and did not recognise."""
+
+    def setUp(self):
+        super().setUp()
+        self.a = faces.unit(A)
+        b, c = faces.unit(B), faces.unit(C)
+        self.b = faces.unit(b - (b @ self.a) * self.a)
+        self.c = faces.unit(c - (c @ self.a) * self.a - (c @ self.b) * self.b)
+
+    def known(self, name="Leyla", v=None, photos=(), n=3):
+        self.f.book.add(name, [self.a if v is None else v] * n, True, "", photos, name)
+
+    def odd(self, like=.41):
+        """Leyla in bad light: too little like her for SAME."""
+        return like * self.a + (1 - like ** 2) ** .5 * self.c
+
+    def met(self, v, s=.02):
+        self.f.new.met(look_of(v, s), self.f.book)
+        return self.new()[0]["id"]
+
+    def join(self, cid, name="Leyla"):
+        return self.ask(do="join", id=cid, name=name)
+
+    def test_he_is_recognised_afterwards_and_nothing_else_changes(self):
+        self.known()
+        self.known("Farid", self.b)
+        cid = self.met(self.odd())
+        self.ctl.auto = True                                                          # no camera needed
+        self.assertIsNone(self.join(cid))
+        self.assertEqual((self.new(), self.f.book.match(self.odd())[0], self.f.book.match(self.b)[0]), ([], "Leyla", "Farid"))
+        p = faces.Book(self.path).people["Leyla"]
+        self.assertEqual((len(p["v"]), len(p["learned"]), p["photos"], p["joined"]), (3, faces.AT_ONCE, [], []))        # she did not agree to photos
+        self.assertEqual([q["learned"] for q in self.ctl.people()["people"]], [False, True])
+        self.assertIsNone(self.f.book.match(self.c)[0])                               # what is only like the joined face stays outside
+        self.assertIn("forgotten", self.join(cid))
+        self.assertNotIn("Leyla", repr(self.f.log.mock_calls))
+
+    def test_what_is_refused_changes_nothing(self):
+        self.known()
+        self.known("Farid", self.b)
+        cid = self.met(self.odd(.2))
+        with open(self.path) as f:
+            before = f.read()
+        self.assertIn("too different from Leyla", self.join(cid))                     # it would never count
+        self.assertIn("does not know", self.join(cid, "Nobody"))
+        self.assertIn("does not know", self.join(cid, ""))
+        self.assertIn("forgotten", self.join("x"))
+        self.f.new.clear()
+        cid = self.met(.4 * self.a + .44 * self.b + .8 * self.c, .005)
+        self.assertIn("more like Farid", self.join(cid))
+        self.f.job = dict(name="X", state="look")
+        self.assertIn("still looking", self.join(cid))
+        with open(self.path) as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(len(self.new()), 1)
+
+    def test_the_limits_hold(self):
+        self.known(n=faces.NUMBERS - 1)
+        cid = self.met(self.odd())
+        self.assertIsNone(self.join(cid))
+        self.assertEqual(len(self.f.book.people["Leyla"]["learned"]), 1)
+        self.known(n=faces.NUMBERS)
+        self.assertIn("as many", self.join(self.met(self.odd())))
+        self.known(n=2)
+        for _ in range(faces.LEARNED):
+            self.assertIsNone(self.f.book.join("Leyla", [self.odd()] * 3))
+        self.assertEqual(len(self.f.book.people["Leyla"]["learned"]), faces.LEARNED)
+
+    def test_the_wrong_person_can_be_taken_back(self):
+        own = faces.small_photos([drawn()])
+        self.known(photos=own)
+        self.assertIsNone(self.join(self.met(self.odd())))
+        self.assertEqual(len(self.f.book.list()[0]["photos"]), faces.PHOTOS)          # she agreed to photos: they fill the free places
+        self.assertEqual(self.f.book.list()[0]["photos"][0], own[0])
+        self.assertEqual(self.f.book.learn("Leyla", [self.odd()]), 0)                 # a wrong one does not pull others in
+        self.assertIsNone(self.ask(do="unlearn", name="Leyla"))
+        for b in (self.f.book, faces.Book(self.path)):
+            p = b.people["Leyla"]
+            self.assertEqual((len(p["v"]), len(p["learned"]), p["photos"], p["joined"], b.match(self.odd())[0], b.match(self.a)[0]), (3, 0, own, [], None, "Leyla"))
+        self.assertFalse(self.ctl.people()["people"][0]["learned"])
+        self.assertIsNone(self.ask(do="unlearn", name="Leyla"))
+        self.assertIn("does not know", self.ask(do="unlearn", name="Nobody"))
+        self.f.new.met(look_of(self.odd(), .02), self.f.book)
+        self.assertEqual(len(self.new()), 1)                                          # and is a new face again
+
+    def test_own_photos_are_never_pushed_out(self):
+        own = [faces.small_photos([drawn(k)])[0] for k in range(3)]
+        self.known(photos=own[:2])
+        self.assertIsNone(self.join(self.met(self.odd())))
+        self.assertEqual(self.f.book.list()[0]["photos"][:2], own[:2])
+        self.f.book.more("Leyla", [self.a], own[2:])
+        self.assertEqual((self.f.book.list()[0]["photos"], self.f.book.people["Leyla"]["joined"]), (own[2:] + own[:2], []))
+
+
+for _n in [n for n in dir(NewFacesTest) if n.startswith("test_")]:                     # only its helpers: those tests ran already
+    setattr(JoinTest, _n, None)
+
+
 class LearningTest(unittest.TestCase):
     def setUp(self):
         self.path = os.path.join(tempfile.mkdtemp(), "people.json")
@@ -531,6 +630,9 @@ class LearningTest(unittest.TestCase):
         self.assertEqual(self.book.learn("Nobody", [self.a]), 0)
         rev = self.book.rev
         self.assertEqual(self.book.learn("Leyla", [self.other(.75) for _ in range(5)]), faces.AT_ONCE)
+        self.assertNotEqual(self.book.rev, rev)                                       # the app offers to forget it now
+        rev = self.book.rev
+        self.book.learn("Leyla", [self.other(.75)])
         self.assertEqual(self.book.rev, rev)                                          # nothing the app shows
         for _ in range(10):
             self.book.learn("Leyla", [self.other(.75) for _ in range(5)])
@@ -579,7 +681,7 @@ class LearningTest(unittest.TestCase):
             if bad == "gone":
                 del d["Leyla"]["learned"]
             else:
-                d["Leyla"]["learned"] = bad
+                d["Leyla"]["learned"] = d["Leyla"]["joined"] = bad
             with open(self.path, "w") as f:
                 json.dump(d, f)
             b = faces.Book(self.path)
@@ -598,6 +700,43 @@ class LearningTest(unittest.TestCase):
         self.assertEqual(self.look([(v, blurred, "Leyla")] * 3), 0)
         self.assertEqual(self.look([(v, drawn(), "Leyla")] * 3 + [(self.b, drawn(), None)]), 0)
         self.assertEqual(self.look([(v, drawn(), "Leyla")] * 3), 1)                    # three times the same: kept once
+
+    def test_why_he_learned_nothing_is_counted_and_told_once_an_hour_without_names(self):
+        import cv2
+        log, clock = Mock(), Mock(return_value=100.)
+        with patch.object(threading.Thread, "start"), patch("time.monotonic", clock):
+            f = faces.FaceID(log, self.book, None, Mock())
+            blurred, v = cv2.GaussianBlur(drawn(), (0, 0), 9), self.other(.75)
+            look = lambda *q: f._after_look(("known", "Leyla"), list(q))
+            look(*[(v, blurred, "Leyla")] * 3)                                         # only the limit for sharpness kept these out
+            look((self.a, blurred, "Leyla"), (self.other(.5), blurred, "Leyla"))       # these are of no use, sharp or not
+            look((v, drawn(), "Leyla"), (self.a, drawn(), "Leyla"), (self.other(.5), drawn(), "Leyla"))
+            look((self.a, drawn(), "Leyla"), (self.b, drawn(), None))
+            n = f.learning()
+            self.assertEqual([n[k] for k in ("looks", "learned", "blurred", "same", "unsure", "full")], [4, 1, 3, 2, 4, 0])
+            self.assertLess(n["best"], n["needed"])
+            json.dumps(n)
+            log.assert_not_called()
+            clock.return_value += faces.TELL_S
+            look((self.a, drawn(), "Leyla"))
+            look((self.a, drawn(), "Leyla"))
+            line, = [c[0][0] for c in log.call_args_list]
+            self.assertIn("5 looks at known people, 1 new views", line)
+            self.assertIn("3 not sharp (sharpness mostly", line)
+            self.assertNotIn("Leyla", line)
+            clock.return_value += faces.TELL_S
+            f._tell()                                                                  # nobody came since: also told, by the idle thread
+            f._tell()
+            self.assertEqual(log.call_count, 2)
+            clock.return_value += faces.TELL_S
+            f._tell()
+            self.assertEqual((log.call_count, f.learning()["looks"]), (2, 6))          # nothing to tell
+
+    def test_no_room_is_counted(self):
+        self.book.more("Leyla", [self.other(.9) for _ in range(faces.NUMBERS)])
+        why = {}
+        self.assertEqual(self.book.learn("Leyla", [self.other(.7)], why), 0)
+        self.assertEqual(why, {"full": 1})
 
 
 class HelloTest(unittest.TestCase):

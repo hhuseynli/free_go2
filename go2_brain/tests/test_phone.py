@@ -83,6 +83,15 @@ class ServerTest(Base):
         for path in ("/api/status", "/api/status?app=1", "/api/people", "/api/people?short=1", "/api/scene.json?have=0"):
             self.assertNotIn(b"JPEG", self.ask("GET", path)[2], path)
 
+    def test_how_the_learning_goes_is_in_the_short_answer(self):
+        import faces
+        with patch.object(threading.Thread, "start"):
+            self.ctl.faces = faces.FaceID(Mock(), faces.Book("/nowhere/x"), None, Mock())
+        d = json.loads(self.ask("GET", "/api/people?short=1")[2])
+        self.assertEqual((d["learning"]["looks"], d["learning"]["best"], d["learning"]["needed"]), (0, None, faces.SHARP))
+        for do in ("join", "unlearn"):
+            self.assertIn("error", json.loads(self.ask("POST", "/api/people", json.dumps(dict(do=do, id="x", name="Nobody")))[2]))
+
     def test_questions_never_block_stop(self):
         """STOP while a question is open: the page does not freeze, and what was asked is never sent."""
         if not shutil.which("node"):

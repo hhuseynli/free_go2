@@ -25,7 +25,7 @@ chooses it. A phone stays logged in for half a year. STOP works without a login,
 new one. More -> Login: change it (all other phones are out then) or log out. On the plain `http` address the password can be read by somebody who listens in on
 the Wi-Fi: better choose and type it on the `https` address (`/setup`).
 
-He greets the same stranger once in 15 minutes (told apart by the colours of the clothes, in memory only), somebody new 15 s after the last greeting at the
+He greets the same stranger once in 4 minutes (told apart by the colours of the clothes, in memory only), somebody new 15 s after the last greeting at the
 earliest. A raised hand, waving or "come here" always counts.
 
 Speech: the speech-to-text runs on the robot itself (`~/neptun/stt`, see README, Neo). With a microphone on the robot, its name goes into `showroom.env`:

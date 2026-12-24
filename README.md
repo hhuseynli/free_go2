@@ -163,6 +163,11 @@ cd ~/free_go2/go2_brain
   end of the working hours and at a restart; at most 12. Everybody who opens the page sees these pictures. Limits: top of `faces.py`.
 - He gets better at people he knows: when he is sure (0.60, and 0.20 above the second best), at most 2 new sets of numbers per meeting are kept, 8 in all, apart from those given at
   the start (`learned` in `people.json`). They count only for a face that resembles the ones given at the start. Older versions of the program ignore them.
+- A new face is somebody he knows: open it, "This is somebody he knows", choose the person. Up to 2 sets of it are kept like learned ones, so they too count only for a face that
+  resembles the ones given at the start; a face that does not (below `OTHER`), or that is more like somebody else, is refused. Its pictures are kept (`joined`) only if that person agreed to
+  photos, and only in places the own photos leave free. The wrong person? "Forget what he learned" in that person's form removes all learned and joined sets and pictures.
+- Why he learns nothing: a line at the end of the page Faces, and at most once an hour one in the log, without names: how many pictures were not sharp enough (`SHARP`, only those
+  with nothing else wrong), nothing new, not sure enough. Counted since the last start.
 - After a greeting he stands still up to 8 s while somebody is within 1.5 m, so that people can stroke him (`PET_S` in `greet.py`).
 - Faces: YOLO (the pose model that finds people) finds eyes and nose, SFace says who it is; works with the Jetson's OpenCV 4.1. On public pictures (LFW)
   as exact as OpenCV's own face finder: 99.4 %. `faces.py --get-models`, then `--enroll NAME --consent`. Only with written consent. Stored in `go2_brain/faces/` on the Jetson, not in git.

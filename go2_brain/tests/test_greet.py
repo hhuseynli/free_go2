@@ -45,6 +45,24 @@ class PatTest(unittest.TestCase):
             self.assertLess(self.card_at(True, paw), 16.)
 
 
+class PassedByTest(Base):
+    def test_the_log_says_why_somebody_gets_no_greeting(self):
+        ctl, _ = self.world()
+        said = []
+        ctl.log = said.append
+        ctl.spot.last = 100.
+        near, robotless = [(0., 1.8, 0)], []
+        for t in (110., 112., 113.5, 114., 130.):
+            ctl._passed_by(near, [True], t)
+        self.assertEqual(said, ["Somebody 1.8 m away, not greeted: greeted a few minutes ago"])       # once a minute
+        ctl._passed_by(robotless, [], 131.)
+        ctl._passed_by(near, [None], 180.)
+        ctl._passed_by(near, [None], 182.)
+        self.assertEqual(len(said), 1)                                   # just came: he may still greet
+        ctl._passed_by([(1.4, 1.8, 0)], [False], 190.)
+        self.assertIn("side", said[-1])
+
+
 class SpotTest(unittest.TestCase):
     def test_when_it_greets(self):
         s = greet.Spot()
@@ -56,8 +74,12 @@ class SpotTest(unittest.TestCase):
         self.assertIsNone(s.look(12., [hand]))
         self.assertEqual(s.look(12.8, [hand]), "hand")            # a hand counts sooner than just standing there
         s = greet.Spot()
-        for p in (far, both, (math.radians(50), 1., 0)):
+        for p in (far, both, (math.radians(70), 1., 0)):
             self.assertIsNone(s.look(0., [p]) or s.look(5., [p]))
+        for p in ((math.radians(50), 1., 0), (math.radians(-55), 3., 0)):       # beside his way: he turns to them
+            s = greet.Spot()
+            s.look(0., [p])
+            self.assertEqual(s.look(.9, [p]), "near")
 
 
 def like(a, b):
@@ -89,8 +111,8 @@ class MetTest(unittest.TestCase):
         m = greet.Met(like)
         m.greeted(0., [(0., 1.5, "red", "top")], (0., 1.5))
         self.assertIsNone(m.look(100., [(.4, 2., "blue", "top")])[0])
-        self.assertIsNotNone(m.look(800., [(.4, 2., "red", "top")])[0])
-        self.assertIsNone(m.look(901., [(.4, 2., "red", "top")])[0])
+        self.assertIsNotNone(m.look(greet.Met.KEEP_S - 1., [(.4, 2., "red", "top")])[0])
+        self.assertIsNone(m.look(greet.Met.KEEP_S + 1., [(.4, 2., "red", "top")])[0])
         self.assertEqual(m.people, [])                                  # nothing is kept longer
 
     def test_the_same_person_from_behind_or_in_the_other_camera(self):

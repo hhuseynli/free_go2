@@ -51,7 +51,14 @@ class Walls:
 
     def _changed(self):
         self.t = -1e9
-        self.save()
+        self.store()
+
+    def store(self):
+        """A full disk must not end a step of wander.py in the middle: the lines count all the same, until the next start."""
+        try:
+            self.save()
+        except OSError as e:
+            print("lines not saved:", e, flush=True)
 
     def lost(self, keep=True):
         """Another map from now on. keep: these lines wait with the present map until it is found again. Otherwise that map was thrown away, an older one
