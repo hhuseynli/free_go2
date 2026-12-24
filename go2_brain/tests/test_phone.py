@@ -72,7 +72,7 @@ class ServerTest(Base):
         here = os.path.join(wander.HERE, "phone")
         with open(os.path.join(here, "sw.js")) as f:
             kept = set(re.findall(r'"(/[^"]*)"', f.read().split("FILES = [")[1].split("]")[0]))
-        text = "".join(open(os.path.join(here, n)).read() for n in ("index.html", "app.js", "app.css", "twin.js", "faces.js"))
+        text = "".join(open(os.path.join(here, n)).read() for n in ("index.html", "app.js", "app.css", "twin.js", "faces.js", "wifi.js"))
         for path in set(re.findall(r'["(](/[a-z0-9-]+\.(?:js|css|webp|bin))[")]', text)) - {"/sw.js"}:
             self.assertIn(path, wander.PHONE)
             self.assertIn(path, kept)
@@ -82,7 +82,7 @@ class ServerTest(Base):
         if not shutil.which("node"):
             self.skipTest("node")
         here = os.path.dirname(os.path.abspath(__file__))
-        r = subprocess.run(["node", os.path.join(here, "app_ask.js"), os.path.join(wander.HERE, "phone", "app.js")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        r = subprocess.run(["node", os.path.join(here, "app_ask.js")] + [os.path.join(wander.HERE, "phone", n) for n in ("app.js", "faces.js", "wifi.js")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout.decode())
 
     def test_other_web_pages_cannot_drive_it(self):

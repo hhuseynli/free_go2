@@ -110,10 +110,10 @@ const FAIL = { empty: "The dispenser is empty", exit_blocked: "Something is in f
 function renderCard(s) {
   const c = s.card, p = c && c.phase, d = c && c.device || {}, L = c && c.last, on = !!(c && c.online), empty = d.cards_available === false;
   const [t, u, out] = !c ? ["No dispenser", "No card dispenser is connected", 105] : !on ? ["Dispenser is offline", "Is it switched on and in the Wi-Fi?", 105]
-    : p === "waiting_take" ? ["Take a card", "He waits until somebody takes it", 0] : p !== "idle" ? ["Here it comes", "One moment", 45]
+    : p === "waiting_take" ? ["Take a card", "He waits until somebody takes it", 0] : c.wifi ? ["One moment", "The dispenser changes its Wi-Fi", 105] : p !== "idle" ? ["Here it comes", "One moment", 45]
     : L && L.result && L.result !== "success" ? ["That did not work", FAIL[L.result] || "The dispenser has a problem (" + L.result + ")", 105] : empty ? ["No cards left", "Fill the dispenser", 105]
     : L && L.taken === true ? ["Card taken", "Ready for the next one", 60] : L && L.taken === false ? ["Nobody took it", "The card may still be in the slot", 0] : ["Give a card", "Ready", 60];
-  text($("cSay"), t); $("cSay").classList.toggle("long", t.length > 15); text($("cSub"), u); $("card").classList.toggle("off", !on || empty); $("card").style.setProperty("--out", out + "%"); $("cMore").disabled = !on || p !== "idle" || empty;
+  text($("cSay"), t); $("cSay").classList.toggle("long", t.length > 15); text($("cSub"), u); $("card").classList.toggle("off", !on || empty); $("card").style.setProperty("--out", out + "%"); $("cMore").disabled = !on || p !== "idle" || empty || !!(c && c.wifi);
 }
 function renderAlerts(s) {
   const rank = q => q.over ? 2 : q.urgent ? 0 : 1, a = (s.alerts || []).slice(-15).reverse().sort((x, y) => rank(x) - rank(y)), key = a.map(q => q.id + (q.over ? "o" : "")).join() + (s.push_key ? 1 : 0), box = $("alerts");

@@ -15,14 +15,15 @@ const g = { console, performance, setTimeout: () => 0, clearTimeout() { }, setIn
   document: { hidden: false, body: Object.assign(el("body"), { dataset: { page: "home" } }), activeElement: null, getElementById: get, createElement: () => el(), addEventListener() { }, querySelector: () => el(), querySelectorAll: q => q === "#wMode button" ? modes : [] },
   fetch: async (path, o) => { if (o && o.method === "POST") posts.push(path); return { json: async () => ({ ok: true }) }; } };
 g.window = g; vm.createContext(g);
-vm.runInContext(fs.readFileSync(process.argv[2], "utf8") + `
+vm.runInContext(process.argv.slice(2).map(f => fs.readFileSync(f, "utf8")).join("\n") + `
 ;st = { state: "LIFE", cmd: [0, 0, 0], auto: true, roam: true, battery: 80, charging: false, guard: true, demo_gestures: true, https: 1, home: { known: true }, dock: {}, cam: { detector: true }, alerts: [], work: { mode: "manual" } };
+net = { on: true, right: true, no: "", port: 8080, name: "", now: { uuid: "a", ssid: "HUAWEI" }, saved: [], networks: [], job: null, disp: null };
 okT = performance.now();`, g);
 const wait = () => new Promise(r => setImmediate(() => setImmediate(r)));
 (async () => {
   const sheet = get("sheet"), sent = () => posts.filter(p => p !== "/api/stop"), run = c => vm.runInContext(c, g);
   const all = { charge: () => get("tHome").onclick(), mapcharge: () => get("mHome").onclick(), party: () => get("tParty").onclick(), follow: () => get("track").onclick(), dock: () => get("dock").onclick(), measure: () => get("measure").onclick(),
-    clear: () => get("mClear").onclick(), getoff: () => get("undock").onclick(), guard: () => get("guard").onchange({ target: { checked: false } }), automatic: () => modes[1].onclick(), dance: () => run(`MENU.Neo().find(i => i[0] === "Dance")[1]()`) };
+    clear: () => get("mClear").onclick(), getoff: () => get("undock").onclick(), guard: () => get("guard").onchange({ target: { checked: false } }), automatic: () => modes[1].onclick(), wifi: () => run(`target = null; following = null; goTo({ uuid: "b", ssid: "<b>NEO</b>", last: "" })`), dance: () => run(`MENU.Neo().find(i => i[0] === "Dance")[1]()`) };
   for (const [name, open] of Object.entries(all)) {
     for (const how of ["stop", "not now", "beside", "page", "yes"]) {
       posts.length = 0; open(); await wait();

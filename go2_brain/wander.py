@@ -71,6 +71,7 @@ import robots
 import undock
 import work
 import walls
+import wifi
 
 from nav import ROBOT_HALF_LEN, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
 from scene import Scene
@@ -258,6 +259,7 @@ class Controller:
         self.links = None                  # alerts.Links, set in main()
         self.alert_t, self.alert_since = 0.0, {}
         self.disp = None                   # Dispenser (card dispenser over Wi-Fi), set in main()
+        self.wifi = None                   # wifi.Wifi: his own network, set in main()
         self.dock_sens = None              # dock.DockSensors (front camera), made on first use
         self.both = None                 # both.py: one picture out of two cameras
         self.dock_on = False               # shadow docking: computes and shows, NEVER sends motion
@@ -1193,6 +1195,7 @@ class Controller:
         self.over_t = (self.over_t or now) if self.work.off() else None
         busy = busy or now - max(self.last_manual, self.last_remote) < 10.0      # somebody was driving just now
         busy = busy or self.rest is not None or self.heat.state == "hot"         # lying down to cool: that comes first
+        busy = busy or self._wifi_busy() is not None                             # nobody could press STOP in the app
         busy = busy or self.args.dry_run or self.track or any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come, self.show, self.greet, self.play))
         todo = self.work.step(now, self.roam, on, busy)
         if todo == "start":
@@ -1791,6 +1794,68 @@ class Controller:
             return f.upload(name, note, call, body.get("pictures"), body.get("photo") is True, more)
         return f.enroll(name, note, body.get("photo") is True, call)
 
+    # ------------------------------------------------------------ Wi-Fi page (wifi.py, dispenser.py). No motion
+    def _wifi_busy(self):
+        """While a network changes nobody can stop him from the app: he starts nothing then."""
+        if self.wifi is not None and self.wifi.busy():
+            return "He is changing his Wi-Fi. Wait until he is back"
+        return None
+
+    def _wifi_no(self):
+        """Why the networks stay as they are now, or None. Only while he stands or lies, with nothing going on."""
+        now = time.monotonic()
+        if self.robot.remote_active():
+            return "The remote is in use"
+        if self.auto or self.track or self.roam:
+            return "Press STOP first, so that he stands still and stays there"
+        if any(q is not None and q.active() for q in (self.home, self.dockrun)) or self.leaving:
+            return "He is busy with the charger. Wait or press STOP first"
+        if (any(q is not None and q.active() for q in (self.measure, self.come, self.show, self.greet, self.play)) or self.moving
+                or now < self.busy_until or now - self.joy_t < 2.0 and any(self.joy)):
+            return "He is moving. Wait or press STOP first"
+        if self.disp is not None and self.disp.status()["phase"] != "idle":
+            return "A card is under way. Try again in a moment"
+        return self._wifi_busy()
+
+    def wifi_json(self):
+        if self.wifi is None:
+            return {"on": False}
+        return dict(self.wifi.view(), on=True, no=self._wifi_no() or "", disp=self.disp.wifi() if self.disp is not None else None)
+
+    def wifi_done(self, ok, ip):
+        """Also as a push message: his address is another one now, and the app at the old one cannot say so."""
+        self.alerts.add("wifi", "His Wi-Fi was changed. " + ("Open http://%s:%d in the same network" % (ip, self.args.port) if ip else "His address is not known yet")
+                        if ok else "The new Wi-Fi did not work out. Open More, Wi-Fi to see why" + (". His address: http://%s:%d" % (ip, self.args.port) if ip else ""), False)
+        self.alerts.over("wifi")               # nobody has to do anything about it, and the next one is news again
+
+    def _wifi(self, body):
+        """-> error or None. The body may hold a password: it goes on to one of the two workers and nowhere else."""
+        do, w, d = body.get("do"), self.wifi, self.disp
+        if w is None:
+            return "Not available here"
+        no = self._wifi_no()
+        if no:
+            return no
+        if do in ("disp_scan", "disp"):
+            if d is None:
+                return "No card dispenser is connected"
+            if do == "disp_scan":
+                return None if d.wifi_scan() else "The card dispenser is busy"
+            name, password = body.get("name"), body.get("password")
+            if not isinstance(name, str) or not 1 <= len(name.encode("utf-8", "replace")) <= 32 or "\0" in name:
+                return "The name of a network has 1 to 32 letters"
+            err = wifi.bad_password(password) if password else None
+            return err or (None if d.wifi_join(name, password or "") else "The card dispenser is busy")
+        if d is not None and (d.wifi(look=False)["job"] or {}).get("state") == "trying":
+            return "The card dispenser is changing its network. Wait until it is done"
+        if do == "scan":
+            return w.scan()
+        if do == "use":
+            return w.use(body.get("uuid"))
+        if do == "join":
+            return w.join(body.get("net"), body.get("password") or "", body.get("hidden") is True, body.get("take") is True)
+        return "Unknown request"
+
     def _decide(self, gr, who, now):
         """New: a card and the introduction. Known: a greeting by name and never a card, also with a raised hand."""
         if isinstance(who, tuple):
@@ -2092,6 +2157,8 @@ class Controller:
         return err
 
     def _start_come(self, bearing, now):
+        if self._wifi_busy():
+            return self._wifi_busy()
         if self.cam is None or not self.cam.can_track():
             return "His camera is off, so he cannot find you"
         if self._too_hot():
@@ -2382,6 +2449,9 @@ class Controller:
             if (self.dockrun is not None and self.dockrun.active()) or (self.home is not None and self.home.active()):
                 return {"ok": False, "error": "He is busy with the charger. Cancel that first"}
         what = str(body.get("name", "")) if path == "/api/action" else ""
+        if self._wifi_busy() and (path in ("/api/undock", "/api/party", "/api/card") or path == "/api/joy" and any(body.get(k) for k in ("vx", "vy", "wz")) or path == "/api/action" and what != "sit"
+                                  or path in ("/api/auto", "/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on") or path == "/api/play" and body.get("now")):
+            return {"ok": False, "error": self._wifi_busy()}
         if self.heat.state != "ok" and (path == "/api/party" and body.get("on") is not False or what in TRICKS):
             return {"ok": False, "error": self._too_hot() or "His legs are warm: no tricks until they cool down"}
         if self._too_hot() and (what not in ("", "sit") or path == "/api/undock"
@@ -2534,6 +2604,10 @@ class Controller:
             err = self._people(body)
             if err:
                 return {"ok": False, "error": err}
+        elif path == "/api/wifi":
+            err = self._wifi(body)
+            if err:
+                return {"ok": False, "error": err}
         elif path == "/api/push":
             if self.alerts.push is None or not self.alerts.push.key:
                 return {"ok": False, "error": "Push messages are not set up on the robot"}
@@ -2645,7 +2719,7 @@ PHONE = {              # the phone app: only these files are served
     "/app.css": ("phone/app.css", "text/css; charset=utf-8"), "/app.js": ("phone/app.js", "text/javascript; charset=utf-8"),
     "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("phone/manifest.webmanifest", "application/manifest+json"),
-    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three", "faces")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"), "/human.bin": ("phone/human.bin", "application/octet-stream"),
+    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three", "faces", "wifi")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"), "/human.bin": ("phone/human.bin", "application/octet-stream"),
     **{"/%s.webp" % n: ("phone/%s.webp" % n, "image/webp") for n in ("logo", "scene", "neo-stand")},
     "/font-latin.woff2": ("phone/font-latin.woff2", "font/woff2"), "/font-latin-ext.woff2": ("phone/font-latin-ext.woff2", "font/woff2"),
     **{"/icon-%s.png" % n: ("phone/icon-%s.png" % n, "image/png") for n in ("180", "192", "512", "maskable")},
@@ -2701,6 +2775,8 @@ def serve(ctl, port, tls=None):
                 self._send(200, "application/json", json.dumps(d).encode())
             elif self.path in ("/api/people", "/api/people?short=1"):              # names are not in the status, that everybody asks for all the time
                 self._send(200, "application/json", json.dumps(ctl.people(self.path.endswith("=1"))).encode())
+            elif self.path == "/api/wifi":
+                self._send(200, "application/json", json.dumps(ctl.wifi_json()).encode())
             elif self.path.startswith("/api/map.png"):
                 self._send(200, "image/png", ctl.map_png())
             elif self.path.startswith("/api/scene.json"):
@@ -2864,6 +2940,8 @@ def main():
         # Wi-Fi only, own thread; --dry-run blocks robot motion, NOT the dispenser
         from dispenser import Dispenser
         ctl.disp = Dispenser(args.dispenser_host, log=ctl.log).start()
+    if not args.sim:
+        ctl.wifi = wifi.Wifi(ctl.log, ctl.disp, ctl.wifi_done, args.port).start()              # looks only while its page is open
     # pkill/systemd send SIGTERM: turned into KeyboardInterrupt so that StopMove goes out in the finally block
     # (otherwise the robot is left with the last Move command)
     def _on_term(*_):
