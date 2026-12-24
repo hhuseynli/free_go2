@@ -63,6 +63,7 @@ import dock_space
 import ears
 import greet
 import neo
+import play
 import undock
 import work
 import walls
@@ -173,6 +174,9 @@ class Controller:
         self.leave_since = self.lost_since = None      # charged / charge lost since
         self.leaving = False               # getting off the charger, also between two tries
         self.leave_next = 0.0
+        self.play_set = play.Switch(None if getattr(args, "sim", False) else play.PATH)
+        self.play, self.play_gen, self.play_rest = None, 0, -1e9      # play.Play during a game; no new one before play_rest
+        self.play_temp = None
         self.come = None                   # neo.Come while walking to the person who called
         self.come_gen = 0
         self.spot = greet.Spot()
@@ -369,8 +373,14 @@ class Controller:
             self._greet_end(now, remote=remote)
         self._rest_check(auto, lying, remote, joy_on, charging, dr_docked=self.dockrun is not None and self.dockrun.phase == "docked", st=st, now=now)
         meeting = getattr(a, "greet", False) and auto and self.rest is None and not lying and not remote and not self.home_wanted
+        pl = self.play
+        if pl is not None and pl.active():
+            why = ("remote" if remote else "joystick" if joy_on else "STOP" if gen != self.play_gen else "something else to do" if busy or lying or now < self.hold_until
+                   or home is not None and home.active() else self._no_play(play.ROOM))
+            if why is not None:
+                self._play_end(now, why, remote)
         if self.cam is not None:
-            self.cam.set_seek(meeting or self.rest is not None or self.come is not None and self.come.active())
+            self.cam.set_seek(meeting or pl is not None and pl.active() or self.rest is not None or self.come is not None and self.come.active())
         self.mood.update(now, getattr(self.robot, "battery", None), charging)
         sh = self.show
         if sh is not None and sh.active() and (remote or joy_on or gen != self.show_gen or now < self.hold_until
@@ -436,6 +446,9 @@ class Controller:
         elif gr is not None and gr.active():
             state = "GREET"
             cmd, info, notes = self._greet_step(gr, cam_snap, obs, view, pose, now)
+        elif pl is not None and pl.active():
+            state, cmd, info = "PLAY", "stop", pl.info       # "stop": sent once, if he was moving
+            self._play_step(pl, cam_snap, gen, now)
         elif meeting and now >= resume_at and view is not None and obs.has_lidar and self._meets(cam_snap, now):
             state, cmd, info = "GREET", "stop", self.greet.info
         elif track and now >= resume_at:
@@ -467,7 +480,7 @@ class Controller:
                 info = "The web panel is closed (--need-panel)"
         elif auto and now >= resume_at:
             state = "WANDER"
-            if self.state not in ("WANDER", "LIFE", "SHOW", "GREET", "REST"):
+            if self.state not in ("WANDER", "LIFE", "SHOW", "GREET", "PLAY", "REST"):
                 self.wanderer.reset()            # the trail and the obstacle memory stay
                 self.gw.reset()
                 self.next_pause = now + random.uniform(20, 45)
@@ -919,7 +932,7 @@ class Controller:
         with self.lock:
             self.status = {
                 "state": state, "info": info, "notes": notes,
-                "auto": self.auto, "guard": self.guard, "track": self.track, "cam_obs": self.cam_obs,
+                "auto": self.auto, "guard": self.guard, "track": self.track, "cam_obs": self.cam_obs, "play": self.play_set.on,
                 "cam": self.cam.status() if self.cam is not None else None,
                 "cpts": np.round(cxy, 2).tolist(),
                 "auto_speed": self.auto_speed, "manual_speed": self.manual_speed,
@@ -1537,6 +1550,8 @@ class Controller:
         self._lean(lean, now)
         if not gr.active():
             self._greet_end(now)
+            if not gr.quiet:
+                self._play_start(near, now)
         if raw == "stop" or view is None:
             return "stop", gr.info, []
         cmd, notes = check_cmd(view, pose, raw, obs.xy)
@@ -1633,6 +1648,78 @@ class Controller:
         self.greet.phase = "done"
         self.spot.met(now)
         self._level(remote)
+
+    # ------------------------------------------------------------ games with a visitor (play.py)
+    def _no_play(self, room):
+        """Why he does not play now, or None."""
+        soc, p, pad = getattr(self.robot, "battery", None), self.pose, self.pad.pose
+        if not self.play_set.on:
+            return "switched off"
+        if self.heat.state != "ok" or hasattr(self.robot, "temps") and self.robot.temps() is None:
+            return "legs are warm, or their temperature is not known"
+        if self.args.dry_run or not isinstance(soc, (int, float)) or soc < play.MIN_SOC or self.robot.charging() is not False:
+            return "battery"
+        if self._room() < room:
+            return "not enough room"
+        if pad is not None and p is not None and p[3:4] == (self.pad.src,) and math.hypot(p[0] - pad[0], p[1] - pad[1]) < play.CHARGER_M:
+            return "beside the charger"
+        return None
+
+    def _play_start(self, person, now):
+        """-> True when a game begins. person: (angle, distance) of who is in front."""
+        if not self.play_set.on:
+            return False
+        a, d = person if person is not None else (0., None)
+        why = (self._no_play(play.START_ROOM) or ("resting" if now < self.play_rest else None)
+               or ("legs are warm" if self.heat.over is not None and self.heat.over > -play.COOLER else None)
+               or ("nobody in the right place" if d is None or not play.NEAR_M <= d <= play.FAR_M or abs(a) > play.ASIDE else None))
+        if why is not None:
+            self.log("No game: " + why)
+            return False
+        try:
+            up = -math.radians(float(self.cam.cam.pitch_deg()))
+        except (AttributeError, TypeError, ValueError):
+            up = 0.0
+        self.play, self.play_gen = play.Play(now, up), self.gen
+        self.play_temp = self._thigh()
+        self.log("Playing with a visitor")
+        return True
+
+    def _thigh(self):
+        t = self.robot.temps() if hasattr(self.robot, "temps") else None
+        return t[1] if isinstance(t, (list, tuple)) and len(t) >= 12 else None      # front right thigh: gets hot first
+
+    def _play_step(self, pl, cam_snap, gen, now):
+        snap = cam_snap or {}
+        for kind, what in pl.step(now, snap.get("near"), snap.get("hands")):
+            if self.gen != gen:
+                return
+            if kind == "say":
+                self._play_say(what)
+            elif kind == "body":
+                if max(abs(what[0]), abs(what[1])) > 0.25:
+                    self.trick_until = max(self.trick_until, now + pl.HOLD_S + 0.5)      # leaning that far the LiDAR sees the floor as a wall
+                self._lean(what, now)
+        self._lean(None, now)
+        if not pl.active():
+            self._play_end(now, pl.why)
+
+    def _play_say(self, kind):
+        """Silent as long as there is no such sound."""
+        names = self.audio.status().get("names", []) if self.audio is not None else []
+        kind = next((k for k in (kind, play.INSTEAD.get(kind)) if k and any(n.startswith(k) for n in names)), None)
+        if kind is not None:
+            self._bark(kind)
+
+    def _play_end(self, now, why, remote=False):
+        pl, t = self.play, self._thigh()
+        pl.phase = "over"
+        self.play_rest = now + play.REST_S
+        self.trick_until = min(self.trick_until, now + 0.8)
+        self.life.begin(life.LINGER, now, self.mood.name)
+        self.spot.met(now)
+        self._level(remote)
+        self.log("Game over after %.0f s: %s%s" % (now - pl.began, why, ", front right thigh %s -> %s deg C" % (self.play_temp, t) if t is not None else ""))
 
     # ------------------------------------------------------------ Neo: voice commands
     def _bark(self, kind):
@@ -2078,6 +2165,9 @@ class Controller:
             with self.lock:
                 self.guard = bool(body.get("on"))
             self.log("Obstacle guard for manual driving " + ("ON" if self.guard else "OFF"))
+        elif path == "/api/play":
+            self.play_set.set(body.get("on") is True)
+            self.log("Games with visitors " + ("ON" if self.play_set.on else "OFF"))
         elif path == "/api/wall":
             if body.get("undo"):
                 if not self.walls.undo():

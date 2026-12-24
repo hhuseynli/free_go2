@@ -138,6 +138,26 @@ class BothTest(unittest.TestCase):
         self.assertIsNone(w.snap["front"])                # the same picture is not counted twice
         self.assertIsNotNone(w.snap["near"])              # but the person is still there
 
+    def test_arms_from_the_camera_that_sees_them(self):
+        from tests.test_play import body
+        W = camera_worker.CameraWorker
+        img, t = np.zeros((1080, 1920, 3), np.uint8), time.time()
+        for shoulders in (True, False):                   # the camera that looks up: a person, or only a head 3 m away
+            w = W.__new__(W)
+            w.cam, w.lock, w.tracking, w.viewers, w.seek, w._reset_req = Cam(45), mock.MagicMock(), False, 0, True, False
+            w.cam.points_ground = lambda d: np.zeros((0, 3), np.float32)
+            w.cam.depth_at_box = lambda d, b: 1.5
+            w.watch_t, w._watched, w.det_ms, w._near_box, w.cam_x, w.front_t, w.front_people = -1e9, 0., 0., None, .3, 0., []
+            w.tracker = types.SimpleNamespace(state="WAIT", msg="")
+            w.scan, w.stand = lambda: None, lambda: (0.0, sight.FRONT_H)
+            w.front = types.SimpleNamespace(want=lambda: None, latest=lambda: (img, t))
+            top, front = body("up", "down"), body("down", "up", x=960.)
+            if not shoulders:
+                top["kp"][5:, 2] = 0
+            w.detector = lambda p: [front if p.shape[1] == 1920 else top]
+            w._process(np.zeros((480, 640, 3), np.uint8), np.zeros((480, 640), np.float32), t, False)
+            self.assertEqual((w.snap["hands"]["left"], w.snap["hands"]["right"]), (shoulders, not shoulders))
+
     def test_a_face_is_a_person_a_plant_is_not(self):
         kp = np.zeros((17, 3)); kp[:3, 2] = .9
         self.assertTrue(camera_worker.is_body(dict(kp=kp)))

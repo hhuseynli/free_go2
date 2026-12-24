@@ -1,0 +1,166 @@
+"""Games with a visitor. Neo stays on the spot, only his body moves. Computes only; wander.py sends the poses and sounds.
+
+Copy me: he does what the arms of the person do, as in a mirror. A hand up: he leans to that side. Both: nose up.
+
+For his legs (the front right thigh gets hot first): every pose is short, there is a pause between two, a game has an end and then a rest.
+To the right he leans less, and with the nose up, so that the rear legs carry more."""
+import json
+import math
+import os
+import random
+
+import gestures
+import greet
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PATH = os.path.join(HERE, "play.json")
+
+NEAR_M, FAR_M, ASIDE = .7, 2.3, math.radians(32)     # where somebody has to stand: closer than that he keeps still
+START_ROOM, ROOM = .8, .6                            # m around his middle: to begin, and to go on
+CHARGER_M, MIN_SOC, COOLER = 1.2, 30, 3.0            # not beside the charger, not with an empty battery, only this far (deg) below "hot"
+
+REST_S = 90.0                                        # after a game: walking about, or meeting people as usual
+INSTEAD = {"play_good": "happy"}                     # as long as that sound is not made. The others are left out
+
+# (roll, pitch, yaw) in rad. Roll + is the right side down. Pitch - is nose up. Pitch and yaw come on top of how he looks at the person
+POSES = {"left": ((-.24, 0., 0.), (-.20, -.05, .10)),
+         "right": ((.18, -.10, 0.), (.15, -.10, -.10)),
+         "up": ((0., greet.LOOK_UP, 0.), (0., greet.LOOK_UP, 0.))}
+
+
+class Switch:
+    """On or off, set in the app, kept in play.json. Off until somebody switches it on."""
+
+    def __init__(self, path=PATH):
+        self.path, self.on = path, False
+        try:
+            with open(path) as f:
+                self.on = json.load(f).get("on") is True
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+
+    def set(self, on):
+        self.on = bool(on)
+        if self.path is not None:
+            tmp = self.path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"on": self.on}, f)
+            os.replace(tmp, self.path)
+
+
+class Play:
+    """step() -> list of ("body", pose) and ("say", kind)."""
+    MAX_S = 60.0                     # the whole of it
+    HOLD_S, PAUSE_S = 2.5, .7        # a pose at most, and level again before the next one
+    IDLE_S, GONE_S = 9.0, 3.0        # nobody does anything / nobody is there
+    CLOSE_S = 1.0
+    TURN, TURN_EVERY = .25, 1.2      # rad his body turns after the person, s between two such turns
+
+    def __init__(self, now, camera_up=0.0, rnd=random):
+        self.rnd, self.camera_up = rnd, camera_up
+        self.began = self.seen_t = self.act_t = now
+        self.signs = gestures.Signs()
+        self.phase, self.info, self.why = "copy", "Copying a visitor", ""
+        self.person, self.close_t = None, None
+        self.yaw, self.yaw_t = 0.0, now
+        self.pose, self.pose_t = None, -1e9            # the sign he shows now, and since when
+        self.done_sign = None                          # shown already: that hand has to come down first
+        self.copied, self.last = [], {}
+        self.q, self.until = [], now                   # steps to come: (kind, what, seconds)
+        self.q = [("say", "play_start", 0.)] + self.invite()
+
+    def active(self):
+        return self.phase != "over"
+
+    def invite(self):
+        """Without words: left, right."""
+        return [("body", self.at("left", 0), .7), ("body", self.at("right", 0), .7), ("body", self.base(), .5)]
+
+    # ---- poses
+    def base(self):
+        """How he stands and looks at the person: nose down only a little, that would be weight on the front legs."""
+        d = self.person[1] if self.person is not None else None
+        return 0., min(.05, greet.lean(self.camera_up, d)) if d else 0., self.yaw
+
+    def at(self, sign, n=None):
+        """The pose for a sign. n: which one of them; else another one than last time."""
+        k = POSES[sign]
+        if n is None:
+            n = self.last[sign] = (self.last.get(sign, self.rnd.randrange(len(k)) - 1) + 1) % len(k)
+        r, p, y = k[n]
+        b = self.base()
+        return r, max(greet.LOOK_UP, p if sign == "up" else b[1] + p), b[2] + y
+
+    # ---- time
+    def _run(self, now):
+        out = []
+        while self.q and now >= self.until:
+            kind, what, secs = self.q.pop(0)
+            out.append((kind, what))
+            self.until = now + secs
+        return out
+
+    def finish(self, why, now, steps=()):
+        """Friendly end: these steps, then level."""
+        self.phase, self.why, self.pose = "end", why, None
+        self.q, self.until = list(steps) + [("body", (0., 0., 0.), .8)], now
+
+    def step(self, now, person, hands):
+        """person: (angle, distance) or None. hands: gestures.read of that person or None."""
+        sign = self.signs.look(now, hands)
+        if person is not None:
+            self.seen_t = now
+            if person[1] is not None:
+                self.person = person
+        close = person is not None and person[1] is not None and person[1] < NEAR_M - .1
+        self.close_t = (now if self.close_t is None else self.close_t) if close else None
+        if self.phase != "end":
+            if self.close_t is not None and now - self.close_t >= self.CLOSE_S:
+                self.finish("somebody is close: he stands still", now)
+            elif now - self.seen_t > self.GONE_S + (self.HOLD_S if self.pose == "up" else 0.):      # nose up, the camera looks over people
+                self.finish("nobody there", now)
+            elif now - self.began > self.MAX_S:
+                self.finish("time is up", now, self.bye())
+        if self.q or now < self.until:
+            return self._run(now)
+        if self.phase == "end":
+            self.phase = "over"
+            return []
+        self._copy(now, sign)
+        return self._run(now)
+
+    def bye(self):
+        return [("say", "play_good", 0.)] + self.cheer()
+
+    def cheer(self):
+        r, p, y = self.base()
+        return [("body", (s * .15, p, y), .4) for s in (-1, 1, -1, 1)]
+
+    # ---- copy me
+    def _copy(self, now, sign):
+        if self.pose is not None:
+            if sign == self.pose and now - self.pose_t < self.HOLD_S or now - self.pose_t < .8:
+                return
+            self.done_sign, self.pose, self.act_t = self.pose, None, now
+            self.q = [("body", self.base(), self.PAUSE_S)]
+            return
+        if sign != self.done_sign and self.signs.seen:              # nose up he does not see the hands: that is not "down"
+            self.done_sign = None
+        if sign is not None and self.done_sign is None:
+            self.pose, self.pose_t = sign, now
+            self.q = [("body", self.at(sign), 0.)] + ([] if self.copied else [("say", "play_copy", 0.)])
+            self.copied = self.copied + [sign]
+            return
+        if now - self.act_t > self.IDLE_S:
+            self.finish("nobody plays", now, self.bye() if self.copied else ())
+            return
+        self._look_at(now)
+
+    def _look_at(self, now):
+        """Turns his body, not his feet, after the person."""
+        if self.person is None or now - self.seen_t > .5 or now - self.yaw_t < self.TURN_EVERY:
+            return
+        want = max(-self.TURN, min(self.TURN, self.yaw + self.person[0]))      # the camera turns with him
+        if abs(want - self.yaw) > .10:
+            self.yaw, self.yaw_t = want, now
+            self.q = [("body", self.base(), .3)]

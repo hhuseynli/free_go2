@@ -1,0 +1,292 @@
+"""Games with a visitor: the arms out of body points, copy me, and everything that ends a game. No network, no robot."""
+import json
+import math
+import os
+import random
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+import numpy as np
+
+import gestures
+import greet
+import play
+from tests.test_neo import Base
+
+DOWN, UP = "down", "up"
+
+
+def body(left="down", right="down", x=320., size=60., noise=0., rnd=random, mirror=False, swing=0.):
+    """Body points of somebody who faces Neo. left, right: the arms on Neo's left and right side of the picture."""
+    k = np.zeros((17, 3))
+    k[:, 2] = .9
+    k[0, :2] = x, 200.
+    for side, arm in ((-1, left), (1, right)):
+        i = (0 if side > 0 else 1) ^ mirror                         # the person's own left arm is on the right in the picture
+        sx, sy = x + side * size / 2, 250.
+        k[5 + i, :2] = sx, sy
+        if arm == "up":
+            k[7 + i, :2], k[9 + i, :2] = (sx + side * .4 * size, sy - .5 * size), (sx + side * .4 * size + swing * size, sy - 1.2 * size)
+        else:
+            k[7 + i, :2], k[9 + i, :2] = (sx + side * .1 * size, sy + .9 * size), (sx, sy + 1.6 * size)
+    k[:, :2] += [[rnd.gauss(0, noise * size) for _ in range(2)] for _ in range(17)]
+    return {"kp": k, "box": np.array([x - size, 170., x + size, 480.])}
+
+
+ARMS = {None: (DOWN, DOWN), "left": (UP, DOWN), "right": (DOWN, UP), "up": (UP, UP)}
+
+
+class ArmsTest(unittest.TestCase):
+    def test_sides_are_those_of_a_mirror(self):
+        rnd = random.Random(1)
+        for want, (a, b) in ARMS.items():
+            for mirror in (False, True):                            # seen from behind the detector swaps left and right
+                for size in (12., 60., 200.):
+                    self.assertEqual(gestures.sign(gestures.read(body(a, b, size=size, noise=.03, rnd=rnd, mirror=mirror), 0.)), want)
+
+    def test_nothing_to_see(self):
+        p = body(UP, UP)
+        p["kp"][5:7, 2] = .1
+        self.assertIsNone(gestures.read(p, 0.))                     # only a head: ask the other camera
+        p = body(UP, UP)
+        p["kp"][9:11, 2] = .1
+        self.assertIsNone(gestures.sign(gestures.read(p, 0.)))
+        self.assertIsNone(gestures.read(body(UP, UP, size=4.), 0.))
+
+    def test_a_sign_is_held(self):
+        s, t = gestures.Signs(), 0.
+        see = lambda a, t: gestures.read(body(*ARMS[a]), t)  # noqa: E731
+        self.assertIsNone(s.look(0., see("left", 0.)))
+        self.assertIsNone(s.look(.1, see(None, .1)))                # one odd picture
+        for k in range(2, 6):
+            now = s.look(k / 10., see("left", k / 10.))
+        self.assertEqual(now, "left")
+        self.assertEqual(s.look(.6, None), "left")
+        self.assertIsNone(s.look(2., None))
+
+
+class PlayBase(Base):
+    def visitor(self, dist=1.4, sounds=(), **kw):
+        """Somebody in front of him. self.arms: what this person does; self.there; self.dist. He sees them five times a second."""
+        ctl, r = self.world((0., 0., 0.))
+        ctl.args.__dict__.update(dict(greet=True), **kw)
+        r.body = Mock(return_value=0)
+        r.temps = lambda: [40] * 12
+        ctl.audio.status.return_value = {"names": ["bark_1", "yes_1", "no_1", "happy_1", "happy_2"] + list(sounds)}
+        ctl.play_set.on = True
+        cam = ctl.cam = Mock()
+        cam.status.return_value = None
+        cam.cam.pitch_deg.return_value = -45.
+        self.arms, self.there, self.dist, self.angle = None, True, dist, 0.
+        self.rnd = random.Random(3)
+
+        def latest():
+            t = math.floor(self.clock.t * 5) / 5
+            a, b = ARMS[self.arms] if not callable(self.arms) else ARMS[self.arms(t)]
+            up = (a == UP) + (b == UP)
+            me = (self.angle, self.dist)
+            blind = bool(r.body.call_args) and r.body.call_args[0][1] <= greet.LOOK_UP      # nose up the camera sees only the ceiling
+            return dict(near=me if self.there else None, persons=[me + (up,)] if self.there else [], pts=None, obs_xy=np.zeros((0, 2)), people=int(self.there), search=None,
+                        ang=None, dist=None, msg="", hands=gestures.read(body(a, b, noise=.03, rnd=self.rnd), t) if self.there and not blind else None), 0.
+        cam.latest = latest
+        ctl._room = lambda: 1.5
+        ctl.auto = True
+        return ctl, r
+
+    def playing(self, **kw):
+        ctl, r = self.visitor(**kw)
+        self.go(ctl, 1.)
+        ctl.greet = None
+        ctl.spot.met(self.clock.t)
+        ctl._level()
+        self.assertTrue(ctl._play_start((0., self.dist), self.clock.t))
+        self.go(ctl, 2.8)
+        r.body.reset_mock()
+        return ctl, r
+
+    def poses(self, r):
+        return [c[0] for c in r.body.call_args_list]
+
+
+class CopyTest(PlayBase):
+    def test_after_the_greeting_he_plays(self):
+        ctl, r = self.visitor()
+        self.go(ctl, 30, lambda: ctl.state == "PLAY")
+        self.assertEqual(ctl.state, "PLAY")
+        x, y = r.x, r.y
+        r.body.reset_mock()
+        self.go(ctl, 30, lambda: ctl.state != "PLAY")
+        self.assertEqual(self.poses(r)[-1], (0., 0., 0.))
+        self.assertLess(math.hypot(r.x - x, r.y - y), .05)          # he stayed on the spot
+        self.assertLess(self.clock.t - ctl.play.began, 14)          # nobody played: not for long
+        self.go(ctl, 8)
+        self.assertIn(ctl.state, ("WANDER", "LIFE"))
+        self.assertGreater(math.hypot(r.x - x, r.y - y), .2)        # and he walks again
+
+    def test_he_does_what_the_person_does(self):
+        ctl, r = self.playing()
+        for sign, ok in (("left", lambda q: q[0] < -.15), ("right", lambda q: q[0] > .1), ("up", lambda q: q[1] == greet.LOOK_UP and q[0] == 0)):
+            r.body.reset_mock()
+            self.arms = sign
+            self.go(ctl, .8)
+            self.assertTrue(self.poses(r) and ok(self.poses(r)[-1]), (sign, self.poses(r)))
+            self.arms = None
+            self.go(ctl, 1.8)
+            self.assertLess(max(map(abs, self.poses(r)[-1])), .06)
+
+    def test_no_pose_is_long_and_a_hand_that_stays_up_counts_once(self):
+        ctl, r = self.playing()
+        self.arms = "right"
+        self.go(ctl, 7)
+        leans = [q for q in self.poses(r) if abs(q[0]) > .1]
+        self.assertEqual(len(leans), 1)
+        self.assertLess(max(map(abs, self.poses(r)[-1])), .06)
+
+    def test_both_hands_that_stay_up_count_once_too(self):
+        ctl, r = self.playing()
+        self.arms = "up"
+        self.go(ctl, 8)
+        self.assertEqual(len([q for q in self.poses(r) if q[1] < -.2]), 1)
+
+    def test_not_twice_the_same(self):
+        ctl, r = self.playing()
+        seen = []
+        for _ in range(2):
+            self.arms = "left"
+            self.go(ctl, 1.)
+            seen.append(self.poses(r)[-1])
+            self.arms = None
+            self.go(ctl, 1.8)
+        self.assertNotEqual(*seen)
+
+    def test_he_looks_after_the_person(self):
+        ctl, r = self.playing()
+        self.angle = .2
+        self.go(ctl, .6)
+        self.assertAlmostEqual(self.poses(r)[-1][2], .2)
+        self.angle = 0.                                              # the camera turned with him
+        self.go(ctl, 3)
+        self.assertAlmostEqual(self.poses(r)[-1][2], .2)
+
+    def test_never_leans_far_and_ends_in_time(self):
+        ctl, r = self.playing()
+        rnd = random.Random(5)
+        t0 = self.clock.t
+        while ctl.state == "PLAY":
+            self.arms = rnd.choice(list(ARMS))
+            self.angle = rnd.uniform(-.3, .3)
+            self.go(ctl, rnd.uniform(.3, 3.))
+        self.assertLess(self.clock.t - t0, play.Play.MAX_S + 6)
+        for roll, pitch, yaw in self.poses(r):
+            self.assertTrue(abs(roll) <= .25 and roll <= .19 and -.3 <= pitch <= .05 and abs(yaw) <= .36, (roll, pitch, yaw))
+        self.assertEqual(self.poses(r)[-1], (0., 0., 0.))
+
+
+class EndTest(PlayBase):
+    def test_everything_ends_it(self):
+        for how, state in (("stop", "STOPPED"), ("remote", "REMOTE"), ("joy", "MANUAL"), ("switch", None), ("warm", None), ("battery", None), ("room", None), ("name", "WAITING"),
+                           ("blind", None)):
+            ctl, r = self.playing()
+            self.arms = "left"
+            self.go(ctl, 1.)
+            self.assertLess(self.poses(r)[-1][0], -.15)
+            n = r.body.call_count
+            if how == "stop":
+                ctl.api("/api/stop", {})
+            elif how == "remote":
+                r.remote = True
+            elif how == "joy":
+                ctl.api("/api/joy", {"vx": .5})
+            elif how == "switch":
+                ctl.api("/api/play", {"on": False})
+            elif how == "warm":
+                ctl.heat.state = "warm"
+                ctl.heat.update = lambda *a: None
+            elif how == "battery":
+                r.battery = play.MIN_SOC - 1
+            elif how == "room":
+                ctl._room = lambda: .5
+            elif how == "name":
+                ctl.api("/api/voice", {"text": "Neo"})
+            elif how == "blind":
+                r.temps = lambda: None
+            self.go(ctl, .2)
+            self.assertFalse(ctl.play.active(), how)
+            if state:
+                self.assertEqual(ctl.state, state)
+            if how == "remote":
+                self.assertEqual(r.body.call_count, n)              # nothing is sent while the remote is in use
+            else:
+                self.assertEqual(self.poses(r)[-1], (0., 0., 0.), how)
+            self.assertFalse(ctl._play_start((0., 1.4), self.clock.t))
+
+    def test_somebody_goes_away_or_comes_close(self):
+        for far in (True, False):
+            ctl, r = self.playing()
+            if far:
+                self.there = False
+            else:
+                self.dist = .4
+            self.go(ctl, 7, lambda: ctl.state != "PLAY")
+            self.assertNotEqual(ctl.state, "PLAY")
+            self.assertEqual(self.poses(r)[-1], (0., 0., 0.))
+
+    def test_when_he_does_not_begin(self):
+        ctl, r = self.visitor()
+        self.go(ctl, .5)
+        ok = lambda who=(0., 1.4): ctl._play_start(who, self.clock.t)  # noqa: E731
+        for who in (None, (0., None), (0., .5), (0., 3.), (.8, 1.4)):
+            self.assertFalse(ok(who))
+        pad = ctl.pad.pose
+        ctl.pad.pose = (ctl.pose[0] + 1., ctl.pose[1], 0.)
+        self.assertFalse(ok())
+        ctl.pad.pose = pad
+        ctl._room = lambda: .7
+        self.assertFalse(ok())
+        ctl._room = lambda: 1.5
+        r.temps = lambda: [40, 50] + [40] * 10                       # the front right thigh is nearly warm
+        self.go(ctl, .1)
+        self.assertFalse(ok())
+        r.temps = lambda: [40] * 12
+        self.go(ctl, .1)
+        ctl.play_set.on = False
+        self.assertFalse(ok())
+        ctl.play_set.on = True
+        self.assertTrue(ok())
+
+    def test_a_rest_after_each_game(self):
+        ctl, r = self.playing()
+        ctl._play_end(self.clock.t, "test")
+        self.assertFalse(ctl._play_start((0., 1.4), self.clock.t + play.REST_S - 1))
+        self.assertTrue(ctl._play_start((0., 1.4), self.clock.t + play.REST_S + 1))
+
+
+class SwitchTest(PlayBase):
+    def test_off_until_somebody_switches_it_on_and_kept(self):
+        path = os.path.join(tempfile.mkdtemp(), "play.json")
+        self.assertFalse(play.Switch(path).on)
+        play.Switch(path).set(True)
+        self.assertTrue(play.Switch(path).on)
+        with open(path, "w") as f:
+            json.dump([1], f)
+        self.assertFalse(play.Switch(path).on)
+
+    def test_app(self):
+        ctl, r = self.visitor()
+        for on in (False, True):
+            ctl.api("/api/play", {"on": on})
+            self.go(ctl, .1)
+            self.assertIs(ctl.api("/api/status", {})["status"]["play"], on)
+
+    def test_off_he_greets_as_before(self):
+        ctl, r = self.visitor()
+        ctl.play_set.on = False
+        self.go(ctl, 30, lambda: ctl.state == "GREET")
+        self.go(ctl, 30, lambda: ctl.state != "GREET")
+        self.go(ctl, 10)
+        self.assertIsNone(ctl.play)
+
+
+if __name__ == "__main__":
+    unittest.main()
