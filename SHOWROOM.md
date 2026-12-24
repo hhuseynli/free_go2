@@ -35,7 +35,7 @@ MIC=plughw:2,0
 | 7 | Meeting people | walk up to it; raise one hand | looks **up**, card, introduction |
 | 8 | Party | app: Party (dance only with `--demo-gestures`) | ends by itself, STOP works in the middle |
 | 9 | Speech | hold to talk (https), all three languages | right command most times |
-| 10 | Faces | app: More, "People he knows", add 2 people who agreed in writing; a third stays unknown | no wrong names |
+| 10 | Faces | app: More, Faces, add 2 people who agreed in writing; a third stays unknown | no wrong names |
 | 11 | Both cameras | app, phone upright, Camera; somebody stands 2 m in front | shoes to face in one picture |
 | 12 | Carried away | wandering off, carry him 3 m, let him live, "Go charge" | finds the charger |
 | 13 | Three hours with everything on | somebody stays near | no rescue, no collision |

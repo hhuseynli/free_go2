@@ -62,6 +62,7 @@ import moods
 import dock_space
 import ears
 import greet
+import hello
 import neo
 import undock
 import work
@@ -938,7 +939,7 @@ class Controller:
                 "resume_in": round(max(0.0, resume_at - now), 1), "resume_after": self.args.resume_after,
                 "remote": remote, "battery": getattr(self.robot, "battery", None),
                 "battery_ma": getattr(self.robot, "battery_ma", None), "charging": charging,
-                "audio": self.audio.status() if self.audio is not None else None,
+                "audio": self._sounds(),
                 "card": self.disp.status() if self.disp is not None else None,
                 "dock": dock_st,
                 "measure": None if self.measure is None else {"active": self.measure.active(), "text": self.measure.result or self.measure.name()},
@@ -1542,7 +1543,9 @@ class Controller:
         except (AttributeError, TypeError, ValueError):
             up = 0.0
         self.greeted = {n: t for n, t in self.greeted.items() if now - t < greet.Greet.RECENT_S}
-        self.greet = greet.Greet(now, why, camera_up=up, recent=tuple(self.greeted) if why == "near" and self.faces is not None else ())
+        self.greet = greet.Greet(now, why, camera_up=up, recent=tuple(self.greeted) if why == "near" else (),
+                                 first=self.faces is not None and bool(self.faces.book.people))
+        self.look_again = True
         self.colours = None
         if self.faces is not None:
             self.faces.ask()
@@ -1556,19 +1559,23 @@ class Controller:
         if cam_snap is not None and cam_snap.get("colours") is not None:
             self.colours = cam_snap["colours"]
         who = self.faces.answer() if self.faces is not None else None
+        if gr.phase == "check" and who == "unclear" and self.look_again:       # while he turned he saw no face well: once more, now that he stands
+            self.look_again = False
+            self.faces.ask()
+            who = "wait"
         talking = self.audio is not None and gr.phase == "intro" and self.audio.status().get("playing") is True
         raw, lean, event = gr.step(now, near, who=who, card=self.greet_card, talking=talking)
         if event == "decide":
             self._decide(gr, who, now)
         elif event == "intro":
             self._bark("intro")
-        elif event == "hi":
+        elif event == "hi" or event == "hello" and not self._hello(gr.name):
             self._bark("hi")
         elif event == "happy":
             if gr.want_card:
                 self.mood.card_taken(now)
-                self.cards.gave(now, gr.name, self.colours)
-            self._bark("hello_" + gr.name.lower() if gr.name else "happy")
+                self.cards.gave(now, self.colours)
+            self._bark("happy")
         elif event == "sorry":
             self._bark("sorry")
         elif event == "again":
@@ -1588,53 +1595,66 @@ class Controller:
         from perception import hist_sim
         return hist_sim(a, b)
 
-    def people(self):
-        """For the app: who he knows. Never the face numbers."""
+    def people(self, short=False):
+        """For the app: who he knows. Never the face numbers. short: without the people and their photos, to see if anything changed."""
         f = self.faces
         if f is None:
-            return {"on": False, "people": [], "job": None}
-        j = f.job
-        return {"on": True, "people": f.book.list(), "job": dict(j, of=f.SHOTS) if j is not None else None}
+            return {"on": False, "people": [], "job": None, "rev": ""}
+        out = {"on": True, "rev": f.book.rev, "job": dict(f.job) if f.job is not None else None}
+        return out if short else dict(out, people=f.book.list())
 
     def _people(self, body):
-        """Store, rename, remove. -> error or None. No motion."""
+        """Store (standing in front of him, or from pictures), change, remove. -> error or None. No motion."""
         f, do = self.faces, body.get("do")
         if f is None:
             return "Face recognition is not set up on the robot"
-        name, new, note = (" ".join(str(body.get(k) or "").split()) for k in ("name", "new", "note"))
+        name, new, note, call = (" ".join(str(body.get(k) or "").split()) for k in ("name", "new", "note", "call"))
         if do == "cancel":
             f.cancel()
             return None
         if do == "remove":
-            return None if f.book.delete(name) else "He does not know %s" % name
-        if do not in ("add", "edit"):
+            if not f.book.delete(name):
+                return "He does not know %s" % name
+            self.greeted.pop(name, None)
+            f.changed()
+            return None
+        if do not in ("add", "edit", "upload"):
             return "Unknown request"
         for q in (name, new) if do == "edit" else (name,):
             if not 1 <= len(q) <= 30 or not all(c.isalnum() or c in " -'." for c in q):
                 return "A name has 1 to 30 letters"
         if len(note) > 60:
             return "The note is too long"
+        if len(call) > 30 or not all(c.isalnum() or c in " -'." for c in call):
+            return "How he greets somebody has up to 30 letters"
         if do == "edit":
-            return f.book.edit(name, new, note)
-        if body.get("consent") is not True:
+            err = f.book.edit(name, new, note, call if "call" in body else None)
+            if err is None:
+                f.changed()
+            return err
+        more = do == "upload" and body.get("more") is True           # of somebody he knows: that person agreed already
+        if not more and body.get("consent") is not True:
             return "First this person has to agree in writing"
         if self.auto or self.track:
             return "Press STOP first, so that he stands still"
-        return f.enroll(name, note, body.get("photo") is True)
+        if do == "upload":
+            return f.upload(name, note, call, body.get("pictures"), body.get("photo") is True, more)
+        return f.enroll(name, note, body.get("photo") is True, call)
 
     def _decide(self, gr, who, now):
-        """New: a card and the introduction. Known: a greeting by name; a card only for a raised hand, once a day."""
-        gr.name = who[1] if isinstance(who, tuple) else None
+        """New: a card and the introduction. Known: a greeting by name and never a card, also with a raised hand."""
+        if isinstance(who, tuple):
+            gr.name = who[1]
         if gr.name is not None:
             self.greeted[gr.name] = now
-        had = self.cards.had(now, gr.name, self.colours)
-        wants = gr.why == "hand" or gr.name is None and getattr(self.args, "card_for_new", False)
+        had = self.cards.had(now, self.colours)
+        wants = gr.name is None and (gr.why == "hand" or getattr(self.args, "card_for_new", False))
         gr.want_card = wants and not had and self.disp is not None
         gone = (self.disp.status() or {}).get("gone") if gr.want_card else None
         if isinstance(gone, float) and time.time() - gone > CARD_GONE_S:      # it would stand there for half a minute, for nothing
             gr.want_card = False
             self.log("No card: the dispenser has not answered for {:.0f} s".format(time.time() - gone))
-        gr.want_intro = gr.want_card and gr.name is None
+        gr.want_intro = gr.want_card
         like = getattr(self.faces, "like", None)
         self.log("Met " + (gr.name or {"new": "somebody new", "unclear": "somebody, face not seen well enough"}.get(who, "somebody"))
                  + (" (likeness %.2f, %.2f is needed)" % (like, __import__("faces").SAME) if isinstance(like, float) else "") + (" · had a card already" if wants and had else ""))
@@ -1675,6 +1695,25 @@ class Controller:
         self.spot.met(now)
         self._level(remote)
 
+    def _hello(self, name):
+        """"Salam, ...!" -> False: no such sound (hello.py), the usual greeting then."""
+        call = self.faces.book.people.get(name, {}).get("call")
+        if not call or self.audio is None:
+            return False
+        sound = hello.key(call)
+        if sound not in self.audio.status().get("names", []) or not self.audio.play(sound):
+            return False
+        self.log("Sound: greeting by name")
+        return True
+
+    def _sounds(self):
+        """For the app: without the greetings by name."""
+        if self.audio is None:
+            return None
+        s = self.audio.status()
+        mine = lambda n: str(n).startswith("hello_")  # noqa: E731
+        return dict(s, names=[n for n in s.get("names", []) if not mine(n)], last="a greeting" if mine(s.get("last", "")) else s.get("last", ""))
+
     # ------------------------------------------------------------ Neo: voice commands
     def _bark(self, kind):
         """A sound from the bank whose name starts with `kind`, else any bark. No sound is no error."""
@@ -1683,8 +1722,6 @@ class Controller:
                 or [n for n in names if n.lower().startswith(kind)] or [n for n in names if n.startswith("bark")])
         if kind in ("party", "intro", "sit", "idle", "curious") and not any(n.startswith(kind) for n in names):
             return                                       # no music, no introduction, a quiet habit: a bark in its place would be odd
-        if kind.startswith("hello_") and not any(n.lower().startswith(kind) for n in names):
-            kind = "happy"
         if pick:
             name = random.choice(pick)
             self.log("Sound: " + name if self.audio.play(name) else "Sound NOT played: " + name)
@@ -2297,11 +2334,14 @@ PHONE = {              # the phone app: only these files are served
     "/app.css": ("phone/app.css", "text/css; charset=utf-8"), "/app.js": ("phone/app.js", "text/javascript; charset=utf-8"),
     "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("phone/manifest.webmanifest", "application/manifest+json"),
-    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"), "/human.bin": ("phone/human.bin", "application/octet-stream"),
+    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three", "faces")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"), "/human.bin": ("phone/human.bin", "application/octet-stream"),
     **{"/%s.webp" % n: ("phone/%s.webp" % n, "image/webp") for n in ("logo", "scene", "neo-stand")},
     "/font-latin.woff2": ("phone/font-latin.woff2", "font/woff2"), "/font-latin-ext.woff2": ("phone/font-latin-ext.woff2", "font/woff2"),
     **{"/icon-%s.png" % n: ("phone/icon-%s.png" % n, "image/png") for n in ("180", "192", "512", "maskable")},
 }
+
+
+MOST = {"/api/talk": 4_000_000, "/api/people": 12_200_000}       # bytes in one request: a recording; 6 pictures of 1.5 MB as base64
 
 
 class TLSServer(ThreadingHTTPServer):
@@ -2348,8 +2388,8 @@ def serve(ctl, port, tls=None):
                 d = ctl.api("/api/status", {})
                 d = dict(d, status={k: v for k, v in (d.get("status") or {}).items() if k not in ("grid", "pts", "cpts")})
                 self._send(200, "application/json", json.dumps(d).encode())
-            elif self.path == "/api/people":              # names are not in the status, that everybody asks for all the time
-                self._send(200, "application/json", json.dumps(ctl.people()).encode())
+            elif self.path in ("/api/people", "/api/people?short=1"):              # names are not in the status, that everybody asks for all the time
+                self._send(200, "application/json", json.dumps(ctl.people(self.path.endswith("=1"))).encode())
             elif self.path.startswith("/api/map.png"):
                 self._send(200, "image/png", ctl.map_png())
             elif self.path.startswith("/api/scene.json"):
@@ -2389,7 +2429,7 @@ def serve(ctl, port, tls=None):
                 self.close_connection = True      # some other web page open on that phone tries to drive the robot
                 self.send_error(403)
                 return
-            if not 0 <= n <= (4_000_000 if self.path == "/api/talk" else 100_000):
+            if not 0 <= n <= MOST.get(self.path, 100_000):
                 self.close_connection = True
                 self.send_error(413)
                 return
@@ -2469,7 +2509,7 @@ def main():
     ap.add_argument("--undock-soc", type=int, default=UNDOCK_SOC, help="leave the charger at this battery level, %%")
     ap.add_argument("--lidar-on-charging", action="store_true", help="leave the LiDAR on while charging (default: off below 85%%)")
     ap.add_argument("--greet", action="store_true",
-                    help="while wandering: greet people, give a card to who raises a hand (off by default)")
+                    help="while wandering: greet people, give a card to strangers who raise a hand (off by default)")
     ap.add_argument("--stt", default="http://127.0.0.1:8769", help="speech-to-text (GigaAM, started by run_ears.sh), for hold to talk in the app")
     ap.add_argument("--card-for-new", action="store_true", help="with --greet: new people get a card without raising a hand")
     ap.add_argument("--faces", action="store_true", help="with --greet: recognise people stored with faces.py")
@@ -2505,6 +2545,10 @@ def main():
         from faces import Eyes, FaceID
         ctl.faces = FaceID(ctl.log, camera=Eyes(ctl.cam))
         ctl.log("Faces: {} people known".format(len(ctl.faces.book.people)))
+        if ctl.audio is not None:
+            hellos = hello.Hellos(os.path.join(HERE, "faces", "hello"), ctl.audio, ctl.log)
+            ctl.faces.changed = lambda: hellos.want([p["call"] for p in ctl.faces.book.list()])
+            ctl.faces.changed()
     if not args.no_dispenser and not args.sim:
         # Wi-Fi only, own thread; --dry-run blocks robot motion, NOT the dispenser
         from dispenser import Dispenser

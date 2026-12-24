@@ -72,7 +72,7 @@ class ServerTest(Base):
         here = os.path.join(wander.HERE, "phone")
         with open(os.path.join(here, "sw.js")) as f:
             kept = set(re.findall(r'"(/[^"]*)"', f.read().split("FILES = [")[1].split("]")[0]))
-        text = "".join(open(os.path.join(here, n)).read() for n in ("index.html", "app.js", "app.css", "twin.js"))
+        text = "".join(open(os.path.join(here, n)).read() for n in ("index.html", "app.js", "app.css", "twin.js", "faces.js"))
         for path in set(re.findall(r'["(](/[a-z0-9-]+\.(?:js|css|webp|bin))[")]', text)) - {"/sw.js"}:
             self.assertIn(path, wander.PHONE)
             self.assertIn(path, kept)
@@ -86,6 +86,22 @@ class ServerTest(Base):
         self.assertEqual(self.ask("POST", "/api/stop", "{}", {"Origin": own})[0], 200)
         self.assertFalse(self.ctl.auto)
         self.assertEqual(self.ask("POST", "/api/stop", "{}")[0], 200)              # programs on the robot send no Origin
+
+    def test_only_pictures_of_people_may_be_big(self):
+        self.ctl.faces = Mock()
+        self.ctl.faces.upload.return_value = None
+        body = json.dumps(dict(do="upload", name="X", consent=True, pictures=["a" * 2_000_000] * 6))
+        self.assertTrue(json.loads(self.ask("POST", "/api/people", body)[2])["ok"])
+        self.assertEqual(len(self.ctl.faces.upload.call_args[0][3]), 6)
+        for path, n in (("/api/people", 12_300_000), ("/api/voice", 100_001), ("/api/people?x", 100_001)):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            c.putrequest("POST", path)
+            c.putheader("Content-Length", str(n))
+            c.endheaders()
+            self.assertEqual(c.getresponse().status, 413, path)
+        self.assertEqual(self.ask("POST", "/api/people", "{}", {"Origin": "https://evil.example"})[0], 403)
+        self.ctl.faces = None
+        self.assertEqual(json.loads(self.ask("GET", "/api/people?short=1")[2])["on"], False)
 
     def test_https_and_a_phone_that_hangs(self):
         if self.tls is None:

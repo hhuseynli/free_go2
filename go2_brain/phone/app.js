@@ -145,48 +145,11 @@ function renderMore(s, busy) {
   text($("events"), (s.events || []).slice().reverse().join("\n"));
 }
 
-// ---------------------------------------------------------------- people he knows
-let folk = null, editing = null, folkT = 0;
-async function people() {
-  clearTimeout(folkT);
-  if (page() !== "more" || document.hidden) return;
-  const j = await call("/api/people"); if (j) { folk = j; drawPeople(); }
-  folkT = setTimeout(people, folk && folk.job && folk.job.state === "look" ? 500 : 4000);
-}
-function drawPeople() {
-  const list = $("pList"), job = folk.job, busy = !!job && job.state === "look", key = JSON.stringify([folk.on, folk.people]);
-  if (list.dataset.key !== key) {
-    list.dataset.key = key; list.textContent = "";
-    for (const p of folk.people) {
-      const r = document.createElement("div"), t = document.createElement("span"), b = document.createElement("b"), s = document.createElement("small"), e = document.createElement("button"), x = document.createElement("button");
-      r.className = "row"; t.className = "tx"; b.textContent = p.name; s.textContent = [p.note, "agreed " + p.consent].filter(Boolean).join(", ");
-      e.textContent = "Edit"; e.setAttribute("aria-label", "Edit " + p.name); e.onclick = () => personForm(p);
-      x.textContent = "Remove"; x.setAttribute("aria-label", "Remove " + p.name);
-      x.onclick = async () => { if (confirm("Remove " + p.name + "? Neo forgets the face.")) { await post("/api/people", { do: "remove", name: p.name }); people(); } };
-      t.append(b, s); if (p.photo) { const i = document.createElement("img"); i.src = "data:image/jpeg;base64," + p.photo; i.alt = ""; r.append(i); } r.append(t, e, x); list.append(r);
-    }
-  }
-  text($("pInfo"), !folk.on ? "Face recognition is not set up on the robot" : busy ? "Look at Neo and turn your head a little, " + job.name + ": " + job.got + " of " + job.of
-    : job ? job.text : folk.people.length ? "" : "Nobody yet");
-  const form = !$("pForm").hidden; $("pAdd").hidden = !folk.on || form && !busy;
-  line("pAdd", busy ? "Stop" : "Add somebody", busy ? "Nothing is stored then" : "They stand 1 to 1.5 m in front of his nose");
-}
-function personForm(p) {                                 // null: somebody new
-  editing = p; $("pForm").hidden = false; $("pName").value = p ? p.name : ""; $("pNote").value = p ? p.note : ""; $("pOk").checked = $("pPhoto").checked = false; $("pAgree").hidden = $("pPhotoRow").hidden = !!p; $("pAdd").hidden = true; $("pName").focus();
-}
-$("pAdd").onclick = async () => { if (folk && folk.job && folk.job.state === "look") { await post("/api/people", { do: "cancel" }); people(); } else personForm(null); };
-$("pCancel").onclick = () => { $("pForm").hidden = true; if (folk) drawPeople(); };
-$("pForm").onsubmit = async e => {
-  e.preventDefault();
-  const name = $("pName").value, note = $("pNote").value, j = await post("/api/people", editing ? { do: "edit", name: editing.name, new: name, note } : { do: "add", name, note, consent: $("pOk").checked, photo: $("pPhoto").checked });
-  if (j && j.ok) { $("pForm").hidden = true; document.activeElement.blur(); }
-  people();
-};
-
 // ---------------------------------------------------------------- pages and views
 function show(p) {
   release(); talkEnd(); closeSheet(); body.dataset.page = p; $("control").style.display = "";
-  if (p === "more") { news(false); $("more").scrollTop = 0; people(); }
+  if (p === "more") { news(false); $("more").scrollTop = 0; }
+  if (p === "more" || p === "faces") people();              // faces.js
   if (p === "talk") talkPage();
   views(); keepAwake(); if (st) render(st); connection();
 }
