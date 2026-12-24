@@ -400,7 +400,7 @@ class Controller:
                 dr.lidar_off = False                   # someone drives it off the pad: LiDAR at once
                 self._dock_action("lidar_on")
         if remote:
-            state, info = "REMOTE", "The remote is in use - the program sends no commands"
+            state, info = "REMOTE", "The app waits until the remote is put down"
             self.moving = False          # the remote has control, no StopMove from here
         elif busy:
             state, info = "ACTION", busy_name + " in progress"
@@ -444,7 +444,7 @@ class Controller:
             if lying or (a.need_panel and not panel_ok) or cam_snap is None:
                 state, cmd = "WAITING", "stop"
                 if lying:
-                    info = "The robot is lying down - press 'Stand up'"
+                    info = "He is lying down. He has to stand up first"
                 elif cam_snap is None:
                     info = "No camera data - following stopped"
                 else:
@@ -462,7 +462,7 @@ class Controller:
         elif auto and now >= resume_at and (lying or (a.need_panel and not panel_ok) or not obs.has_lidar):
             state, cmd = "WAITING", "stop"
             if lying:
-                info = "The robot is lying down - press 'Stand up'"
+                info = "He is lying down. He has to stand up first"
             elif not obs.has_lidar:
                 info = "No LiDAR data"
             else:
@@ -956,6 +956,8 @@ class Controller:
                 "mood": self.mood.name if getattr(self.args, "moods", False) else "",
                 "demo_gestures": getattr(self.args, "demo_gestures", False), "heard": self.heard, "listening": now < self.called_until,
                 "work": self.work.status(), "roam": self.roam, "undock_soc": getattr(self.args, "undock_soc", UNDOCK_SOC),
+                # why he stands: on the charger, told to stay there, lying down
+                "pad": charging is True or self.dockrun is not None and self.dockrun.phase == "docked" and not self.off_pad, "stay": self.stay, "lying": bool(self.was_lying),
             }
 
     # ------------------------------------------------------------ dock (shadow)
@@ -1754,7 +1756,7 @@ class Controller:
 
     def _start_come(self, bearing, now):
         if self.cam is None or not self.cam.can_track():
-            return "I cannot see people: no camera or no pose model"
+            return "His camera is off, so he cannot find you"
         if self._too_hot():
             return self._too_hot()
         if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)):
@@ -2081,8 +2083,7 @@ class Controller:
         elif path == "/api/track":
             on = bool(body.get("on"))
             if on and (self.cam is None or not self.cam.can_track()):
-                return {"ok": False, "error": "Cannot follow: " + (
-                    "no camera" if self.cam is None else "pose model not loaded")}
+                return {"ok": False, "error": "His camera is off, so he cannot follow" if self.cam is None else "He cannot recognise people now, so he cannot follow"}
             if on:
                 with self.lock:
                     was_auto, self.auto = self.auto, False

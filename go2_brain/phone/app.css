@@ -114,4 +114,5 @@ body[data-page=control] { --sh:64px; } body[data-page=control] #stop { left:50%;
   .page, #sheet, #toast { animation:in .22s ease-out; } @keyframes in { from { opacity:0; } }
   .r2, .r1 { animation:glow 5s ease-in-out infinite; } .charging .r2, .charging .r1 { animation-duration:1.8s; } @keyframes glow { 50% { opacity:.55; } }
 }
-#work .two .on { background:var(--ew); color:var(--ink); } #work input[type=time] { flex:none; min-height:48px; padding:0 12px; border:0; border-radius:14px; background:rgba(241,243,244,.10); color:var(--fg); font:inherit; font-size:17px; color-scheme:dark; }
+#work .two .on { background:var(--ew); color:var(--ink); } #work .wide { width:100%; min-height:54px; margin:12px 0 4px; border-radius:18px; background:var(--ew); color:var(--ink); font-size:17px; font-weight:700; }
+#work input[type=time]::after { content:none; } #work input[type=time] { flex:none; width:auto; min-width:104px; text-align:center; min-height:48px; padding:0 12px; border:0; border-radius:14px; background:rgba(241,243,244,.10); color:var(--fg); font:inherit; font-size:17px; color-scheme:dark; }

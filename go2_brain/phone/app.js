@@ -53,23 +53,38 @@ const page = () => body.dataset.page;
 function sentence(s) {
   if (s.charging) return "Charging";
   if (s.state === "WAITING" && s.listening) return "Listening";
-  if (s.dock && s.dock.run && s.dock.run.phase === "docked") return "On the charger";
+  if (s.pad) return "On the charger";
+  if (s.state === "WAITING" && blind(s)) return "He cannot see";
   if ((s.state === "REST" || s.state === "SHOW") && s.info) return s.info;
   const q = window.twin && twin.d && twin.d.q;                        // his real knees: all four folded = he lies
-  if (q && ["STOPPED", "WAITING", "ACTION"].includes(s.state) && [2, 5, 8, 11].every(k => q[k] < -2.45)) return "Lying down";
+  if (["STOPPED", "WAITING", "ACTION"].includes(s.state) && (s.lying || q && [2, 5, 8, 11].every(k => q[k] < -2.45))) return "Lying down";
   return SAY[s.state] || s.state;
 }
-const own = s => ["WANDER", "LIFE", "MANUAL"].includes(s.state) || s.charging || /^Wandering is off/.test(s.info || "") ? "" : s.info;      // how the planner walks is for the old panel
+const own = s => ["WANDER", "LIFE", "MANUAL"].includes(s.state) || s.pad || blind(s) || s.info === "Cooling down" || /^Wandering is off/.test(s.info || "") ? "" : s.info;      // how the planner walks is for the old panel
+const blind = s => !s.lidar && !s.pad;                                 // on the charger the LiDAR is off on purpose
+const next = w => w.from + (w.now >= w.from ? " tomorrow" : "");
+function why(s) {                                                      // why he stands, and what gets him going
+  const w = s.work && s.work.mode === "auto" ? s.work : null, active = !!(s.dock && s.dock.run && s.dock.run.active);
+  if (s.remote || active) return "";
+  if (s.motors && s.motors.state === "hot") return "Cooling his legs. He needs at least 5 minutes";
+  if (s.pad) {
+    if (s.roam && !s.stay) return s.battery >= s.undock_soc ? "Gets up in a moment" : "Gets up by himself at " + s.undock_soc + "%";
+    return w && !w.inside ? "Off work until " + next(w) : w && (w.paused || w.parked) ? "Stays here until " + next(w) : "Stays here until you tap Let him live";
+  }
+  if (blind(s)) return s.state === "WAITING" ? "He stands still to be safe" : "He cannot see around him";
+  if (!w || s.state !== "STOPPED") return "";
+  return w.paused ? "Stopped until " + next(w) : !w.inside ? "Off work until " + next(w) : "Tap Let him live to start him";
+}
 function render(s) {
   st = s;
   const low = s.battery != null && s.battery <= 25 && !s.charging, busy = !!(s.home && s.home.active || s.dock && s.dock.run && s.dock.run.active), say = sentence(s);
-  const lying = !!(s.charging || s.state === "REST" && s.info === "Taking a nap" || say === "On the charger");
+  const lying = !!(s.charging || s.state === "REST" && s.info === "Taking a nap" || say === "On the charger" || say === "Lying down");
   if (window.twin) twin.st = { lying, info: s.info || "" };
   if (page() === "home" && online()) {
     const h = $("home");
     text($("say"), say); $("say").classList.toggle("long", say.length > 15);
-    const bits = [s.dry_run && "Test mode, he does not move", s.sim && "Simulation", !s.lidar && "No LiDAR data", low && "Battery is low", lying && !s.charging && "Wakes up when you say “Neo”", s.info !== say && own(s), s.mood && s.mood !== "calm" && "Feels " + s.mood].filter(Boolean);
-    text($("sub"), bits.slice(0, 2).join(". ") || (s.auto ? "Press GO to drive him yourself" : "")); $("live").hidden = !!(s.auto || s.roam || s.track || busy || s.remote);
+    const bits = [s.dry_run && "Test mode, he does not move", s.sim && "Simulation", why(s), low && "Battery is low", say === "Taking a nap" && "Wakes up when you say “Neo”", s.info !== say && own(s), s.mood && s.mood !== "calm" && "Feels " + s.mood].filter(Boolean);
+    text($("sub"), bits.slice(0, 2).join(". ") || (s.auto && !s.pad ? "Press GO to drive him yourself" : "")); $("live").hidden = !!(s.auto || s.roam && !s.stay || s.track || busy || s.remote);
     h.classList.toggle("low", low); h.classList.toggle("charging", !!s.charging); h.style.setProperty("--soc", s.battery == null ? 0 : s.battery);
     text($("bat"), s.battery == null ? "" : s.battery + "%"); $("bat").setAttribute("aria-label", "Battery " + (s.battery == null ? "unknown" : s.battery + "%"));
     $("tHome").classList.toggle("on", busy); text($("tHome").lastElementChild, busy ? "Cancel" : "Charge"); $("tHome").disabled = !busy && (!s.home || !s.home.known || s.charging !== false);
@@ -89,12 +104,12 @@ function render(s) {
   if (sheetFor) fillSheet();
 }
 function news(on) { $("toMore").classList.toggle("news", on); $("toMore").setAttribute("aria-label", on ? "More, new alert" : "More"); }
-const FAIL = { empty: "The dispenser is empty", exit_blocked: "Something is in front of the slot", unreachable: "The dispenser does not answer", timeout: "The dispenser did not finish", busy: "The dispenser is busy" };
+const FAIL = { empty: "The dispenser is empty", exit_blocked: "Something is in front of the slot", unreachable: "The dispenser does not answer", timeout: "The dispenser did not finish", busy: "The dispenser is busy", no_card_out: "A card is stuck. Open the dispenser and take it out" };
 function renderCard(s) {
   const c = s.card, p = c && c.phase, d = c && c.device || {}, L = c && c.last, on = !!(c && c.online), empty = d.cards_available === false;
   const [t, u, out] = !c ? ["No dispenser", "No card dispenser is connected", 105] : !on ? ["Dispenser is offline", "Is it switched on and in the Wi-Fi?", 105]
     : p === "waiting_take" ? ["Take a card", "He waits until somebody takes it", 0] : p !== "idle" ? ["Here it comes", "One moment", 45]
-    : L && L.result && L.result !== "success" ? ["That did not work", FAIL[L.result] || String(L.result), 105] : empty ? ["No cards left", "Fill the dispenser", 105]
+    : L && L.result && L.result !== "success" ? ["That did not work", FAIL[L.result] || "The dispenser has a problem (" + L.result + ")", 105] : empty ? ["No cards left", "Fill the dispenser", 105]
     : L && L.taken === true ? ["Card taken", "Ready for the next one", 60] : L && L.taken === false ? ["Nobody took it", "The card may still be in the slot", 0] : ["Give a card", "Ready", 60];
   text($("cSay"), t); $("cSay").classList.toggle("long", t.length > 15); text($("cSub"), u); $("card").classList.toggle("off", !on || empty); $("card").style.setProperty("--out", out + "%"); $("cMore").disabled = !on || p !== "idle" || empty;
 }
@@ -110,13 +125,15 @@ function renderAlerts(s) {
 }
 const line = (id, name, sub) => { const t = $(id).querySelector(".tx"); text(t.firstElementChild, name); if (sub !== undefined) text(t.lastElementChild, sub); };
 let sliding = 0;
-function renderWork(w) {
+function renderWork(s) {
+  const w = s.work;
   $("work").hidden = !w; if (!w) return;
   document.querySelectorAll("#wMode button").forEach(b => { const on = b.dataset.m === w.mode; b.classList.toggle("on", on); b.setAttribute("aria-checked", on); });
   $("wHours").hidden = w.mode !== "auto";
   for (const [id, k] of [["wFrom", "from"], ["wTo", "to"]]) if ($("wSave").hidden) $(id).value = w[k];
-  text($("wInfo"), w.mode !== "auto" ? "He only walks when somebody tells him to" : w.parked && w.inside ? "Sent to the charger. He starts again at " + w.from + ", or when you tap Let him live" : w.paused ? "Paused by STOP. He starts again at " + w.from + ", or when you tap Let him live"
-    : w.inside ? "Working until " + w.to + ". He charges in between when the battery is low" : "Off work until " + w.from);
+  text($("wInfo"), w.mode !== "auto" ? "He only walks when somebody tells him to" : w.parked && w.inside ? "Sent to the charger. He starts again at " + next(w) + ", or when you tap Let him live"
+    : w.paused ? s.pad ? "Paused by STOP. He starts again at " + next(w) + ", or when you tap Let him live" : "Paused by STOP. Tap Let him live to go on. By himself he only starts from the charger, at " + next(w)
+    : w.inside && !s.roam && !s.pad ? "Working hours are on, but by himself he only starts from the charger. Tap Let him live to start him here" : w.inside ? "Working until " + w.to + ". He charges in between when the battery is low" : "Off work until " + next(w));
 }
 const work = b => post("/api/work", { tz: -new Date().getTimezoneOffset(), ...b });       // the robot's own clock is set to another country
 document.querySelectorAll("#wMode button").forEach(b => b.onclick = () => {
@@ -124,9 +141,9 @@ document.querySelectorAll("#wMode button").forEach(b => b.onclick = () => {
   ask("Switch to Automatic? Neo gets off the charger and walks around by himself during working hours, every day, also when nobody is next to him. Is his area free of cars, stairs and cables?", "Switch on", () => work({ mode: "auto" }));
 });
 $("wFrom").oninput = $("wTo").oninput = () => { $("wSave").hidden = false; };              // both times together: one alone can mean "now"
-$("wSave").onclick = async () => { const from = $("wFrom").value, to = $("wTo").value; if (from && to && await work({ from, to })) $("wSave").hidden = true; };
+$("wSave").onclick = async () => { const from = $("wFrom").value, to = $("wTo").value; if (!from || !to) return; const j = await work({ from, to }); if (j && j.ok) $("wSave").hidden = true; };
 function renderMore(s, busy) {
-  renderAlerts(s); renderWork(s.work); $("sLive").checked = !!(s.auto || s.roam);
+  renderAlerts(s); renderWork(s); $("sLive").checked = !!(s.auto || s.roam && !s.stay);
   if (performance.now() - sliding > 1500) for (const [r, v, k] of [["sAuto", "vAuto", "auto_speed"], ["sMan", "vMan", "manual_speed"]]) { $(r).max = s.max_speed; $(r).value = s[k]; text($(v), s[k].toFixed(2) + " m/s"); }
   $("guard").checked = s.guard; $("camobs").checked = s.cam_obs;
   const c = s.cam, run = s.dock && s.dock.run, docking = !!(run && run.active);
