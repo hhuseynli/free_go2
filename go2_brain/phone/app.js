@@ -3,10 +3,10 @@ const $ = id => document.getElementById(id), body = document.body;
 const SAY = { WANDER: "Exploring the room", LIFE: "Out and about", REST: "Having a rest", SHOW: "Showing off", GREET: "Meeting somebody", COME: "Coming to you",
   FOLLOW: "Following somebody", DOCK: "Getting onto the charger", HOME: "Going back to the charger", MANUAL: "You are driving", REMOTE: "The remote is driving",
   ACTION: "Doing a trick", MEASURE: "Measuring", WAITING: "Waiting", STOPPED: "Standing still" };
-let st = null, okT = 0, sheetFor = null, seenAlert = +(store("alert") || 0), wake = null;
+let st = null, okT = 0, sheetFor = null, seenAlert = +(store("alert") || 0), readAlert = +(store("read") || 0), wake = null;
 
 function store(k, v) { try { if (v === undefined) return localStorage.getItem("neo." + k); localStorage.setItem("neo." + k, v); } catch (_) { return null; } }
-function toast(t) { const e = $("toast"); e.textContent = t; e.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => e.hidden = true, 3200); }
+function toast(t) { const e = $("toast"); e.textContent = t; e.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => e.hidden = true, Math.max(3200, 60 * t.length)); }
 function buzz(ms) { if (navigator.vibrate) navigator.vibrate(ms); }
 function text(e, t) { if (e.textContent !== t) e.textContent = t; }
 const online = () => performance.now() - okT < 1200;
@@ -83,11 +83,12 @@ function render(s) {
   if (page() === "home" && online()) {
     const h = $("home");
     text($("say"), say); $("say").classList.toggle("long", say.length > 15);
-    const bits = [s.dry_run && "Test mode, he does not move", s.sim && "Simulation", why(s), low && "Battery is low", say === "Taking a nap" && "Wakes up when you say “Neo”", s.info !== say && own(s), s.mood && s.mood !== "calm" && "Feels " + s.mood].filter(Boolean);
+    const bad = (s.alerts || []).filter(a => a.urgent && !a.over && a.id > readAlert).pop(); $("sub").classList.toggle("warn", !!bad);
+    const bits = bad ? [bad.text] : [s.dry_run && "Test mode, he does not move", s.sim && "Simulation", why(s), low && "Battery is low", say === "Taking a nap" && "Wakes up when you say “Neo”", s.info !== say && own(s), s.mood && s.mood !== "calm" && "Feels " + s.mood].filter(Boolean);
     text($("sub"), bits.slice(0, 2).join(". ") || (s.auto && !s.pad ? "Press GO to drive him yourself" : "")); $("live").hidden = !!(s.auto || s.roam && !s.stay || s.track || busy || s.remote);
     h.classList.toggle("low", low); h.classList.toggle("charging", !!s.charging); h.style.setProperty("--soc", s.battery == null ? 0 : s.battery);
     text($("bat"), s.battery == null ? "" : s.battery + "%"); $("bat").setAttribute("aria-label", "Battery " + (s.battery == null ? "unknown" : s.battery + "%"));
-    $("tHome").classList.toggle("on", busy); text($("tHome").lastElementChild, busy ? "Cancel" : "Charge"); $("tHome").disabled = !busy && (!s.home || !s.home.known || s.charging !== false);
+    $("tHome").classList.toggle("on", busy); text($("tHome").lastElementChild, busy ? "Cancel" : "Charge"); $("tHome").classList.toggle("why", !busy && !!noCharge(s));
   }
   if (page() === "card") renderCard(s);
   if (page() === "more") renderMore(s, busy);
@@ -98,9 +99,10 @@ function render(s) {
     $("chip").hidden = !back; if (back) text($("chip").firstElementChild, "Goes on in " + Math.ceil(s.resume_in) + " s");
     $("noguard").hidden = s.guard;
   }
-  if (page() === "map") { text($("mSay"), say); $("wUndo").disabled = !s.walls; $("mHome").classList.toggle("on", busy); $("mHome").disabled = !busy && (!s.home || !s.home.known || s.charging !== false); text($("mHome").lastElementChild, busy ? "Cancel" : "Go charge"); }
+  if (page() === "map") { text($("mSay"), say); $("wUndo").disabled = !s.walls; $("mHome").classList.toggle("on", busy); $("mHome").classList.toggle("why", !busy && !!noCharge(s)); text($("mHome").lastElementChild, busy ? "Cancel" : "Go charge"); }
   const last = (s.alerts || []).slice(-1)[0];
-  if (last && last.id !== seenAlert) { if (last.id > seenAlert) { toast(last.text); buzz([80, 60, 80]); if (page() !== "more") news(true); } seenAlert = last.id; store("alert", seenAlert); }
+  if (last && last.id < readAlert) { readAlert = 0; store("read", 0); }      // he was restarted: his alerts count from 1 again
+  if (last && last.id !== seenAlert) { const fresh = s.alerts.filter(a => a.id > seenAlert); if (fresh.length) { toast((fresh.filter(a => a.urgent && !a.over).pop() || last).text + (fresh.length > 1 ? " (and " + (fresh.length - 1) + " more)" : "")); buzz([80, 60, 80]); if (page() !== "more") news(true); } seenAlert = last.id; store("alert", seenAlert); }
   if (sheetFor) fillSheet();
 }
 function news(on) { $("toMore").classList.toggle("news", on); $("toMore").setAttribute("aria-label", on ? "More, new alert" : "More"); }
@@ -114,14 +116,18 @@ function renderCard(s) {
   text($("cSay"), t); $("cSay").classList.toggle("long", t.length > 15); text($("cSub"), u); $("card").classList.toggle("off", !on || empty); $("card").style.setProperty("--out", out + "%"); $("cMore").disabled = !on || p !== "idle" || empty;
 }
 function renderAlerts(s) {
-  const a = (s.alerts || []).slice(-15).reverse(), key = a.map(q => q.id).join() + (s.push_key ? 1 : 0), box = $("alerts");
+  const rank = q => q.over ? 2 : q.urgent ? 0 : 1, a = (s.alerts || []).slice(-15).reverse().sort((x, y) => rank(x) - rank(y)), key = a.map(q => q.id + (q.over ? "o" : "")).join() + (s.push_key ? 1 : 0), box = $("alerts");
   if (box.dataset.key !== key) {
     box.dataset.key = key; box.textContent = "";
     if (!a.length) { const p = document.createElement("p"); p.className = "mut"; p.textContent = "Nothing to report"; box.append(p); }
-    for (const q of a) { const d = document.createElement("div"), b = document.createElement("span"), t = document.createElement("time"); d.className = "alert" + (q.urgent ? " urgent" : ""); b.textContent = q.text;
-      t.textContent = new Date(q.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); d.append(b, t); box.append(d); }
+    for (const q of a) { const d = document.createElement("div"), b = document.createElement("span"), t = document.createElement("time"); d.className = "alert" + (q.over ? " over" : q.urgent ? " urgent" : ""); b.textContent = q.text;
+      t.textContent = new Date(q.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + (q.over ? ", solved" : ""); d.append(b, t); box.append(d); }
   }
   const on = !!s.push_key && store("push") === s.push_key; $("push").hidden = !s.push_key || on; $("pushTest").hidden = !on;
+}
+function placeAlerts() {                                               // on top while something is wrong. Only when the page opens: nothing jumps under a finger
+  const a = st && st.alerts || []; if (a.some(q => !q.over)) $("more").querySelector("h1").after($("news")); else $("work").after($("news"));
+  if (a.length) { readAlert = a[a.length - 1].id; store("read", readAlert); }
 }
 const line = (id, name, sub) => { const t = $(id).querySelector(".tx"); text(t.firstElementChild, name); if (sub !== undefined) text(t.lastElementChild, sub); };
 let sliding = 0;
@@ -147,10 +153,10 @@ function renderMore(s, busy) {
   if (performance.now() - sliding > 1500) for (const [r, v, k] of [["sAuto", "vAuto", "auto_speed"], ["sMan", "vMan", "manual_speed"]]) { $(r).max = s.max_speed; $(r).value = s[k]; text($(v), s[k].toFixed(2) + " m/s"); }
   $("guard").checked = s.guard; $("camobs").checked = s.cam_obs;
   const c = s.cam, run = s.dock && s.dock.run, docking = !!(run && run.active);
-  $("track").disabled = !(c && c.detector); $("track").classList.toggle("on", s.track); line("track", s.track ? "Stop following" : "Follow a person", s.track ? "He walks after somebody now" : c && c.detector ? "Whoever raises a hand" : "Needs the depth camera and its model");
+  $("track").disabled = !(c && c.detector); $("track").classList.toggle("on", s.track); line("track", s.track ? "Stop following" : "Follow a person", s.track ? "He walks after somebody now" : c && c.detector ? "Whoever raises a hand" : "His camera is off");
   $("undock").hidden = !(s.charging || run && run.phase === "docked");
   text($("dockInfo"), (run ? docking ? run.info : run.result || run.phase : "Place Neo about 1.5 m in front of the tag, with room to turn.") + (s.battery_ma == null ? "" : " · " + (s.battery_ma / 1000).toFixed(1) + " A"));
-  $("dock").disabled = !docking && (busy || s.charging !== false || !!s.sim); line("dock", docking ? "Abort docking" : "Dock from here");
+  $("dock").disabled = !docking && (busy || s.charging !== false || !!s.sim); line("dock", docking ? "Cancel docking" : "Dock from here", docking ? "" : s.pad ? "He is on the charger already" : busy ? "He is busy with the charger" : s.charging == null ? "No battery data yet" : "");
   $("shadow").disabled = docking || !!s.sim; line("shadow", s.dock && s.dock.shadow ? "Hide the dock tag" : "Show the dock tag");
   line("measure", s.measure && s.measure.active ? "Stop measuring" : "Measure how he moves", s.measure && s.measure.active ? s.measure.text : "Takes about 4 minutes");
   const L = s.links || {}, yn = v => v == null ? "unknown" : v ? "yes" : "no";
@@ -203,7 +209,7 @@ $("pForm").onsubmit = async e => {
 // ---------------------------------------------------------------- pages and views
 function show(p) {
   release(); talkEnd(); closeSheet(); body.dataset.page = p; $("control").style.display = "";
-  if (p === "more") { news(false); $("more").scrollTop = 0; people(); }
+  if (p === "more") { placeAlerts(); news(false); $("more").scrollTop = 0; people(); }
   if (p === "talk") talkPage();
   views(); keepAwake(); if (st) render(st); connection();
 }
@@ -296,9 +302,9 @@ const busyNow = () => st && (st.home && st.home.active || st.dock && st.dock.run
 const act = n => () => post("/api/action", { name: n });
 const MENU = {
   Neo: () => [["Tricks"], ["Hello", act("hello")], ["Stretch", act("stretch")], ["Heart", act("heart")], ...(st.demo_gestures ? [["Dance", () => ask("Dance? He needs 1 m of free space all around him.", "Dance", act("dance"))]] : []), ["Party", party], ["Lie down", act("sit")], ["Stand up", act("stand")], ...(st.charging ? [["Get off the charger", getOff]] : []),
-    ["Give card", card, false, !(st.card && st.card.online)],
-    ["Who leads"], ["You drive", () => post("/api/auto", { on: false }), !st.auto && !st.track], ["Let him live", () => post("/api/auto", { on: true }), st.auto], ["Follow", follow, st.track, !(st.cam && st.cam.detector)],
-    [busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), !busyNow() && (!st.home || !st.home.known)],
+    ["Give card", card, false, st.card && st.card.online ? "" : "The card dispenser does not answer"],
+    ["Who leads"], ["You drive", () => post("/api/auto", { on: false }), !st.auto && !st.track], ["Let him live", () => post("/api/auto", { on: true }), st.auto], ["Follow", follow, st.track, st.cam && st.cam.detector ? "" : "His camera is off, so he cannot follow"],
+    [busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), busyNow() ? "" : noCharge(st)],
     ...(st.audio && st.audio.names && st.audio.names.length ? [["Sounds"]] : []), ...((st.audio && st.audio.names) || []).map(n => [n[0].toUpperCase() + n.slice(1).replace(/_/g, " "), () => post("/api/sound", { name: n })])] };
 function fillSheet() {
   const items = MENU[sheetFor](), blocked = busyNow(), key = sheetFor + blocked + JSON.stringify(items.map(i => [i[0], !!i[2], !!i[3]])), e = $("sheet");
@@ -306,7 +312,7 @@ function fillSheet() {
   e.dataset.key = key; e.textContent = ""; let part = "";
   for (const [n, f, on, off] of items) {
     if (!f) { part = n; const h = document.createElement("h3"); h.textContent = n === "Tricks" && blocked ? "Busy with the charger: cancel that first" : n; e.append(h); continue; }
-    const b = document.createElement("button"); b.textContent = n; b.className = on ? "on" : ""; b.disabled = !!off || blocked && part === "Tricks"; b.onclick = () => { closeSheet(); f(); }; e.append(b); }
+    const b = document.createElement("button"); b.textContent = n; b.className = on ? "on" : off ? "why" : ""; b.disabled = blocked && part === "Tricks"; b.onclick = () => { closeSheet(); if (off) toast(off); else f(); }; e.append(b); }
 }
 function openSheet(n) { if (!st) return; release(); closeSheet(); sheetFor = n; $("sheet").dataset.key = ""; fillSheet(); $("sheet").hidden = $("shade").hidden = false; }
 // A question instead of confirm(): that one freezes the page, and STOP with it. STOP, another page or a tap beside it: the answer is no, and yes does nothing any more.
@@ -326,12 +332,21 @@ addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
 $("shade").onclick = closeSheet; $("bAct").onclick = () => openSheet("Neo");
 
 // ---------------------------------------------------------------- buttons
+const noCharge = s => s.charging || s.pad ? "He is on the charger already" : s.charging == null ? "No battery data yet. Try again in a moment"
+  : !s.home || !s.home.known ? "He does not know where his charger is yet. Drive him in front of it, then More, Dock from here" : "";
+function lies() {                                                      // true: it cannot be done lying, and he offers to stand up
+  if (!st.lying) return false;
+  if (st.pad) toast("He is on the charger. Get him off first: More, Get off the charger"); else ask("He is lying down. Stand him up first?", "Stand him up", act("stand"));
+  return true;
+}
 function goHome() {
   if (busyNow()) return post("/api/home", { on: false });
+  if (noCharge(st)) return toast(noCharge(st));
+  if (lies()) return;
   ask("Send him to the charger? He walks there by himself. STOP, the joystick or the remote cancels.", "Go charge", () => post("/api/home", { on: true }));
 }
 function follow() { if (st.track) return post("/api/track", { on: false }); ask("Follow somebody? He walks after the person who raises a hand. STOP, the joystick or the remote ends it.", "Follow", () => post("/api/track", { on: true })); }
-function party() { ask("Party? A hello, a wild dance on the spot, cross step and heart, about 35 seconds. He needs 1 m of free space all around him.", "Party", () => post("/api/party", { on: true })); }
+function party() { if (lies()) return; ask("Party? A hello, a wild dance on the spot, cross step and heart, about 35 seconds. He needs 1 m of free space all around him.", "Party", () => post("/api/party", { on: true })); }
 async function card() { buzz(40); const j = await post("/api/card"); if (j && j.ok && page() !== "card") toast("Card is coming"); }
 $("live").onclick = () => post("/api/auto", { on: true });
 $("sLive").onchange = e => post("/api/auto", { on: e.target.checked });

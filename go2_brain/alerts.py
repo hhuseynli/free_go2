@@ -125,6 +125,7 @@ class Alerts:
         """The problem is gone: next time it is news again."""
         with self.lock:
             self.last.pop(kind, None)
+            self.items = [dict(a, over=True) if a["kind"] == kind else a for a in self.items]      # the app shows it as solved
 
     def list(self):
         with self.lock:

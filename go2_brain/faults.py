@@ -37,7 +37,7 @@ def go2(source, code, where=""):
 
 
 def refused(name, code):
-    return "Go2 did not do '%s': %s (code %s)" % (name, RPC.get(code, "unknown code"), code)
+    return "He did not do '%s': %s (code %s)" % (name, RPC.get(code, "unknown code"), code)
 
 
 def active(motors, lidar, battery):
