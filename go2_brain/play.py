@@ -62,7 +62,7 @@ class Play:
     IDLE_S, GONE_S = 9.0, 3.0        # nobody does anything / nobody is there
     CLOSE_S = 1.0
     COPIED = 3                       # so many poses copied, not all the same: then it is the other way round
-    ROUNDS, SHOW_S, TALK_S = 3, 1.0, 2.5
+    ROUNDS, SHOW_S, TALK_S = 3, 1.0, 3.5      # TALK_S: play_turn_1 lasts 2.6 s and his speaker starts 0.9 s late
     ANSWER_S, SURE_S = 7.0, .8       # for each pose / a wrong one counts when it is held this long
     TURN, TURN_EVERY = .18, 1.2      # rad his body turns after the person at most (more is work for the thighs), s between two such turns
 

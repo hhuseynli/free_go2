@@ -8,6 +8,15 @@
 | no_1.wav | "Gəlin, başqa şey edək!" (Let's do something else) | as hi_neo, `robot_voice.py` |
 | no_2.wav | "Bunu bir azdan edək!" (Let's do that in a moment) | as hi_neo, `robot_voice.py` |
 | sorry_1.wav | "Tanış olduğuma çox şadam!" (Very glad to meet you): nobody took the card | as hi_neo, `robot_voice.py` |
+| play_start_1.wav | "Əlinizi qaldırın, mən də edim!" (Raise your hand, I'll do it too) | as hi_neo, `robot_voice.py` |
+| play_start_2.wav | "Gəlin oynayaq! Əlinizi qaldırın!" (Let's play! Raise your hand) | as hi_neo, `robot_voice.py` |
+| play_copy_1.wav | "Mən də!" (Me too) | as hi_neo, `robot_voice.py` |
+| play_copy_2.wav | "Baxın, belə!" (Look, like this) | as hi_neo, `robot_voice.py` |
+| play_turn_1.wav | "İndi siz məni təkrar edin!" (Now you copy me) | as hi_neo, `robot_voice.py` |
+| play_good_1.wav | "Əla!" (Great) | as hi_neo, `robot_voice.py` |
+| play_good_2.wav | "Afərin!" (Well done) | as hi_neo, `robot_voice.py` |
+| play_again_1.wav | "Bir də baxaq!" (Let's see it once more) | as hi_neo, `robot_voice.py` |
+| play_win_1.wav | "Siz qazandınız! Əla oynadınız!" (You won! You played great) | as hi_neo, `robot_voice.py` |
 | happy_1.wav | "Çox sağ olun!" (Thank you very much) | as hi_neo, `robot_voice.py` |
 | happy_2.wav | "Nə yaxşı! Çox sevindim!" (How nice, I'm so glad) | as hi_neo, `robot_voice.py` |
 | bye_1.wav | "Mən gəzməyə getdim!" (I'm off for a walk) | as hi_neo, `robot_voice.py` |

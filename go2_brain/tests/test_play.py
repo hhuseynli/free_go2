@@ -583,5 +583,13 @@ class SwitchTest(PlayBase):
         self.assertIsNone(ctl.play)
 
 
+class SentenceTest(unittest.TestCase):
+    def test_he_finishes_the_sentence_before_he_shows_a_pose(self):
+        import os
+        import wave
+        with wave.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sounds", "play_turn_1.wav")) as w:
+            self.assertGreaterEqual(play.Play.TALK_S, w.getnframes() / w.getframerate() + .85)      # his speaker starts about 0.9 s late
+
+
 if __name__ == "__main__":
     unittest.main()
