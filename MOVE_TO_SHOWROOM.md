@@ -22,7 +22,7 @@ we do not have the source of its program. On another Wi-Fi: no cards.
 |---|---|---|
 | What | A router in the showroom with the **same name, password, security type and address range** as the office, and the same fixed addresses for Neo and the dispenser | Neo and the phones join the showroom's Wi-Fi |
 | Dispenser | should join by itself | needs new settings from whoever programmed it |
-| Neo | should join by himself | add the new Wi-Fi beforehand [SSH] |
+| Neo | should join by himself | already stored on him since 2026-12-24 (most probably `NEO_Motors`, ask to be sure); joining it was not tried yet |
 | Phones | app, certificate and alerts should stay as they are | new address, new certificate, alerts again, on every phone |
 
 For both: devices on the Wi-Fi must be able to reach each other (often blocked on guest networks), and there must be no login page. Use a
@@ -51,7 +51,7 @@ staff-only Wi-Fi: whoever is on it can drive Neo. The router needs internet for 
 
 - [ ] Way A or B is decided, and somebody is responsible for the dispenser. **Check for A:** switch the office router off and the other on, in the
       office: the app opens at the usual address, More, For engineers shows "Card dispenser: online".
-- [ ] Way B: the new Wi-Fi is already stored on the Jetson [SSH, T1].
+- [ ] Way B: the showroom's Wi-Fi is stored on the Jetson. Most probably it is `NEO_Motors`: stored since 2026-12-24 together with `NEO` and `NEO SERVICE`, used only where the office Wi-Fi is not in reach. **Check:** ask the showroom for the name; another one: [SSH, T1].
 - [ ] Look at the showroom. **Check with a tape measure:**
   - a wall for the charger, a socket near it, **2 m free in front of it**, and room on both sides (he sidesteps up to 90 cm to line up)
   - an area without cars; no stairs or edges without a real barrier
