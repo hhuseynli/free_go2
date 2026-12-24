@@ -273,6 +273,29 @@ class RulesTest(unittest.TestCase):
             self.r.remote = False
             self.clock.t += 5
 
+    def test_all_places_in_front_of_the_pad_taken_on_the_map_goes_as_near_as_it_gets(self):
+        g = homing.GridWanderer.__init__.__globals__["GridMap"]()
+        g._keep_inside(0., 0.)
+        g.ground_z = -.3
+        i, j = g.cell(-3., -2.)
+        g.known[i:i + 130, j:j + 80] = True
+        pad = homing.Pad()
+        pad.pose = (2., 0., 0.)
+        h = homing.Homing(g, Mock(), pad, 0., log=lambda m: None)
+        h.gw.sent, h.gw.step = (0., 0., 0.), lambda *a: (.3, 0., 0.)
+        view = Mock(dist_at=lambda x, y: np.float32(1.))
+        for wall, plain in ((False, True), (True, False)):
+            if wall:                                                   # drawn crooked: a band right across all of them
+                a, b = g.cell(-1.1, -1.4)
+                g.ev[a:a + 42, b:b + 56] = 8.
+            self.assertEqual(bool(homing.route(g, (-2.5, 0., 0.), h._spots(), 0.)), plain)
+            h._enter("go", 0.)
+            h.step(view, (-2.5, 0., 0.), .3, 10.)
+            self.assertTrue(h.path)
+        back, left = pad.ahead(h.path[-1])
+        self.assertLess(math.hypot(back, left), 3.1)
+        self.assertGreater(back, 0.45)
+
     def test_route_uses_walked_places_but_not_unknown_ones(self):
         g = self.ctl.grid
         g.ev[:], g.known[:], g.visit[:] = 0, True, 0
