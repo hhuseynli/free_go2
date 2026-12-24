@@ -192,12 +192,12 @@ class CopyTest(PlayBase):
 
     def test_he_looks_after_the_person(self):
         ctl, r = self.playing()
-        self.angle = .2
+        self.angle = .15
         self.go(ctl, .6)
-        self.assertAlmostEqual(self.poses(r)[-1][2], .2)
+        self.assertAlmostEqual(self.poses(r)[-1][2], .15)
         self.angle = 0.                                              # the camera turned with him
         self.go(ctl, 3)
-        self.assertAlmostEqual(self.poses(r)[-1][2], .2)
+        self.assertAlmostEqual(self.poses(r)[-1][2], .15)
 
     def test_never_leans_far_and_ends_in_time(self):
         ctl, r = self.playing()
@@ -254,11 +254,13 @@ class PawTest(PlayBase):
         self.assertEqual(ctl.state, "PLAY")
 
     def test_nobody_in_front_of_the_paw(self):
-        ctl, r = self.playing(dist=.8)
-        self.arms = self.wave
-        self.go(ctl, 5)
-        self.assertEqual(r.actions, [])
-        self.assertGreater(r.body.call_count, 3)
+        for dist, room in ((.8, 1.5), (1.4, .7)):
+            ctl, r = self.playing(dist=dist)
+            ctl._room = lambda: room
+            self.arms = self.wave
+            self.go(ctl, 5)
+            self.assertEqual(r.actions, [])
+            self.assertGreater(r.body.call_count, 3)                 # he wiggles
 
     def test_interrupted_with_the_paw_up(self):
         for how, state in (("stop", "STOPPED"), ("joy", "MANUAL"), ("remote", "REMOTE"), ("name", "ACTION")):
@@ -402,7 +404,7 @@ class EndTest(PlayBase):
             if how == "remote":
                 self.assertEqual(r.body.call_count, n)              # nothing is sent while the remote is in use
             else:
-                self.assertEqual(self.poses(r)[-1], (0., 0., 0.), how)
+                self.assertIn((0., 0., 0.), self.poses(r)[n - 1:], how)          # called by his name he tilts his head after that
             self.assertFalse(ctl._play_start((0., 1.4), self.clock.t))
 
     def test_somebody_goes_away_or_comes_close(self):
@@ -426,7 +428,7 @@ class EndTest(PlayBase):
         ctl.pad.pose = (ctl.pose[0] + 1., ctl.pose[1], 0.)
         self.assertFalse(ok())
         ctl.pad.pose = pad
-        ctl._room = lambda: .7
+        ctl._room = lambda: .62
         self.assertFalse(ok())
         ctl._room = lambda: 1.5
         r.temps = lambda: [40, 50] + [40] * 10                       # the front right thigh is nearly warm
@@ -444,6 +446,95 @@ class EndTest(PlayBase):
         ctl._play_end(self.clock.t, "test")
         self.assertFalse(ctl._play_start((0., 1.4), self.clock.t + play.REST_S - 1))
         self.assertTrue(ctl._play_start((0., 1.4), self.clock.t + play.REST_S + 1))
+
+
+class CalledTest(PlayBase):
+    def test_tilts_his_head_when_he_hears_his_name(self):
+        tilts = []
+        for auto in (True, False):
+            ctl, r = self.visitor()
+            self.there = False
+            ctl.auto = auto
+            self.go(ctl, 2.)
+            for _ in range(2):
+                r.body.reset_mock()
+                ctl.api("/api/voice", {"text": "Neo"})
+                self.go(ctl, 1.)
+                self.assertEqual(r.body.call_count, 1)
+                tilts.append(self.poses(r)[0][0])
+                self.assertGreater(abs(tilts[-1]), .15)
+                self.go(ctl, 3.)
+                self.assertEqual([q for q in self.poses(r)][1:], [(0., 0., 0.)])          # level again, and only once per call
+                self.go(ctl, 6.)
+        self.assertLess(tilts[0] * tilts[1], 0)                      # to the other side the next time
+
+    def test_a_command_finds_him_level(self):
+        ctl, r = self.visitor()
+        self.there, ctl.auto = False, False
+        self.go(ctl, .5)
+        done = []
+        r.body = Mock(side_effect=lambda *q: done.append(q) or 0)
+        act = r.action
+        r.action = lambda n: done.append(n) or act(n)
+        ctl.api("/api/voice", {"text": "Neo"})
+        self.go(ctl, 1.)
+        ctl.api("/api/voice", {"text": "stretch"})
+        self.go(ctl, 1.)
+        self.assertEqual(done[1:], [(0., 0., 0.), "stretch"])
+
+    def test_remote_and_stop(self):
+        for how in ("remote", "stop"):
+            ctl, r = self.visitor()
+            self.there = False
+            self.go(ctl, 1.)
+            ctl.api("/api/voice", {"text": "Neo"})
+            self.go(ctl, 1.)
+            n = r.body.call_count
+            if how == "remote":
+                r.remote = True
+            else:
+                ctl.api("/api/stop", {})
+            self.go(ctl, 1.)
+            self.assertEqual(r.body.call_count, n + (how == "stop"))
+            self.assertIsNone(ctl.tilt_t)
+
+    def test_lets_play(self):
+        for auto in (True, False):                                   # also when he only stands there
+            ctl, r = self.visitor()
+            ctl.auto = auto
+            ctl.spot.met(self.clock.t)
+            self.go(ctl, .5)
+            self.assertTrue(ctl.api("/api/voice", {"text": "Neo, gəl oynayaq"})["ok"])
+            self.go(ctl, 1.)
+            self.assertEqual(ctl.state, "PLAY")
+            res = ctl.api("/api/voice", {"text": "Neo, stop"})
+            self.go(ctl, .2)
+            self.assertEqual(ctl.state, "STOPPED")
+            self.assertFalse(ctl.api("/api/voice", {"text": "Neo, oyun"})["ok"])          # his legs rest first
+            self.go(ctl, play.ASKED_REST_S)
+            self.assertTrue(ctl.api("/api/voice", {"text": "Neo, oyun"})["ok"])
+
+    def test_nobody_there_or_off(self):
+        ctl, r = self.visitor()
+        self.there = False
+        self.go(ctl, .5)
+        self.assertTrue(ctl.api("/api/voice", {"text": "Neo, let's play"})["ok"])
+        self.go(ctl, 12)
+        self.assertIsNone(ctl.play)
+        self.assertIn(ctl.state, ("WANDER", "LIFE"))
+        ctl.play_set.on = False
+        self.assertFalse(ctl.api("/api/voice", {"text": "Neo, let's play"})["ok"])
+        r.body.reset_mock()
+        ctl.api("/api/voice", {"text": "Neo"})
+        self.go(ctl, 2)
+        r.body.assert_not_called()
+
+    def test_not_twice_the_same_sound(self):
+        ctl, r = self.visitor(sounds=["happy_3"])
+        for _ in range(20):
+            ctl._bark("happy")
+        said = [c[0][0] for c in ctl.audio.play.call_args_list]
+        self.assertTrue(all(a != b for a, b in zip(said, said[1:])))
 
 
 class SwitchTest(PlayBase):

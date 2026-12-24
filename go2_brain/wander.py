@@ -102,7 +102,7 @@ UNDOCK_SOC = 90        # %, then it leaves the charger and goes on wandering
 VOICE = {              # command -> (request path, body)
     "stop": ("/api/stop", {}), "walk": ("/api/auto", {"on": True}), "charge": ("/api/home", {"on": True}),
     "undock": ("/api/undock", {}),
-    "card": ("/api/card", {}), "party": ("/api/party", {"on": True}), "follow": ("/api/track", {"on": True}),
+    "card": ("/api/card", {}), "party": ("/api/party", {"on": True}), "follow": ("/api/track", {"on": True}), "play": ("/api/play", {"now": True}),
     **{k: ("/api/action", {"name": k}) for k in ("stretch", "hello", "sit", "stand", "heart", "dance")},
 }
 
@@ -177,6 +177,9 @@ class Controller:
         self.leave_next = 0.0
         self.play_set = play.Switch(None if getattr(args, "sim", False) else play.PATH)
         self.play, self.play_gen, self.play_rest = None, 0, -1e9      # play.Play during a game; no new one before play_rest
+        self.play_want = -1e9              # asked to play: until then he looks for the person
+        self.tilt_t, self.tilt_for, self.tilt_n = None, 0.0, 0         # his head to one side while he listens
+        self.said = {}                     # the last sound of each kind: not twice the same
         self.play_temp, self.hail, self.paw_rest = None, gestures.Wave(), -1e9      # hail: somebody waves while he walks about
         self.come = None                   # neo.Come while walking to the person who called
         self.come_gen = 0
@@ -381,7 +384,7 @@ class Controller:
             if why is not None:
                 self._play_end(now, why, remote)
         if self.cam is not None:
-            self.cam.set_seek(meeting or pl is not None and pl.active() or self.rest is not None or self.come is not None and self.come.active())
+            self.cam.set_seek(meeting or pl is not None and pl.active() or now < self.play_want or self.rest is not None or self.come is not None and self.come.active())
         self.mood.update(now, getattr(self.robot, "battery", None), charging)
         sh = self.show
         if sh is not None and sh.active() and (remote or joy_on or gen != self.show_gen or now < self.hold_until
@@ -450,6 +453,8 @@ class Controller:
         elif pl is not None and pl.active():
             state, cmd, info = "PLAY", "stop", pl.info       # "stop": sent once, if he was moving
             self._play_step(pl, cam_snap, gen, now)
+        elif now < self.play_want and not lying and self._play_start((cam_snap or {}).get("near"), now, asked=True):
+            state, cmd, info = "PLAY", "stop", self.play.info
         elif meeting and now >= resume_at and view is not None and obs.has_lidar and self._waves(cam_snap, now):
             state, cmd, info = "PLAY", "stop", self.play.info
         elif meeting and now >= resume_at and view is not None and obs.has_lidar and not self.hail.maybe(now) and self._meets(cam_snap, now):
@@ -545,6 +550,8 @@ class Controller:
             elif state == "MANUAL":
                 self.log("Driving by joystick")
         self.state = state
+
+        self._tilt(now, state, remote or lying)
 
         # ---- send ----
         with self.cmd_lock:
@@ -1680,23 +1687,51 @@ class Controller:
             return False
         return now >= self.paw_rest and self._play_start(cam_snap.get("near"), now, wave=True)
 
-    def _play_start(self, person, now, wave=False):
+    def _ask_play(self, now):
+        """Somebody says "Neo, let's play": he looks for that person. -> error or None."""
+        if not self.play_set.on:
+            return "Games are switched off in the app"
+        if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come, self.play)) or self.robot.remote_active() or now < self.busy_until:
+            return "Stop other movement first"
+        why = self._no_play(play.START_ROOM) or ("resting" if now < self.play_rest - play.REST_S + play.ASKED_REST_S else None)
+        if self.cam is None or not self._stands() or why is not None:
+            return "No game now: " + (why or "he has to stand and see people")
+        self.play_want = now + 6.0
+        self.hold_until = max(self.hold_until, now + 6.0)
+        return None
+
+    def _tilt(self, now, state, no):
+        """Called by his name he puts his head to one side while he listens. no: somebody else has him, or he lies."""
+        listens = now < self.called_until and state in ("WAITING", "STOPPED") and not no
+        if self.tilt_t is not None and (not listens or now - self.tilt_t > play.TILT_S):
+            self.tilt_t = None
+            self._level(no)
+        elif self.tilt_t is None and listens and self.tilt_for != self.called_until and self._no_play(play.ROOM) is None:
+            self.tilt_t, self.tilt_for, self.tilt_n = now, self.called_until, self.tilt_n + 1
+            self._lean(play.TILTS[self.tilt_n % 2], now)
+        elif self.tilt_t is not None:
+            self._lean(None, now)
+
+    def _play_start(self, person, now, wave=False, asked=False):
         """-> True when a game begins. person: (angle, distance) of who is in front."""
         if not self.play_set.on:
             return False
         a, d = person if person is not None else (0., None)
         only = wave and (now - self.spot.last > self.spot.AGAIN_S or now < self.play_rest or d is None or d > play.FAR_M)
-        why = (self._no_play(play.START_ROOM) or ("resting" if now < self.play_rest and not wave else None)
+        why = (self._no_play(play.START_ROOM) or ("resting" if now < self.play_rest and not wave and not asked else None)
                or ("legs are warm" if self.heat.over is not None and self.heat.over > -play.COOLER else None)
                or ("nobody in the right place" if d is None or not (play.PAW_M if wave else play.NEAR_M) <= d <= (play.PAW_FAR_M if wave else play.FAR_M) or abs(a) > play.ASIDE else None))
         if why is not None:
-            self.log("No game: " + why)
+            if not asked:                                        # there it is tried again ten times a second
+                self.log("No game: " + why)
             return False
+        if asked:
+            self.play_want, self.hold_until = -1e9, now
         try:
             up = -math.radians(float(self.cam.cam.pitch_deg()))
         except (AttributeError, TypeError, ValueError):
             up = 0.0
-        self.play, self.play_gen = play.Play(now, up, wave=None if not wave else "only" if only else "play", paw=now >= self.paw_rest), self.gen
+        self.play, self.play_gen = play.Play(now, up, wave=None if not wave else "only" if only else "play", paw=now >= self.paw_rest and self._room() >= DANCE_ROOM), self.gen
         self.play_temp = self._thigh()
         self.log("Waving back" if wave else "Playing with a visitor")
         return True
@@ -1707,6 +1742,7 @@ class Controller:
 
     def _play_step(self, pl, cam_snap, gen, now):
         snap = cam_snap or {}
+        pl.paw = pl.paw and self._room() >= DANCE_ROOM
         for kind, what in pl.step(now, snap.get("near"), snap.get("hands")):
             if self.gen != gen:
                 return
@@ -1765,7 +1801,7 @@ class Controller:
         if kind.startswith("hello_") and not any(n.lower().startswith(kind) for n in names):
             kind = "happy"
         if pick:
-            name = random.choice(pick)
+            name = self.said[kind] = random.choice([n for n in pick if n != self.said.get(kind)] or pick)
             self.log("Sound: " + name if self.audio.play(name) else "Sound NOT played: " + name)
 
     def talk(self, audio):
@@ -2178,6 +2214,7 @@ class Controller:
             self._set_track(False, None)
             with self.lock:
                 self.auto = self.roam = self.leaving = False
+                self.play_want, self.called_until = -1e9, 0.0
                 self.work.pause()
                 self.joy, self.joy_t = (0.0, 0.0, 0.0), 0.0
                 self.gen += 1
@@ -2198,6 +2235,10 @@ class Controller:
             with self.lock:
                 self.guard = bool(body.get("on"))
             self.log("Obstacle guard for manual driving " + ("ON" if self.guard else "OFF"))
+        elif path == "/api/play" and body.get("now"):
+            err = self._ask_play(now)
+            if err:
+                return {"ok": False, "error": err}
         elif path == "/api/play":
             self.play_set.set(body.get("on") is True)
             self.log("Games with visitors " + ("ON" if self.play_set.on else "OFF"))
@@ -2339,6 +2380,7 @@ class Controller:
         if disable_auto:
             self._set_track(False, None)
         with self.cmd_lock:
+            self._level()                                        # called while he leans: a trick starts from standing straight
             self._send_stop(force=True)
             if name in TRICKS:
                 self.trick_until = time.monotonic() + dur

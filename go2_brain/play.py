@@ -18,11 +18,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(HERE, "play.json")
 
 NEAR_M, FAR_M, ASIDE = .7, 2.3, math.radians(32)     # where somebody has to stand: closer than that he keeps still
-START_ROOM, ROOM = .8, .6                            # m around his middle: to begin, and to go on
+START_ROOM, ROOM = .65, .6                           # m around his middle: to begin, and to go on. His feet stay; the paw wants more, as the other tricks
 CHARGER_M, MIN_SOC, COOLER = 1.2, 30, 3.0            # not beside the charger, not with an empty battery, only this far (deg) below "hot"
 
 PAW_M, PAW_FAR_M, PAW_REST_S = 1.0, 4.0, 30.0        # nobody closer than this in front of his paw; he sees waving up to 4 m; a rest between two
 REST_S = 90.0                                        # after a game: walking about, or meeting people as usual
+ASKED_REST_S = 30.0                                  # somebody asks him to play: so much is enough
+TILTS = ((-.22, -.12, 0.), (.18, -.12, 0.))          # his head to one side: he was called
+TILT_S = 2.5
 INSTEAD = {"play_good": "happy", "play_win": "happy"}                     # as long as that sound is not made. The others are left out
 
 # (roll, pitch, yaw) in rad. Roll + is the right side down. Pitch - is nose up. Pitch and yaw come on top of how he looks at the person
@@ -60,7 +63,7 @@ class Play:
     COPIED = 3                       # so many poses copied, not all the same: then it is the other way round
     ROUNDS, SHOW_S, TALK_S = 3, 1.0, 2.5
     ANSWER_S, SURE_S = 7.0, .8       # for each pose / a wrong one counts when it is held this long
-    TURN, TURN_EVERY = .25, 1.2      # rad his body turns after the person, s between two such turns
+    TURN, TURN_EVERY = .18, 1.2      # rad his body turns after the person at most (more is work for the thighs), s between two such turns
 
     def __init__(self, now, camera_up=0.0, rnd=random, wave=None, paw=True):
         """wave: somebody waved, that is how it began. "only": he waves back and that is all, "play": he goes on playing. paw: he may lift it now."""
