@@ -60,7 +60,7 @@ class HoursTest(Base):
     def test_stop_counts_until_the_next_working_time(self):
         w = self.new(mode="auto")
         w.step(0, False, True, False, at("10:00"))
-        w.pause()
+        w.pause(at("10:30"))
         self.assertIsNone(w.step(100, False, True, False, at("12:00")))
         self.assertIsNone(w.step(200, False, True, False, at("20:00")))
         self.assertEqual(w.step(300, False, True, False, at("10:00", 1)), "start")
@@ -68,8 +68,25 @@ class HoursTest(Base):
     def test_sent_to_the_charger_he_stays(self):
         w = self.new(mode="auto")
         w.step(0, False, False, False, at("12:00"))
-        w.parked()
+        w.parked(at("12:01"))
         self.assertIsNone(w.step(100, False, True, False, at("12:30")))
+
+    def test_stop_survives_other_times_and_a_restart(self):
+        w = self.new(mode="auto")
+        w.pause()
+        self.assertTrue(w.paused)
+        w.change({"to": "23:30"})
+        self.assertTrue(w.paused)
+        self.assertTrue(work.Work(w.path).paused)
+        w.change({"mode": "manual"})
+        w.change({"mode": "auto"})                                                  # a person switched it on
+        self.assertFalse(w.paused)
+        w.parked()
+        n = work.Work(w.path)
+        self.assertEqual((n.held(), n.paused, n.status()["parked"]), (True, False, True))
+        self.assertIsNone(n.step(0, False, True, False))
+        with self.assertRaises(ValueError):
+            w.change({"tz": float("inf")})
 
 
 class OnTheRobotTest(Base):
@@ -112,3 +129,89 @@ class OnTheRobotTest(Base):
         self.assertTrue(ctl.work.paused)
         ctl.api("/api/auto", {"on": True})
         self.assertFalse(ctl.work.paused)
+
+    def auto(self, pose, soc, inside):
+        ctl, r = self.world(pose, soc)
+        ctl.work = work.Work(os.path.join(tempfile.mkdtemp(), "work.json"))
+        self.day = inside
+        ctl.work.inside = lambda t=None: self.day
+        ctl.api("/api/work", {"mode": "auto"})
+        return ctl, r
+
+    def test_closing_time_while_he_charges_he_stays(self):
+        ctl, r = self.auto((-2.6, .2, 3.14159), 60, True)
+        ctl._start_undock = Mock()
+        amps = [True]
+        r.charging, r.state.body_height = lambda: amps[0], .1
+        ctl.dockrun = SimpleNamespace(phase="docked", active=lambda: False, since=self.clock.t, lidar_off=False, started=0., result="")
+        ctl.roam, ctl.stay = True, False                                           # he went there by himself, the battery was low
+        self.go(ctl, 5)
+        self.day = False
+        self.go(ctl, 3)
+        r.battery = 100
+        self.go(ctl, 20)
+        amps[0] = False                                                            # full: the charger switches off
+        self.go(ctl, 90)
+        ctl._start_undock.assert_not_called()
+        self.assertFalse(ctl.roam)
+        self.day, amps[0] = True, True                                             # the next morning
+        self.go(ctl, 20)
+        ctl._start_undock.assert_called()
+
+    def test_full_and_no_current_is_no_reason_to_dock_again(self):
+        ctl, r = self.world((-2.6, .2, 3.14159), 100)
+        ctl._start_undock = Mock()
+        r.charging, r.state.body_height = lambda: False, .1
+        ctl.dockrun = SimpleNamespace(phase="docked", active=lambda: False, since=self.clock.t, lidar_off=False, started=0., result="")
+        ctl.roam, ctl.stay = True, True
+        self.go(ctl, 90)
+        ctl._start_undock.assert_not_called()
+        r.battery = 60                                                             # not full: something is wrong with the contact
+        self.go(ctl, 90)
+        ctl._start_undock.assert_called()
+
+    def test_nobody_loses_the_controls_at_closing_time(self):
+        ctl, r = self.auto((0., 0., 0.), 80, True)
+        ctl.api("/api/auto", {"on": True})
+        self.go(ctl, 2)
+        ctl._go_home = Mock(return_value=None)
+        self.day = False
+        for _ in range(20):
+            self.clock.t += .1
+            ctl.api("/api/joy", {"vx": .3})
+            ctl.step(self.clock.t)
+        self.go(ctl, 8)
+        ctl._go_home.assert_not_called()                                           # let go of the stick: not at once
+        self.go(ctl, 5)
+        ctl._go_home.assert_called_once()
+
+    def test_hot_at_closing_time_he_cools_down_first(self):
+        ctl, r = self.auto((0., 0., 0.), 80, True)
+        ctl.api("/api/auto", {"on": True})
+        self.go(ctl, 2)
+        ctl._go_home = Mock(return_value=None)
+        ctl.heat.state = "hot"
+        ctl.heat.update = lambda *a: None
+        self.go(ctl, 5)
+        self.day = False
+        self.go(ctl, 30)
+        ctl._go_home.assert_not_called()
+        self.assertTrue(ctl.auto)
+        ctl.heat.state = "ok"
+        self.go(ctl, 90)
+        ctl._go_home.assert_called()
+
+    def test_lost_at_closing_time_he_looks_for_his_place_first(self):
+        ctl, r = self.auto((0., 0., 0.), 80, True)
+        ctl.api("/api/auto", {"on": True})
+        self.go(ctl, 2)
+        ctl._go_home = Mock(return_value="Charger not on the map yet")
+        ctl._find_map = Mock()
+        ctl.finder = Mock()
+        self.day = False
+        self.go(ctl, 30)
+        self.assertTrue(ctl.auto and ctl.home_wanted)
+        ctl.over_t -= 900.
+        self.go(ctl, 70)
+        self.assertFalse(ctl.auto)                                                 # not all night
+        self.assertIn("Charger not on the map", ctl.closed_err)

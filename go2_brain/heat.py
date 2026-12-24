@@ -20,13 +20,18 @@ class Heat:
         self.limit, self.state, self.since, self.hot_t = hot, "ok", None, -1e9
         self.max, self.name, self.over = None, "", None      # over: deg above (+) or below (-) the limit, of the worst motor
 
-    def update(self, now, temps, sank=False):
+    def update(self, now, temps, sank=False, winding=False):
         """temps: 12 numbers or None (no fresh data: it stays what it was). sank: it went down without having been told to.
+        winding: the Go2 itself reports an overheated winding: hot, whatever the sensor says.
         -> the new state when it changed, else None."""
         ok = temps is not None and len(temps) >= 12
         if ok:
             self.over, i = max((t - self.limit - (HIP if k % 3 == 0 else 0), k) for k, t in enumerate(temps[:12]))
             self.max, self.name = temps[i], NAMES[i]
+        if winding:
+            self.hot_t = now                                      # the five minutes begin when it is over
+            if self.state != "hot":
+                return self._to("hot", now)
         if self.over is None:
             return None
         if sank and self.over >= -SANK and self.state != "hot":

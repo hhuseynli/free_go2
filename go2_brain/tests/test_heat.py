@@ -8,6 +8,14 @@ from tests.test_neo import Base
 
 
 class HeatTest(unittest.TestCase):
+    def test_the_go2_reports_the_winding(self):
+        h = heat.Heat()
+        self.assertEqual(h.update(0., [40] * 12, winding=True), "hot")
+        self.assertIsNone(h.update(200., [40] * 12, winding=True))
+        self.assertIsNone(h.update(400., [40] * 12))                       # five minutes from the end of it
+        h.update(501., [40] * 12)
+        self.assertEqual(h.update(505., [40] * 12), "ok")
+
     def test_limits(self):
         h, cool = heat.Heat(), [40] * 12
 

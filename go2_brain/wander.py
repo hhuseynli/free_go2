@@ -197,6 +197,7 @@ class Controller:
         self.body_t, self.body_on, self.body_want = 0.0, False, None
         self.leaned = False              # a body pose was sent, and no stop since
         self.deaf_t = self.deaf_at = None
+        self.deaf_last = -1e9
         self.cross_at = None             # where the cross step began; None: it is off
         self.hold_until = 0.0              # stand still and listen before going on
         self.called_until = 0.0
@@ -221,7 +222,8 @@ class Controller:
         self.trust = mapfind.Trust(self.grid if self.map_pending else None)      # notices when it is not where it thinks
         self.clear_map = False             # asked for in the app
         self.off_pad, self.up_since = False, None      # stood up from the charger by hand, or carried: lying somewhere else is not docked
-        self.work = work.Work()            # manual, or by itself between two times of the day
+        self.work = work.Work(None if getattr(args, "sim", False) else work.PATH)            # manual, or by itself between two times of the day
+        self.over_t = self.closed_err = None         # after working hours: since when, and why he is not on his charger
         self.stay = False                  # somebody sent it to the charger: it stays there until somebody wants it to walk
         self.home_wanted = False           # lost on the way home: go on as soon as it knows the place again
         self.pause_until = 0.0
@@ -886,8 +888,8 @@ class Controller:
         if raw is None or max(abs(cmd[0]), abs(cmd[1])) < 0.15 and abs(cmd[2]) < 0.3:
             self.deaf_t = None
             return False
-        at = self.deaf_at
-        if (self.deaf_t is None or raw[3:4] != at[3:4] or math.hypot(raw[0] - at[0], raw[1] - at[1]) > 0.04 or abs(math.remainder(raw[2] - at[2], 2 * math.pi)) > 0.06):
+        at, last, self.deaf_last = self.deaf_at, self.deaf_last, now
+        if (self.deaf_t is None or now - last > 0.5 or raw[3:4] != at[3:4] or math.hypot(raw[0] - at[0], raw[1] - at[1]) > 0.04 or abs(math.remainder(raw[2] - at[2], 2 * math.pi)) > 0.06):
             self.deaf_t, self.deaf_at = now, raw
             return False
         if now - self.deaf_t < 2.5:
@@ -1081,6 +1083,8 @@ class Controller:
         if now - self.low_since >= min(10.0 * 2 ** self.low_tries, 300.0):     # longer after every trip that failed
             err = self._go_home()
             self.stay = False                  # its own idea: back to wandering when it is charged
+            if err is None:
+                self.work.extra = False        # asked to walk after hours: until the battery is low, not all night
             self.low_since = now + 50.0        # ask again in a minute if it could not start
             if err is None:
                 self.low_tries = min(self.low_tries + 1, 6)
@@ -1089,16 +1093,37 @@ class Controller:
     # ------------------------------------------------------------ working hours
     def _check_work(self, charging, lying, busy, now):
         docked = lying and self.dockrun is not None and self.dockrun.phase == "docked" and not self.off_pad
+        on = charging is True and lying or docked
+        if not self.work.off():
+            self.over_t = self.closed_err = None
+        elif on:                                                   # at home, his day is over: he stays, whatever the battery or the current says
+            self.closed_err = None
+            if self.roam or self.leaving:
+                with self.lock:
+                    self.auto = self.roam = self.leaving = False
+                    self.stay = True
+                self.log("Working hours are over: he stays on the charger")
+        self.over_t = (self.over_t or now) if self.work.off() else None
+        busy = busy or now - max(self.last_manual, self.last_remote) < 10.0      # somebody was driving just now
+        busy = busy or self.rest is not None or self.heat.state == "hot"         # lying down to cool: that comes first
         busy = busy or self.args.dry_run or self.track or any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come, self.show, self.greet))
-        todo = self.work.step(now, self.roam, charging is True and lying or docked, busy)
+        todo = self.work.step(now, self.roam, on, busy)
         if todo == "start":
             with self.lock:
+                if self.work.held():                           # STOP came in between
+                    return
                 self.roam, self.stay = True, False             # _check_leave gets him off as soon as he is charged
             self.log("Working hours: he starts when he is charged")
         elif todo == "home":
-            err = self._go_home()
+            looking = self.auto and (self.home_wanted or self.finder is not None)
+            if looking and now - self.over_t < 900.0:          # lost: he looks for his place first, then he goes home
+                self.home_wanted = True
+                return
+            err = self.closed_err = self._go_home()
             if err is None:
                 self.stay = True
+                if self.work.held():                           # STOP came in between
+                    self._home_cancel("STOP")
             else:                                              # no way home known: he does not walk on after hours
                 with self.cmd_lock:
                     with self.lock:
@@ -1129,7 +1154,7 @@ class Controller:
                 self._start_undock("Trying again", now)
             return
         full = not self.stay and lying and soc is not None and soc >= limit and (charging is True or docked)
-        lost = lying and docked and charging is False and not full
+        lost = lying and docked and charging is False and not full and soc is not None and soc < limit      # full: the charger switches the current off by itself
         self.leave_since = (self.leave_since or now) if full else None
         self.lost_since = (self.lost_since or now) if lost else None
         if busy:
@@ -1238,9 +1263,14 @@ class Controller:
         sank = (lying and not self.was_lying and not remote and not busy and not docking and self.rest is None and now - self.last_remote > 5.0
                 and now - self.down_t > 8.0 and not (self.show is not None and self.show.active()))
         self.was_lying = lying
-        new = h.update(now, t, sank)
+        err = self.robot.faults() if hasattr(self.robot, "faults") else None
+        winding = isinstance(err, tuple) and isinstance(err[0], list) and any(isinstance(c, int) and c & 0x10 for c in err[0])       # the Go2 itself says so (motor error 0x10)
+        new = h.update(now, t, sank, winding)
         if new is not None:
             self.log("Motors %s: %s %s deg C%s" % (new, h.name, h.max, ", and it went down by itself" if sank else ""))
+        if h.state == "warm" and self.show is not None and self.show.active() and self.show.name == "party":
+            self.log("Party over: the leg motors are warm")
+            self._show_end(remote, stopped=False, now=now)
         if h.state != "hot" or lying or remote or joy_on or busy or docking or self.args.dry_run or now - max(self.last_manual, self.last_remote) < 3.0 or self.rest is not None:
             return
         going = self.home is not None and self.home.active()
@@ -1381,6 +1411,8 @@ class Controller:
                 ("battery", soc is not None and soc <= 15 and charging is False, 20, True, "Battery at %s%% and not charging" % soc),
                 ("home", home is not None and home.phase in ("wait", "failed") and charging is not True
                  and not str(home.result).startswith("Aborted"), 60, True, "Neo cannot get to its charger"),
+                ("closing", self.closed_err is not None, 0, True, "Working hours are over, but Neo is not on his charger: %s" % self.closed_err),
+                ("no temps", self.roam and not (hasattr(self.robot, "temps") and self.robot.temps() is not None), 10, False, "No motor temperatures: Neo cannot tell when his legs are too hot"),
                 ("leaving", self.leaving and self.leave_next > now and self.dockrun is None, 1, True, "Neo cannot leave its charger: something is behind it"),
                 ("lidar", self.roam and not obs.has_lidar and not lying, 15, True, "No LiDAR data: Neo stands still"),
                 ("empty", dev.get("cards_available") is False, 5, False, "The card dispenser is empty"),
@@ -1429,7 +1461,8 @@ class Controller:
     def _cross_off(self):
         if self.cross_at is not None:
             self.cross_at = None
-            self.robot.action("crossstep_off")
+            if self.robot.action("crossstep_off") not in (0, None) and not self.args.dry_run:
+                self._send_stop(force=True)                  # asks for it again (robot_io.stop)
 
     def _cross_watch(self, sh, now):
         """He steps on the spot by himself: nobody checks a speed. So watch the place and the room."""
@@ -1490,7 +1523,7 @@ class Controller:
             self.audio.stop()
         self.trick_until = 0.0
         self._cross_off()                                    # also when the remote took over: it is no motion, it ends one
-        self._level(remote or stopped and sh.name != "party")            # after STOP he stands straight, not leaning far over
+        self._level(remote or stopped and (sh.name != "party" or now < self.busy_until))            # an action (sit) is no STOP; after STOP he stands straight, not leaning far over
         if not sh.sitting or remote or stopped or self.args.dry_run:
             return False
         with self.lock:
@@ -2037,12 +2070,12 @@ class Controller:
             if changed:
                 self.log("Wandering " + ("ON" if on else "OFF") + " (web panel)")
         elif path == "/api/work":
+            was = self.work.set["mode"]
             try:
                 self.work.change(body)
             except (ValueError, TypeError, OSError) as e:
                 return {"ok": False, "error": str(e)}
-            self.work.paused, self.work.extra, self.work.last_in = None, False, None
-            if self.work.set["mode"] == "manual" and self.roam:            # from now on only when somebody asks him to
+            if was != "manual" and self.work.set["mode"] == "manual" and self.roam:            # from now on only when somebody asks him to
                 return self.api("/api/auto", {"on": False})
             self.log("Work: %(mode)s, %(from)s to %(to)s" % self.work.set)
         elif path == "/api/track":
@@ -2163,6 +2196,8 @@ class Controller:
             if not self.alerts.push.add(body):
                 return {"ok": False, "error": "Not a push address"}
         elif path == "/api/party":
+            if body.get("on") is False:
+                return {"ok": False, "error": "STOP ends it"}
             err = self._start_party()
             if err:
                 return {"ok": False, "error": err}
