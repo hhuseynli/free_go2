@@ -180,7 +180,8 @@ class Controller:
         self.play_want = -1e9              # asked to play: until then he looks for the person
         self.tilt_t, self.tilt_for, self.tilt_n = None, 0.0, 0         # his head to one side while he listens
         self.said = {}                     # the last sound of each kind: not twice the same
-        self.play_temp, self.hail, self.paw_rest = None, gestures.Wave(), -1e9      # hail: somebody waves while he walks about
+        self.play_temp, self.hail, self.paw_rest = None, gestures.Wave(), -1e9      # hail: somebody waves while he walks about. paw_rest: the paw stays down until then
+        self.wave_rest = -1e9
         self.come = None                   # neo.Come while walking to the person who called
         self.come_gen = 0
         self.spot = greet.Spot()
@@ -1685,7 +1686,13 @@ class Controller:
             if self.hail.maybe(now):
                 self.spot.look(now, cam_snap.get("persons") or [])       # its clock runs on: a hand that is only raised does not wait twice
             return False
-        return now >= self.paw_rest and self._play_start(cam_snap.get("near"), now, wave=True)
+        met = now - self.spot.last <= self.spot.AGAIN_S
+        if now >= self.wave_rest and self._play_start(cam_snap.get("near"), now, wave=True):      # with the paw, or a wiggle while paw_rest lasts
+            self.wave_rest, self.play.met = now + play.WAVE_REST_S, met
+            return True
+        if met:
+            self.spot.met(now)                                   # greeted a moment ago: waving on does not ask for the greeting again
+        return False
 
     def _ask_play(self, now):
         """Somebody says "Neo, let's play": he looks for that person. -> error or None."""
@@ -1778,8 +1785,9 @@ class Controller:
         pl, t = self.play, self._thigh()
         pl.phase = "over"
         self.hail.clear()
-        if not pl.short:                                         # only waved back: whoever it was is greeted now
+        if not pl.short:
             self.play_rest = now + play.REST_S
+        if not pl.short or pl.met:                               # only waved back to somebody new: who is greeted now
             self.spot.met(now)
         if pl.trick and why not in ("remote", "joystick", "STOP", "hot"):
             with self.lock:                                      # called in the middle of a trick: first the paw comes down

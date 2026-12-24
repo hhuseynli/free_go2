@@ -244,6 +244,19 @@ class PawTest(PlayBase):
         self.assertEqual(r.actions, ["hello"])
         self.assertGreater(r.odo, .3)
 
+    def test_no_second_wave_for_who_was_just_greeted(self):
+        ctl, r = self.visitor(dist=2.)
+        ctl.spot.met(self.clock.t)
+        ctl.paw_rest = self.clock.t + play.PAW_REST_S               # the greeting lifts the paw too and sets this
+        ctl.play_rest = self.clock.t + play.REST_S
+        self.go(ctl, 11)
+        self.arms = self.wave
+        for _ in range(140):
+            self.go(ctl, .1)
+            self.assertNotEqual(ctl.state, "GREET")
+        self.assertEqual(r.actions, [])
+        self.assertTrue(r.body.called)                               # he wiggles
+
     def test_in_the_game(self):
         ctl, r = self.playing()
         self.arms = self.wave

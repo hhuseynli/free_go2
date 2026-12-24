@@ -21,6 +21,7 @@ NEAR_M, FAR_M, ASIDE = .7, 2.3, math.radians(32)     # where somebody has to sta
 START_ROOM, ROOM = .65, .6                           # m around his middle: to begin, and to go on. His feet stay; the paw wants more, as the other tricks
 CHARGER_M, MIN_SOC, COOLER = 1.2, 30, 3.0            # not beside the charger, not with an empty battery, only this far (deg) below "hot"
 
+WAVE_REST_S = 10.0                                   # he answers a wave this often at most
 PAW_M, PAW_FAR_M, PAW_REST_S = 1.0, 4.0, 30.0        # nobody closer than this in front of his paw; he sees waving up to 4 m; a rest between two
 REST_S = 90.0                                        # after a game: walking about, or meeting people as usual
 ASKED_REST_S = 30.0                                  # somebody asks him to play: so much is enough
@@ -79,6 +80,7 @@ class Play:
         self.seq, self.hits, self.length, self.rounds, self.misses, self.ready = [], 0, 1, 0, 0, False
         self.q, self.until, self.trick = [], now, False      # steps to come: (kind, what, seconds). trick: the Go2 does one now
         self.wave, self.paw, self.pawed, self.short = gestures.Wave(), paw, False, wave == "only"
+        self.met = False                               # waved at by somebody he greeted a moment ago
         if wave is None:
             self.q = [("say", "play_start", 0.)] + self.invite()
         else:
