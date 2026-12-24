@@ -26,18 +26,19 @@ struct{void begin(int){} void println(const char*){} template<class...A> void pr
 typedef int SemaphoreHandle_t; int held=0; const int portMAX_DELAY=0; int xSemaphoreCreateMutex(){return 1;}
 void xSemaphoreTake(int,int){assert(!held && "deadlock: Lock inside Lock"); held=1;} void xSemaphoreGive(int){held=0;}
 enum{WL_DISCONNECTED,WL_CONNECTED}; enum{WIFI_STA=1,WIFI_AP_STA=3}; enum{WIFI_SCAN_RUNNING=-1,WIFI_SCAN_FAILED=-2}; enum{WIFI_AUTH_OPEN};
+typedef int arduino_event_id_t; struct arduino_event_info_t{struct{int reason;}wifi_sta_disconnected;}; enum{ARDUINO_EVENT_WIFI_STA_DISCONNECTED=5};
 struct W{ std::map<std::string,std::string> air; std::string s,p; unsigned long t0=0; bool want=false,ap=false; int clients=0,begins=0; unsigned long scanT=0; bool scan=false;
  bool up(){auto i=air.find(s); return want&&i!=air.end()&&i->second==p&&T-t0>3000;}
  int status(){return up()?WL_CONNECTED:WL_DISCONNECTED;} void disconnect(){want=false;} void begin(const char*a,const char*b){s=a;p=b?b:"";want=true;t0=T;begins++;}
  IPAddress localIP(){return up()?IPAddress(192,168,1,7):IPAddress();} int RSSI(){return -50;} int RSSI(int i){return -40-i;}
- void setSleep(bool){} void persistent(bool){} void setHostname(const char*){} void mode(int m){ap=m==3;} void setAutoReconnect(bool){} bool config(IPAddress,IPAddress,IPAddress,IPAddress){return true;}
+ void setSleep(bool){} int channel(){return 6;} template<class F> void onEvent(F f,int){arduino_event_info_t i; i.wifi_sta_disconnected.reason=0; (void)f; (void)i;} void persistent(bool){} void setHostname(const char*){} void mode(int m){ap=m==3;} void setAutoReconnect(bool){} bool config(IPAddress,IPAddress,IPAddress,IPAddress){return true;}
  void softAP(const char*,const char*){ap=true;} IPAddress softAPIP(){return IPAddress(192,168,4,1);} void softAPdisconnect(bool){ap=false;} int softAPgetStationNum(){return clients;}
  int scanNetworks(bool){scan=true;scanT=T;return -1;} int scanComplete(){return !scan?-2:T-scanT<2000?-1:(int)air.size();} void scanDelete(){scan=false;}
  String SSID(int i){auto q=air.begin(); std::advance(q,i); return String(q->first);} int encryptionType(int i){auto q=air.begin(); std::advance(q,i); return q->second.size();} } WiFi;
 struct{int n=0; bool begin(const char*){n++;return true;} void end(){} void addService(const char*,const char*,int){}}MDNS;
 struct DNSServer{void start(int,const char*,IPAddress){} void stop(){} void processNextRequest(){}};
-std::string flash; int writes=0;
-struct Preferences{void begin(const char*,bool){} void end(){} size_t getBytesLength(const char*){return flash.size();} size_t getBytes(const char*,void*d,size_t n){memcpy(d,flash.data(),n);return n;} void putBytes(const char*,const void*d,size_t n){flash.assign((const char*)d,n);writes++;} void remove(const char*){flash.clear();}};
+std::string flash; int writes=0; unsigned bootsKept=0;
+struct Preferences{void begin(const char*,bool){} void end(){} size_t getBytesLength(const char*){return flash.size();} size_t getBytes(const char*,void*d,size_t n){memcpy(d,flash.data(),n);return n;} void putBytes(const char*,const void*d,size_t n){flash.assign((const char*)d,n);writes++;} void remove(const char*){flash.clear();} unsigned getUInt(const char*,unsigned d){return bootsKept?bootsKept:d;} void putUInt(const char*,unsigned v){bootsKept=v;}};
 struct Servo{std::vector<int> w; void write(int a){w.push_back(a);} void setPeriodHertz(int){} void attach(int,int,int){}}; struct ESP32PWM{static void allocateTimer(int){}};
 struct{unsigned getFreeHeap(){return 1;} unsigned getMinFreeHeap(){return 1;} uint64_t getEfuseMac(){return 0xABCD00000000ull;}}ESP; int esp_reset_reason(){return 1;} void enableLoopWDT(){}
 typedef int esp_err_t; typedef int httpd_err_code_t; enum{ESP_OK=0,HTTP_GET=0,HTTP_POST=1,HTTPD_404_NOT_FOUND=404,HTTPD_RESP_USE_STRLEN=-1};
@@ -62,7 +63,13 @@ int main(){int n=0,bad=0; std::string st;
  s=ask(1,"/api/dispense","",&st); OK(st=="202 Accepted"&&has(s,"\"id\":1")); OK(myServo.w.back()==0); s=ask(1,"/api/dispense","",&st); OK(has(s,"busy")); s=ask(0,"/api/servo?angle=20","",&st); OK(has(s,"busy"));
  run(.5); pins[4]=0; run(1); s=ask(0,"/api/status"); OK(has(s,"\"last_result\":\"success\"")&&has(s,"\"exit_state\":\"waiting\"")&&myServo.w.back()==180);
  s=ask(1,"/api/dispense"); OK(has(s,"exit_blocked")); run(10); OK(has(ask(0,"/api/status"),"overdue")); pins[4]=1; run(1); OK(has(ask(0,"/api/status"),"\"exit_state\":\"clear\""));
- ask(1,"/api/dispense"); run(4); OK(has(ask(0,"/api/status"),"no_card_out")); pins[4]=0; run(1); OK(has(ask(0,"/api/status"),"\"error\":\"unexpected_obstacle\"")); pins[4]=1; run(1);
+ size_t w0=myServo.w.size(); ask(1,"/api/dispense"); run(4); s=ask(0,"/api/status"); OK(has(s,"dispensing")&&has(s,"\"second_push\":1")); run(4); s=ask(0,"/api/status"); OK(has(s,"no_card_out")&&has(s,"\"dispense_id\":2")&&has(s,"\"failed\":1"));
+ OK(myServo.w.size()-w0==4&&myServo.w.back()==180);                 // pushed twice, never three times
+ run(20); OK(myServo.w.size()-w0==4);
+ // the card comes only with the second push: one card, success
+ ask(1,"/api/dispense"); run(4); pins[4]=0; run(1); s=ask(0,"/api/status"); OK(has(s,"\"last_result\":\"success\"")&&has(s,"\"dispense_id\":3")&&has(s,"\"dispensed\":2")); w0=myServo.w.size(); pins[4]=1; run(5); OK(myServo.w.size()==w0&&w0%2==1);
+ // something shows at the slot just when the first push ends without a card, or the last card is gone: no second push
+ w0=myServo.w.size(); ask(1,"/api/dispense"); run(2); pins[32]=1; run(4); OK(has(ask(0,"/api/status"),"no_card_out")&&myServo.w.size()-w0==2); pins[32]=0; run(1); pins[4]=0; run(1); OK(has(ask(0,"/api/status"),"\"error\":\"unexpected_obstacle\"")); pins[4]=1; run(1);
  pins[32]=1; run(1); OK(has(ask(1,"/api/dispense"),"empty")); OK(has(ask(1,"/api/dispense?force=1"),"true")); run(5); pins[32]=0; run(1);
  ask(0,"/api/rgb?r=0&g=0&b=300"); OK(ledB==255&&!autoLed); ask(0,"/api/led?auto=1"); OK(autoLed); OK(has(ask(0,"/api/servo?angle=90"),":90")); ask(0,"/api/servo?angle=180");
  // router gone for 60 s: no hotspot, comes back by itself; for longer: hotspot, and still comes back
@@ -78,6 +85,9 @@ int main(){int n=0,bad=0; std::string st;
  int w=writes; memset(nets,0,sizeof nets); netN=0; wst=W_REST; everOn=false; wifiOn=false; curSsid[0]=0; WiFi.want=false; mtx=0; setup(); run(5); OK(!strcmp(curSsid,odd.c_str())); OK(writes==w);
  WiFi.air.erase(odd); run(30); OK(!strcmp(curSsid,"office"));       // moved back to the office: the older one is tried too
  OK(has(ask(1,"/api/wifi/forget","ssid="+e),"true")&&netN==1); OK(has(ask(1,"/api/wifi/forget","ssid=zz",&st),"not_found"));
+ // power cut while the router is slow: it keeps trying without the hotspot for 45 s, and counts the starts
+ { unsigned b0=bootsKept; auto keep2=WiFi.air; WiFi.air.clear(); T=0; netN=0; wst=W_REST; everOn=wifiOn=apOn=false; WiFi.want=false; mtx=0; setup(); run(30); OK(!apOn&&!wifiOn&&bootsKept==b0+1); WiFi.air=keep2; run(17); OK(wifiOn&&!apOn);
+   WiFi.air.clear(); T=0; netN=0; wst=W_REST; everOn=wifiOn=apOn=false; WiFi.want=false; mtx=0; setup(); run(62); OK(apOn); WiFi.air=keep2; run(60); OK(wifiOn); run(70); OK(!apOn); }
  // hotspot with somebody on it: no attempts under their hands, but not for ever
  WiFi.air.clear(); run(140); OK(apOn); WiFi.clients=1; run(15); int b=WiFi.begins; run(200); OK(WiFi.begins==b); run(120); OK(WiFi.begins>b);
  // many long names never break the JSON

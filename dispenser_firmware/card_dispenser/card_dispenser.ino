@@ -73,6 +73,8 @@ const unsigned long TAKE_TIMEOUT_MS = 10000;  // kart bu müddətdə götürülm
 // WiFi vaxtları (ms)
 const unsigned long TRY_MS       = 12000;   // yadda olan şəbəkəyə bir cəhd
 const unsigned long TRY_NEW_MS   = 20000;   // yeni yazılan şəbəkəyə cəhd
+const unsigned long AP_BOOT_MS   = 45000;   // işə düşəndən sonra yadda olan şəbəkəyə bu qədər ardıcıl cəhd edir, hotspot yalnız sonra açılır
+const unsigned long REST_BOOT_MS = 500;     // bu müddətdə cəhdlər arası fasilə
 const unsigned long REST_MS      = 5000;    // bütün şəbəkələr alınmadısa, növbəti cəhdə qədər
 const unsigned long REST_AP_MS   = 30000;   // hotspot açıq olanda
 const unsigned long AP_BUSY_MS   = 300000;  // hotspot-da kimsə varsa, cəhdlər ona mane olmasın deyə ən çox bu qədər gözləyir
@@ -193,6 +195,9 @@ enum State { ST_IDLE, ST_PUSH, ST_WAIT_EXIT };
 State state = ST_IDLE;
 unsigned long stateT0 = 0;
 bool exitSeen = false;
+volatile int wifiWhy = 0;
+bool second = false;               // kart çıxmadı: bir dəfə də itələyir
+uint32_t secondCount = 0, boots = 0, wifiDrops = 0;    // status üçün: ikinci itələmə, neçə dəfə işə düşüb (yaddaşda), WiFi neçə dəfə itib
 
 // Çıxış sensoru izləməsi
 bool cardExpected = false;         // bizim çıxardığımız kart çıxışdadır və götürülməyi gözləyir
@@ -236,7 +241,7 @@ const char* startDispense(bool force) {
   }
 
   dispenseId++;
-  exitSeen = false;
+  exitSeen = second = false;
   unexpectedObstacle = false;
   lastResult = "pending";
   state = ST_PUSH;
@@ -260,7 +265,14 @@ void dispenseTick() {
   } else if (state == ST_WAIT_EXIT) {
     unsigned long el = now - stateT0;
     if (exitSeen && el >= SETTLE_MS)      finishDispense("success");
-    else if (el >= EXIT_TIMEOUT_MS)       finishDispense("no_card_out");
+    else if (el >= EXIT_TIMEOUT_MS) {
+      if (second || exitIr.raw || !stackIr.stable) { finishDispense("no_card_out"); return; }
+      second = true;                                 // eyni sorğu, dispenseId dəyişmir: ən çox iki itələmə
+      secondCount++;
+      state = ST_PUSH;
+      stateT0 = now;
+      servoWrite(SERVO_PUSH);
+    }
   }
 }
 
@@ -620,6 +632,8 @@ esp_err_t handleStatus(httpd_req_t* r) {
     put("\"error\":%s,\"servo\":%d,\"rgb\":[%d,%d,%d],", unexpectedObstacle ? "\"unexpected_obstacle\"" : "null", servoAngle, ledR, ledG, ledB);
     put("\"led_auto\":%s,\"dispensed\":%u,\"failed\":%u,", autoLed ? "true" : "false", (unsigned)okCount, (unsigned)failCount);
   }
+  put("\"wifi_why\":%d,\"channel\":%d,", (int)wifiWhy, (int)WiFi.channel());
+  put("\"boots\":%u,\"wifi_drops\":%u,\"second_push\":%u,", (unsigned)boots, (unsigned)wifiDrops, (unsigned)secondCount);
   put("\"uptime_s\":%lu,\"heap\":%u,\"heap_min\":%u,\"reset\":%d}", millis() / 1000, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (int)esp_reset_reason());
   return reply(r, "200 OK");
 }
@@ -893,14 +907,15 @@ void wifiTick() {
     wst = W_REST; wT0 = now;
   } else if (wst == W_ON) {
     if (!on) {
-      { Lock l; wifiOn = false; }
+      { Lock l; wifiOn = false; wifiDrops++; }
       Serial.println("WiFi itdi");
       lostAt = now;
       if (!trySaved(0)) { wst = W_REST; wT0 = now; }
     } else if (apOn && now - onAt > AP_CLOSE_MS) closeAp();
   } else {
-    if (!apOn && (netN == 0 || !everOn || now - lostAt > AP_AFTER_MS)) { openAp(); wT0 = now; }
-    unsigned long rest = !apOn ? REST_MS : WiFi.softAPgetStationNum() > 0 ? AP_BUSY_MS : REST_AP_MS;
+    bool booting = !everOn && netN && now < AP_BOOT_MS;
+    if (!apOn && !booting && (netN == 0 || !everOn || now - lostAt > AP_AFTER_MS)) { openAp(); wT0 = now; }
+    unsigned long rest = booting ? REST_BOOT_MS : !apOn ? REST_MS : WiFi.softAPgetStationNum() > 0 ? AP_BUSY_MS : REST_AP_MS;
     if (netN && now - wT0 > rest) trySaved(0);
   }
 }
@@ -926,6 +941,12 @@ void setup() {
 
   snprintf(apName, sizeof(apName), "KartVerici-%04X", (unsigned)((ESP.getEfuseMac() >> 32) & 0xFFFF));
   loadNets();
+  prefs.begin("stat", false);
+  boots = prefs.getUInt("boots", 0) + 1;
+  prefs.putUInt("boots", boots);
+  prefs.end();
+  WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) { if (wifiOn) wifiWhy = info.wifi_sta_disconnected.reason; },
+               ARDUINO_EVENT_WIFI_STA_DISCONNECTED);     // status-da: WiFi axırıncı dəfə niyə itib (ESP-IDF wifi_err_reason_t)
   WiFi.persistent(false);                             // şəbəkələri özümüz saxlayırıq
   WiFi.setHostname(HOST_NAME);                        // WiFi.mode-dan əvvəl olmalıdır
   WiFi.mode(WIFI_STA);
