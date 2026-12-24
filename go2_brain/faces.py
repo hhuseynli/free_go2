@@ -2,7 +2,7 @@
 """
 Known people. Runs on the Jetson CPU, needs no network. Never moves the robot.
 
-Only people who agreed in writing are stored (name, date, 128 numbers per picture; one small photo only if they agreed to that too). Everybody else is "new" and
+Only people who agreed in writing are stored (name, date, 128 numbers per picture; up to three small photos only if they agreed to that too). Everybody else is "new" and
 nothing about their face is kept. YOLO (the pose model that finds people) finds eyes and nose, SFace (Apache 2.0, OpenCV zoo) tells who it is.
 
     python3 faces.py --get-models                       # once, needs internet
@@ -29,6 +29,8 @@ URLS = {REC: "https://huggingface.co/opencv/face_recognition_sface/resolve/main/
 SAME = 0.46              # cosine. 20 known people, 898 strangers (LFW, small faces): 0 strangers taken for somebody; at 0.40 it was 10
 MIN_EYES = 20.0          # pixels between the eyes; smaller faces cannot be told apart (front camera: about 3.5 m)
 SURE = 0.5               # YOLO must see both eyes and the nose: no faces from the side
+PHOTOS, NUMBERS = 3, 24   # kept for one person: small photos (about 5 kB each), and faces as numbers. The uploaded pictures are never stored
+UPLOAD, BYTES, SIDE = 6, 2500000, 4000      # pictures at once, size of one, longest side in pixels
 PLACE = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366]])      # where SFace wants them
 
 
@@ -39,7 +41,7 @@ class Book:
         self.path, self.people = path, {}
         try:
             with open(path) as f:
-                self.people = {n: dict(consent=p["consent"], note=str(p.get("note", "")), photo=str(p.get("photo", "")), v=np.array(p["v"], np.float32)) for n, p in json.load(f).items()}
+                self.people = {n: dict(consent=p["consent"], note=str(p.get("note", "")), call=str(p.get("call", "")), photos=list(p.get("photos") or [q for q in [p.get("photo")] if q]), v=np.array(p["v"], np.float32)) for n, p in json.load(f).items()}
         except (OSError, ValueError, KeyError):
             pass
 
@@ -47,15 +49,24 @@ class Book:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = self.path + ".tmp"
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump({n: dict(consent=p["consent"], note=p.get("note", ""), photo=p.get("photo", ""), v=np.round(p["v"], 5).tolist()) for n, p in self.people.items()}, f)
+            json.dump({n: dict(consent=p["consent"], note=p.get("note", ""), call=p.get("call", ""), photos=p.get("photos", []), v=np.round(p["v"], 5).tolist()) for n, p in self.people.items()}, f)
         os.replace(tmp, self.path)
 
-    def add(self, name, vectors, consent, note="", photo=""):
+    def add(self, name, vectors, consent, note="", photos=(), call=""):
         if not consent:
             raise ValueError("written consent is needed")
         v = np.array(vectors, np.float32)
-        p = dict(consent=time.strftime("%Y-%m-%d"), note=note, photo=photo, v=v / np.linalg.norm(v, axis=1, keepdims=True))
+        p = dict(consent=time.strftime("%Y-%m-%d"), note=note, call=call, photos=list(photos)[:PHOTOS], v=v / np.linalg.norm(v, axis=1, keepdims=True))
         self.people = {**self.people, name: p}               # a new dict: another thread may be reading the old one
+        self._save()
+
+    def more(self, name, vectors, photos=()):
+        """More pictures of somebody he knows: the newest are kept."""
+        if name not in self.people:
+            return
+        p, v = self.people[name], np.array(vectors, np.float32)
+        v = np.concatenate([v / np.linalg.norm(v, axis=1, keepdims=True), p["v"]])[:NUMBERS]
+        self.people = {**self.people, name: dict(p, v=v, photos=(list(photos) + p["photos"])[:PHOTOS])}
         self._save()
 
     def delete(self, name):
@@ -65,17 +76,17 @@ class Book:
             self._save()
         return found
 
-    def edit(self, name, new, note):
+    def edit(self, name, new, note, call=""):
         """Other name or note, same face. -> error or None"""
         if name not in self.people:
             return "He does not know %s" % name
         if new != name and new in self.people:
             return "There is a %s already" % new
-        self.people = {(new if n == name else n): (dict(p, note=note) if n == name else p) for n, p in self.people.items()}
+        self.people = {(new if n == name else n): (dict(p, note=note, call=call) if n == name else p) for n, p in self.people.items()}
         self._save()
 
     def list(self):
-        return [dict(name=n, note=p.get("note", ""), consent=p["consent"], photo=p.get("photo", "")) for n, p in sorted(self.people.items())]
+        return [dict(name=n, note=p.get("note", ""), consent=p["consent"], call=p.get("call", ""), photos=p.get("photos", [])) for n, p in sorted(self.people.items())]
 
     def match(self, v):
         """(name or None, likeness)"""
@@ -85,12 +96,64 @@ class Book:
         return (best[1], best[0]) if best[0] >= SAME else (None, best[0])
 
 
-def small_photo(shots):
-    """The sharpest of the 112 x 112 faces -> JPEG as base64, for the app. Kept in the same file as the numbers: gone when the person is removed."""
+def small_photos(shots, most=1):
+    """The sharpest of the 112 x 112 faces -> JPEGs as base64, for the app. Kept in the same file as the numbers: gone when the person is removed."""
     import cv2
-    best = max(shots, key=lambda q: cv2.Laplacian(q, cv2.CV_64F).var(), default=None)
-    ok, buf = cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 88]) if best is not None else (False, None)
-    return base64.b64encode(buf.tobytes()).decode() if ok else ""
+    best = sorted(shots, key=lambda q: -cv2.Laplacian(q, cv2.CV_64F).var())[:most]
+    return [base64.b64encode(cv2.imencode(".jpg", q, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()).decode() for q in best]
+
+
+def jpeg_size(b):
+    """(width, height) from the head of the file, before anything is unpacked. None: not a JPEG."""
+    if b[:2] != b"\xff\xd8":
+        return None
+    i = 2
+    while i + 9 < len(b):
+        if b[i] != 0xFF:
+            return None
+        m = b[i + 1]
+        if m == 0xFF:
+            i += 1
+            continue
+        if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+            return b[i + 7] * 256 + b[i + 8], b[i + 5] * 256 + b[i + 6]
+        i += 2 + b[i + 2] * 256 + b[i + 3]
+    return None
+
+
+def picture(text):
+    """An uploaded picture (JPEG, base64) -> colour picture. ValueError with words for the app."""
+    import cv2
+    try:
+        b = base64.b64decode(str(text), validate=True)
+    except ValueError:
+        raise ValueError("That is no picture")
+    size = jpeg_size(b)
+    if size is None or len(b) > BYTES or not 60 <= min(size) or max(size) > SIDE:
+        raise ValueError("The picture is not a JPEG, too small or too big")
+    img = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("The picture cannot be read")
+    return img
+
+
+def only_face(img, detector):
+    """The face in an uploaded picture -> (112 x 112 picture, "") or (None, what is wrong with it)."""
+    import cv2
+    h, w = img.shape[:2]
+    if max(h, w) > 1280:
+        k = 1280 / max(h, w)
+        img = cv2.resize(img, (int(w * k), int(h * k)), interpolation=cv2.INTER_AREA)
+    for edge in (0, .6):                         # a portrait that is all face: with some room around it the model sees a person
+        q = img if not edge else cv2.copyMakeBorder(img, *[int(edge * n) for n in (img.shape[0], img.shape[0], img.shape[1], img.shape[1])], borderType=cv2.BORDER_CONSTANT, value=(114, 114, 114))
+        people = detector(q)
+        eyes = sorted((a[1] for p in people for a in [align(q, p["kp"])] if a is not None), reverse=True)
+        if len(eyes) > 1 and eyes[1] > .5 * eyes[0]:
+            return None, "more than one person"
+        face = find(q, people, detector) if eyes else None
+        if face is not None:
+            return face, ""
+    return None, "no clear face"
 
 
 def align(bgr, kp):
@@ -141,6 +204,9 @@ class Embed:
 class Eyes:
     """Faces from camera_worker: it runs YOLO on both cameras anyway."""
 
+    def study(self, img):
+        return self.worker.study(img)
+
     def __init__(self, worker):
         self.worker, self.t = worker, 0.0
 
@@ -176,14 +242,69 @@ class FaceID:
     def answer(self):
         return self.res
 
-    def enroll(self, name, note="", photo=False):
+    imgs = []                # uploaded, waiting for the own thread
+    changed = staticmethod(lambda: None)         # somebody was added: greetings by name
+
+    def enroll(self, name, note="", photo=False, call=""):
         """Somebody who agreed in writing stands in front of him. -> error or None. The work is done in the own thread."""
         if self.job is not None and self.job["state"] == "look":
             return "He is still looking at %s" % self.job["name"]
         if name in self.book.people:
             return "There is a %s already" % name
-        self.job = dict(name=name, note=note, photo=photo, got=0, state="look", text="")
+        self.job = dict(name=name, note=note, photo=photo, call=call, of=self.SHOTS, got=0, state="look", text="")
         self.wake.set()
+
+    def upload(self, name, note, call, texts):
+        """Pictures from the phone, of somebody new or somebody he knows. -> error or None. The work is done in the own thread."""
+        if self.job is not None and self.job["state"] == "look":
+            return "He is still looking at %s" % self.job["name"]
+        if not isinstance(texts, list) or not 1 <= len(texts) <= UPLOAD:
+            return "1 to %d pictures at a time" % UPLOAD
+        try:
+            imgs = [picture(t) for t in texts]
+        except ValueError as e:
+            return str(e)
+        self.job = dict(name=name, note=note, call=call, photo=True, got=0, state="look", text="", of=len(imgs))
+        self.imgs = imgs
+        self.wake.set()
+
+    def _upload(self, j):
+        got, faces, bad = [], [], []
+        for k, img in enumerate(self.imgs, 1):
+            if j["state"] != "look":
+                break
+            face, why = self.camera.study(img)
+            v = self.reader(face) if face is not None else None
+            if v is None:
+                bad.append("picture %d: %s" % (k, why or "no clear face"))
+            else:
+                v = v / max(float(np.linalg.norm(v)), 1e-9)
+                if got and float(np.mean(got, 0) @ v) < 0.30:
+                    self.imgs = []
+                    return j.update(state="failed", text="Picture %d shows somebody else. Nothing was stored" % k)
+                got.append(v)
+                faces.append(face)
+            j["got"] = k
+        self.imgs = []
+        if j["state"] != "look":
+            return
+        note = " (%s)" % "; ".join(bad) if bad else ""
+        if not got:
+            return j.update(state="failed", text="No face he can use" + note)
+        who = self.book.match(np.mean(got, 0))[0]
+        old = j["name"] in self.book.people
+        if who is not None and who != j["name"]:
+            return j.update(state="failed", text="He knows this face already: %s" % who)
+        if old and who is None and float((self.book.people[j["name"]]["v"] @ np.mean(got, 0)).max()) < 0.30:
+            return j.update(state="failed", text="This does not look like %s. Nothing was stored" % j["name"])
+        small = small_photos(faces, PHOTOS)
+        if old:
+            self.book.more(j["name"], got, small)
+        else:
+            self.book.add(j["name"], got, True, j["note"], small, j["call"])
+        j.update(state="done", text="He knows %s now, from %d picture%s%s" % (j["name"], len(got), "" if len(got) == 1 else "s", note))
+        self.log("Faces: stored from pictures")
+        self.changed()
 
     def cancel(self):
         j = self.job
@@ -217,9 +338,10 @@ class FaceID:
         if who is not None:
             return j.update(state="failed", text="He knows this face already: %s" % who)
         if j["state"] == "look":
-            self.book.add(j["name"], got, True, j["note"], small_photo(shots))
+            self.book.add(j["name"], got, True, j["note"], small_photos(shots), j["call"])
             j.update(state="done", text="He knows %s now" % j["name"])
             self.log("Faces: somebody new was stored")
+            self.changed()
 
     def look(self):
         """One question: several pictures must agree."""
