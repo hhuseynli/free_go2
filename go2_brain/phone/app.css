@@ -80,6 +80,7 @@ body[data-page=home]:not(.lost) #go, body[data-page=map]:not(.lost) #go, body[da
 #toast { position:fixed; z-index:55; left:50%; transform:translateX(-50%); top:calc(max(var(--t),14px) + 54px); width:max-content; max-width:86%; background:var(--fg); color:var(--ink); padding:11px 17px; border-radius:16px; text-align:center; font-weight:500; pointer-events:none; }
 #shade { position:fixed; inset:0; z-index:30; background:rgba(12,13,14,.6); }
 #sheet { position:fixed; z-index:45; left:50%; transform:translateX(-50%); width:min(100% - 20px,560px); bottom:calc(var(--sb) + var(--sh) + 12px); max-height:calc(100% - 200px); overflow:auto; background:rgba(34,36,38,.97); border-radius:30px; padding:18px; display:grid; grid-template-columns:repeat(auto-fill,minmax(104px,1fr)); gap:8px; box-shadow:0 20px 60px rgba(0,0,0,.6); }
+#sheet.q { grid-template-columns:1fr 1fr; padding:22px 20px 20px; } #sheet #q { grid-column:1/-1; margin:0 4px 12px; font-size:18px; line-height:1.4; }
 #sheet h3 { grid-column:1/-1; margin:4px 4px 0; font-size:20px; font-weight:300; } #sheet button { min-height:54px; border-radius:18px; background:rgba(241,243,244,.10); padding:6px 8px; font-size:15px; line-height:1.2; } #sheet button.on { background:var(--ew); color:var(--ink); font-weight:600; } #sheet button:disabled { opacity:.38; }
 
 /* driving */

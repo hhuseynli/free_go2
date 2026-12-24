@@ -77,6 +77,14 @@ class ServerTest(Base):
             self.assertIn(path, wander.PHONE)
             self.assertIn(path, kept)
 
+    def test_questions_never_block_stop(self):
+        """STOP while a question is open: the page does not freeze, and what was asked is never sent."""
+        if not shutil.which("node"):
+            self.skipTest("node")
+        here = os.path.dirname(os.path.abspath(__file__))
+        r = subprocess.run(["node", os.path.join(here, "app_ask.js"), os.path.join(wander.HERE, "phone", "app.js")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout.decode())
+
     def test_other_web_pages_cannot_drive_it(self):
         self.ctl.auto = True
         own = "http://127.0.0.1:%d" % self.port
