@@ -183,6 +183,86 @@ class CopyTest(PlayBase):
         self.assertEqual(self.poses(r)[-1], (0., 0., 0.))
 
 
+class SaysTest(PlayBase):
+    def says(self, **kw):
+        """Three poses copied: now it is the other way round."""
+        ctl, r = self.playing(**kw)
+        for a in ("left", "right", "up"):
+            self.arms = a
+            self.go(ctl, .9)
+            self.arms = None
+            self.go(ctl, 1.8, lambda: ctl.play.phase == "says")
+        self.go(ctl, 2, lambda: ctl.play.phase == "says")
+        self.assertEqual(ctl.play.phase, "says")
+        return ctl, r
+
+    def player(self, ctl, wrong=()):
+        """Somebody who watches and then repeats it. wrong: rounds with a mistake."""
+        pl, tries = ctl.play, 0
+        while ctl.state == "PLAY" and pl.phase == "says":
+            self.go(ctl, 40, lambda: pl.act_t is not None or pl.phase != "says")
+            seq, tries = list(pl.seq), tries + 1
+            for s in seq:
+                if pl.phase != "says" or pl.seq != seq:
+                    break
+                self.go(ctl, .7)
+                self.arms = next(q for q in ("left", "right") if q != s) if tries in wrong else s
+                self.go(ctl, 1.3)
+                self.arms = None
+                self.go(ctl, .5)
+
+    def test_the_visitor_wins(self):
+        ctl, r = self.says(sounds=["play_turn_1", "play_win_1"])
+        t0 = self.clock.t
+        self.player(ctl)
+        self.assertEqual((ctl.play.why, ctl.play.rounds), ("the visitor won", 3))
+        self.go(ctl, 6, lambda: ctl.state != "PLAY")
+        said = [c[0][0] for c in ctl.audio.play.call_args_list]
+        self.assertIn("play_turn_1", said)
+        self.assertEqual(said[-1], "play_win_1")
+        self.assertLess(self.clock.t - t0, 50)
+        self.assertEqual(self.poses(r)[-1], (0., 0., 0.))
+
+    def test_what_he_shows_is_what_he_waits_for(self):
+        ctl, r = self.says()
+        pl = ctl.play
+        for _ in range(20):
+            pl.length = 3
+            pl._show(self.clock.t)
+            self.assertTrue(all(a != b for a, b in zip(pl.seq, pl.seq[1:])))
+            shown = [w for k, w, _ in pl.q if k == "body"][1::2]
+            back = ["left" if q[0] < -.1 else "right" if q[0] > .1 else "up" for q in shown]
+            self.assertEqual(back, pl.seq)
+
+    def test_one_mistake_is_nothing_two_end_it(self):
+        ctl, r = self.says()
+        self.player(ctl, wrong=(2,))
+        self.assertEqual((ctl.play.why, ctl.play.misses), ("the visitor won", 1))
+        ctl, r = self.says()
+        self.player(ctl, wrong=(1, 2))
+        self.assertEqual(ctl.play.why, "two mistakes")
+        self.go(ctl, 6, lambda: ctl.state != "PLAY")
+        self.assertNotIn("no_1", [c[0][0] for c in ctl.audio.play.call_args_list])       # never as if he could not do it
+
+    def test_both_hands_one_after_the_other(self):
+        ctl, r = self.says()
+        pl = ctl.play
+        self.go(ctl, 10, lambda: pl.act_t is not None)
+        pl.seq = ["up"]
+        self.go(ctl, .7)
+        self.arms = "left"
+        self.go(ctl, .5)
+        self.arms = "up"
+        self.go(ctl, .8)
+        self.assertEqual((pl.misses, pl.rounds), (0, 1))
+
+    def test_no_answer(self):
+        ctl, r = self.says()
+        self.go(ctl, 30, lambda: ctl.state != "PLAY")
+        self.assertEqual(ctl.play.why, "no answer")
+        self.assertEqual(self.poses(r)[-1], (0., 0., 0.))
+
+
 class EndTest(PlayBase):
     def test_everything_ends_it(self):
         for how, state in (("stop", "STOPPED"), ("remote", "REMOTE"), ("joy", "MANUAL"), ("switch", None), ("warm", None), ("battery", None), ("room", None), ("name", "WAITING"),

@@ -1,6 +1,7 @@
 """Games with a visitor. Neo stays on the spot, only his body moves. Computes only; wander.py sends the poses and sounds.
 
 Copy me: he does what the arms of the person do, as in a mirror. A hand up: he leans to that side. Both: nose up.
+Neo says: after a few of those he turns it round. He shows one, then two, then three poses, the person repeats them with the hands.
 
 For his legs (the front right thigh gets hot first): every pose is short, there is a pause between two, a game has an end and then a rest.
 To the right he leans less, and with the nose up, so that the rear legs carry more."""
@@ -20,7 +21,7 @@ START_ROOM, ROOM = .8, .6                            # m around his middle: to b
 CHARGER_M, MIN_SOC, COOLER = 1.2, 30, 3.0            # not beside the charger, not with an empty battery, only this far (deg) below "hot"
 
 REST_S = 90.0                                        # after a game: walking about, or meeting people as usual
-INSTEAD = {"play_good": "happy"}                     # as long as that sound is not made. The others are left out
+INSTEAD = {"play_good": "happy", "play_win": "happy"}                     # as long as that sound is not made. The others are left out
 
 # (roll, pitch, yaw) in rad. Roll + is the right side down. Pitch - is nose up. Pitch and yaw come on top of how he looks at the person
 POSES = {"left": ((-.24, 0., 0.), (-.20, -.05, .10)),
@@ -50,10 +51,13 @@ class Switch:
 
 class Play:
     """step() -> list of ("body", pose) and ("say", kind)."""
-    MAX_S = 60.0                     # the whole of it
+    MAX_S = 75.0                     # the whole of it, both games
     HOLD_S, PAUSE_S = 2.5, .7        # a pose at most, and level again before the next one
     IDLE_S, GONE_S = 9.0, 3.0        # nobody does anything / nobody is there
     CLOSE_S = 1.0
+    COPIED = 3                       # so many poses copied, not all the same: then it is the other way round
+    ROUNDS, SHOW_S, TALK_S = 3, 1.0, 2.5
+    ANSWER_S, SURE_S = 7.0, .8       # for each pose / a wrong one counts when it is held this long
     TURN, TURN_EVERY = .25, 1.2      # rad his body turns after the person, s between two such turns
 
     def __init__(self, now, camera_up=0.0, rnd=random):
@@ -66,6 +70,7 @@ class Play:
         self.pose, self.pose_t = None, -1e9            # the sign he shows now, and since when
         self.done_sign = None                          # shown already: that hand has to come down first
         self.copied, self.last = [], {}
+        self.seq, self.hits, self.length, self.rounds, self.misses, self.ready = [], 0, 1, 0, 0, False
         self.q, self.until = [], now                   # steps to come: (kind, what, seconds)
         self.q = [("say", "play_start", 0.)] + self.invite()
 
@@ -81,6 +86,48 @@ class Play:
         """How he stands and looks at the person: nose down only a little, that would be weight on the front legs."""
         d = self.person[1] if self.person is not None else None
         return 0., min(.05, greet.lean(self.camera_up, d)) if d else 0., self.yaw
+
+    # ---- Neo says
+    def _show(self, now, steps=()):
+        """The next round: he shows it."""
+        self.seq = []
+        while len(self.seq) < self.length:
+            s = self.rnd.choice([q for q in POSES if self.seq[-1:] != [q]])       # never twice the same: that would look like one
+            self.seq.append(s)
+        self.hits, self.ready, self.act_t = 0, False, None
+        self.q = list(steps) + [("body", self.base(), .6)] + [q for s in self.seq for q in (("body", self.at(s, 0), self.SHOW_S), ("body", self.base(), .5))]
+
+    def _says(self, now, sign):
+        if self.act_t is None:                                       # he has shown it: now the person
+            self.act_t = now
+        if sign is None or not self.ready:
+            self.ready = self.ready or sign is None and self.signs.seen      # the hands have to come down between two
+            if now - self.act_t > self.ANSWER_S:
+                self.finish("no answer", now, self.bye())
+            return
+        want = self.seq[self.hits]
+        if sign != want and now - self.signs.since < self.SURE_S:    # the second hand may be on its way
+            return
+        self.ready, self.act_t = False, now
+        if sign != want:
+            self.misses += 1
+            if self.misses > 1:
+                self.finish("two mistakes", now, self.bye())
+            else:
+                r, p, y = self.base()
+                self._show(now, [("say", "play_again", 0.)] + [("body", (r, p, y + s * .22), .4) for s in (-1, 1, -1, 1)])      # shakes his head
+            return
+        self.hits += 1
+        r, p, y = self.at(sign, 0)
+        b = self.base()
+        self.q = [("body", tuple((u + v) / 2 for u, v in zip((r, p, y), b)), .35), ("body", b, .3)]       # a small nod to that side: right
+        if self.hits < len(self.seq):
+            return
+        self.rounds, self.length = self.rounds + 1, self.length + 1
+        if self.rounds >= self.ROUNDS:
+            self.finish("the visitor won", now, [("say", "play_win", 0.)] + self.cheer() + self.cheer())
+        else:
+            self._show(now, [("say", "play_good", 0.)] + self.cheer())
 
     def at(self, sign, n=None):
         """The pose for a sign. n: which one of them; else another one than last time."""
@@ -126,7 +173,7 @@ class Play:
         if self.phase == "end":
             self.phase = "over"
             return []
-        self._copy(now, sign)
+        (self._copy if self.phase == "copy" else self._says)(now, sign)
         return self._run(now)
 
     def bye(self):
@@ -150,6 +197,10 @@ class Play:
             self.pose, self.pose_t = sign, now
             self.q = [("body", self.at(sign), 0.)] + ([] if self.copied else [("say", "play_copy", 0.)])
             self.copied = self.copied + [sign]
+            return
+        if len(self.copied) >= self.COPIED and len(set(self.copied)) > 1 and sign is None:
+            self.phase, self.info = "says", "Neo says"
+            self._show(now, [("say", "play_turn", self.TALK_S)])
             return
         if now - self.act_t > self.IDLE_S:
             self.finish("nobody plays", now, self.bye() if self.copied else ())
