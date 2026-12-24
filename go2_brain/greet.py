@@ -62,6 +62,7 @@ class Greet:
     TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 3.8, 3.5, 40.0, 25.0, 2.0      # LOOK_S: "Men Neoyam, meni sigalla" (2.6 s) is over 3.5 s after the command
     FIRST_S = 2.0            # silent while looking who it is, at most: then the usual greeting
     OFF_S, PAW_S = 0.6, 5.0  # body level again before the wave; the wave itself: 4.7 s on 2026-12-23
+    PAW_WAIT, PAW_SEEN = 0.6, 2      # room for the paw is judged right before he lifts it: this many looks in a row say so, this much longer at most
     PAW_M = 0.7              # from the camera: nobody closer than this in front of the paw
     RECENT_S = 600.0         # somebody he knows is greeted again after this long; a raised hand always counts
     PET_S, PET_M = 8.0, 1.5  # he asked to be stroked: stands still while somebody is this close, this long at most
@@ -74,7 +75,7 @@ class Greet:
         self.phase, self.since, self.began = "turn", now, now
         self.info = "Hello there"
         self.asked, self.close_t = False, -1e9
-        self.paw = False
+        self.paw, self.room = False, 0
 
     def active(self):
         return self.phase != "done"
@@ -82,11 +83,8 @@ class Greet:
     def _go(self, phase, now):
         self.phase, self.since = phase, now
 
-    def _greets(self, now, say, lean):
-        """The greeting begins: with the paw, or leaning back only."""
-        if not self.paw:
-            self._go("look", now)
-            return "stop", lean, say
+    def _greets(self, now, say):
+        """The greeting begins. Paw or not is decided in "off"."""
         self._go("off", now)
         return "stop", (0.0, 0.0, 0.0), say
 
@@ -105,7 +103,7 @@ class Greet:
             if person is None or abs(person[0]) < math.radians(12) or t > self.TURN_S:
                 self.lean = lean(self.camera_up, person[1] if person is not None else None)
                 if not self.first:
-                    return self._greets(now, "hi", (0.0, self.lean, 0.0))
+                    return self._greets(now, "hi")
                 self._go("check", now)
                 return "stop", (0.0, self.lean, 0.0), None
             return (0.0, 0.0, math.copysign(self.TURN, person[0])), None, None
@@ -117,12 +115,17 @@ class Greet:
                 self.quiet = True
                 self._go("level", now)
                 return "stop", (0.0, 0.0, 0.0), "again"
-            return self._greets(now, "hi" if self.name is None else "hello", None)
+            return self._greets(now, "hi" if self.name is None else "hello")
         if self.phase == "off":
-            if t < self.OFF_S:
+            self.room = self.room + 1 if self.paw else 0
+            if t >= self.OFF_S and self.room >= self.PAW_SEEN:
+                self._go("paw", now)
+                return "stop", None, "paw"
+            if t < self.OFF_S + self.PAW_WAIT:
                 return "stop", None, None
-            self._go("paw", now)
-            return "stop", None, "paw"
+            self._go("look", now)                                  # without the paw
+            self.since -= t                                       # the sentence began back then
+            return "stop", (0.0, self.lean, 0.0), None
         if self.phase == "paw":
             if t < self.PAW_S:
                 return "stop", None, None

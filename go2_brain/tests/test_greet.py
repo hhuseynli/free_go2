@@ -107,9 +107,11 @@ class GreetTest(Base):
     def actions(self, r):
         return [c[0][0] for c in r.action.call_args_list if c[0][0] == "hello"]
 
-    def paw(self, prepare=None, code=0, room=2.):
+    def paw(self, prepare=None, code=0, room=2., front=2.):
         def more(ctl):
             ctl.robot.action, ctl._room = Mock(return_value=code), lambda: room
+            free = ctl._paw_free                                            # which way he wanders first is chance, and so is what stands in front of him then
+            ctl._paw_free = lambda near, obs: free(near, Mock(has_lidar=obs.has_lidar, clear=lambda a: front))
             if prepare is not None:
                 prepare(ctl)
         ctl, r = self.meet(0, prepare=more)
@@ -128,16 +130,32 @@ class GreetTest(Base):
         self.assertNotEqual(ctl.state, "GREET")
         self.assertEqual(self.actions(r), ["hello"])                        # once
 
+    def test_paw_is_decided_right_before_he_lifts_it(self):
+        def run(paw):
+            g, t, ev = greet.Greet(0., "near"), 0., []
+            while g.phase in ("turn", "off") and t < 5.:
+                g.paw = paw(t)
+                ev.append(g.step(t, (0., 1.2))[2])
+                t = round(t + .1, 1)
+            return [e for e in ev if e], g.phase, t
+        self.assertEqual(run(lambda t: t != 0.)[0], ["hi", "paw"])                    # one bad look when he begins
+        self.assertEqual(run(lambda t: t not in (.5, .6))[0], ["hi", "paw"])          # and at the end
+        self.assertEqual(run(lambda t: t < .5)[0], ["hi"])                           # somebody came close meanwhile
+        ev, phase, t = run(lambda t: round(t * 10) % 2 == 0)                         # never clear twice in a row
+        self.assertEqual((ev, phase), (["hi"], "look"))
+        self.assertLess(t, 1.5)
+
     def test_no_paw_when_it_is_not_safe(self):
         def warm(ctl):
             ctl.heat.state, ctl.heat.update = "warm", lambda *a: None
-        for kw in (dict(prepare=warm), dict(room=.3)):
+        for kw in (dict(prepare=warm), dict(room=.3), dict(front=.4)):
             ctl, r = self.paw(**kw)
             self.go(ctl, 30, lambda: ctl.state != "GREET")
             self.assertEqual(self.actions(r), [])
             self.assertTrue(self.sounds(ctl))                               # he greets all the same
         ctl, r = self.paw()
         obs = Mock(has_lidar=True, clear=lambda a: 3.)
+        del ctl._paw_free                                                   # the real one
         self.assertTrue(ctl._paw_free((0., 1.2), obs))
         self.assertFalse(ctl._paw_free((0., .5), obs))                      # somebody right in front of the paw
         obs.clear = lambda a: .4
