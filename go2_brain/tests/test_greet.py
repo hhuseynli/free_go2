@@ -119,6 +119,81 @@ class MetTest(unittest.TestCase):
         self.assertTrue(m.look(70., [(.4, 2., shirt((180, 90, 40)), "top")])[0] is None)
 
 
+RED, BLUE, GREEN = (40, 40, 190), (180, 90, 40), (60, 170, 50)
+
+
+class CameraPathTest(Base):
+    """Pictures -> camera_worker -> wander: somebody greeted already is recognised. No numbers made by hand in between."""
+    TOP, FRONT = {"mid": (260, 100, 380, 470), "side": (30, 100, 150, 470)}, {"mid": (880, 100, 1040, 700), "side": (300, 100, 460, 700)}
+
+    def picture(self, people, cams="both", kind=None, depth=1.7, lidar=2.3):
+        """people: [(place, colour of the clothes)] -> what the cameras tell wander.py about them."""
+        import types
+        from tests import test_sight
+        pts = np.array([[lidar, y] for y in np.linspace(-.3, 1.5, 40)])         # the LiDAR and the depth camera do not measure the same
+        at = [q for q, _ in people]
+        w = test_sight.worker([self.TOP[q] for q in at] if cams != "front" else [], [self.FRONT[q] for q in at] if cams != "top" else [], pts)
+        w.cam.depth_at_box = lambda d, b: depth
+        if kind is not None:
+            w.log, w.kinds = Mock(), Mock()
+            w.kinds.mark.return_value, w.kinds.is_robot.return_value = (0., None), False
+            w.kinds.judge.side_effect = lambda now, pose, q: [kind] * len(q)
+
+        def paint(shape, boxes):
+            img = np.random.RandomState(0).randint(0, 12, shape).astype(np.uint8)
+            for q, colour in people:
+                x1, y1, x2, y2 = boxes[q]
+                img[y1:y2, x1:x2] += np.array(colour, np.uint8)
+            return img
+        front, t = paint((1080, 1920, 3), self.FRONT), time.time()
+        w.front = types.SimpleNamespace(want=lambda: None, latest=lambda: (front, t))
+        w._process(paint((480, 640, 3), self.TOP), np.zeros((480, 640), np.float32), t, False)
+        return w.snap
+
+    def wait(self, ctl, t, secs, **kw):
+        """He looks at such pictures for a while -> after how many seconds he would greet, or None."""
+        for k in range(int(secs * 5)):
+            if ctl._spot(self.picture(**kw), t + k * .2) == "near":
+                return k * .2
+        return None
+
+    def greeted(self, **kw):
+        ctl, _ = self.world((0., 0., 0.))
+        snap = self.picture(**kw)
+        self.assertEqual(len(snap["persons"]), len(kw["people"]))                # one person in two cameras is one
+        self.assertIsNotNone(ctl.met.greeted(0., snap["wears"], ctl._guest(snap)))
+        ctl.spot.met(0.)
+        return ctl
+
+    def test_already_greeted_is_recognised_and_somebody_new_too(self):
+        for kind in (None, "person"):                                     # without and with telling robots apart
+            ctl = self.greeted(people=[("mid", RED)], kind=kind)
+            for cams in ("both", "top", "front"):
+                for place in ("mid", "side"):
+                    self.assertIsNone(self.wait(ctl, 100., 3., people=[(place, RED)], cams=cams, kind=kind), (cams, place, kind))
+                    ctl.spot.near_t = ctl.spot.new_t = None
+            self.assertLess(self.wait(ctl, 200., 4., people=[("mid", BLUE)], kind=kind), 2.)
+            ctl.spot.met(200.)
+            self.assertGreater(self.wait(ctl, 201., 20., people=[("side", GREEN)], kind=kind), 13.)      # sooner than a minute: only when he knows it is somebody else
+
+    def test_somebody_new_beside_somebody_greeted(self):
+        ctl = self.greeted(people=[("mid", RED)])
+        self.assertIsNotNone(self.wait(ctl, 100., 3., people=[("mid", RED), ("side", BLUE)]))
+        ctl.spot.near_t = ctl.spot.new_t = None
+        self.assertIsNone(self.wait(ctl, 120., 3., people=[("side", RED)]))
+
+    def test_every_person_has_colours_at_the_same_place(self):
+        for cams, n in (("both", 2), ("top", 1), ("front", 1)):
+            s = self.picture(people=[("mid", RED), ("side", BLUE)], cams=cams)
+            self.assertEqual(len(s["persons"]), 2)
+            for q in s["persons"]:
+                self.assertEqual(sum(w[:2] == q[:2] and w[2] is not None for w in s["wears"]), n, cams)
+
+    def test_a_robot_is_not_remembered_as_a_person(self):
+        s = self.picture(people=[("mid", RED)], kind="robot")
+        self.assertEqual((len(s["persons"]), s["wears"], s["guests"]), (1, [], []))
+
+
 class GreetTest(Base):
     def meet(self, up, result="success", taken=True, prepare=None):
         ctl, r = self.world((0., 0., 0.))

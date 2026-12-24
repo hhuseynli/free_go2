@@ -54,6 +54,13 @@ class ArmsTest(unittest.TestCase):
         self.assertIsNone(gestures.sign(gestures.read(p, 0.)))
         self.assertIsNone(gestures.read(body(UP, UP, size=4.), 0.))
 
+    def test_a_camera_that_sees_no_hand_does_not_cancel_the_other(self):
+        up, down, none = gestures.read(body("up"), 1.), gestures.read(body(), 1.), None
+        self.assertIs(gestures.join(down, up), up)                  # the upper camera sees shoulders, the hand is out of its picture
+        self.assertIs(gestures.join(up, down), up)
+        self.assertIs(gestures.join(none, down), down)
+        self.assertIs(gestures.join(down, none), down)
+
     def test_a_sign_is_held(self):
         s, t = gestures.Signs(), 0.
         see = lambda a, t: gestures.read(body(*ARMS[a]), t)  # noqa: E731

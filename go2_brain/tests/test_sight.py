@@ -111,6 +111,85 @@ class FrontTest(unittest.TestCase):
         self.assertAlmostEqual(d * math.tan(a), .5)
 
 
+def worker(top=(), front=(), pts=None, was=None, front_age=0.0):
+    """CameraWorker without cameras. top, front: boxes of the bodies each camera finds."""
+    W = camera_worker.CameraWorker
+    w = W.__new__(W)
+    kp = np.zeros((17, 3)); kp[:8, 2] = .9
+    w.cam, w.lock, w.tracking, w.viewers, w.seek, w._reset_req = Cam(45), mock.MagicMock(), False, 0, True, False
+    w.cam.points_ground = lambda d: np.zeros((0, 3), np.float32)
+    w.cam.depth_at_box = lambda d, b: None
+    w.watch_t, w._watched, w.det_ms, w._near_box, w.cam_x, w.front_t, w.front_people = -1e9, 0., 0., None, .3, 0., []
+    w.tracker = types.SimpleNamespace(state="WAIT", msg="")
+    w.scan, w.stand = lambda: pts, lambda: (0.0, sight.FRONT_H)
+    w.was = was or (lambda t: None)
+    t = time.time()
+    w.front = types.SimpleNamespace(want=lambda: None, latest=lambda: (np.zeros((1080, 1920, 3), np.uint8), t - front_age))
+    w.detector = lambda p: [dict(box=np.array(b, float), score=.9, kp=kp) for b in (front if p.shape[1] == 1920 else top)]
+    w.go = lambda: w._process(np.zeros((480, 640, 3), np.uint8), np.zeros((480, 640), np.float32), t, False) or w.snap
+    return w
+
+
+class JoinTest(unittest.TestCase):
+    def test_close_by_the_directions_differ_but_it_is_one(self):
+        self.assertEqual(len(sight.merge([(D(12), .7, 0)], [(D(-8), .9, 0)])), 1)
+
+    def test_two_in_one_line_are_two(self):
+        self.assertEqual(sight.merge([(0.0, 1.0, 0)], [(D(4), 3.5, 1), (0.0, 1.1, 0)]), [(0.0, 1.0, 0), (D(4), 3.5, 1)])
+
+    def test_two_side_by_side_are_two(self):
+        self.assertEqual(len(sight.merge([(D(10), 2.0, 0)], [(D(12), 2.1, 0), (D(-6), 2.0, 0)])), 2)
+
+    def test_each_adds_what_the_other_does_not_see(self):
+        self.assertEqual(sight.merge([(0.0, None, 1)], [(D(3), 1.6, 0)]), [(0.0, 1.6, 1)])
+        self.assertEqual(sight.merge([(0.0, 1.5, 0)], [(D(3), 1.6, 1)]), [(0.0, 1.5, 1)])
+
+    def test_legs_and_body_are_one(self):
+        self.assertEqual(len(sight.merge([(0.0, 1.5, 0)], [(0.0, 1.55, 0), (D(5), 1.6, 0)])), 1)
+        self.assertEqual(len(sight.merge([], [(0.0, 1.55, 0), (D(20), 1.6, 0)])), 2)
+
+    def test_from_here(self):
+        a, d = sight.from_here(0.0, 2.0, (0.0, 0.0, D(20)), .3)                        # he turned left: the person is on his right now
+        self.assertAlmostEqual(math.hypot(d + .3, d * math.tan(a)), 2.3, places=5)
+        self.assertAlmostEqual(math.atan2(d * math.tan(a), d + .3), D(-20), places=5)
+        self.assertAlmostEqual(sight.from_here(.1, None, (0.0, 0.0, D(20)), .3)[0], .1 - D(20))
+        self.assertIsNone(sight.from_here(0.0, 1.0, (0.0, 0.0, D(120)), .3))
+        self.assertIsNone(sight.step_between((0, 0, 0), (5, 0, 0)))                    # another map in between: that was no walk
+        p = sight.points_there(np.array([[1.0, 0.0]]), (0.5, 0.0, D(90)))
+        np.testing.assert_allclose(p, [[.5, 1.0]], atol=1e-9)
+
+    def test_he_turns_and_it_is_still_one_person(self):
+        """0.5 rad/s, a front picture half a second old: the person is 14 degrees further round in the picture of the depth camera."""
+        t0, yaw = time.time(), lambda t: (0.0, 0.0, 0.5 * (t - T))
+        T = t0 - .5
+        ahead = np.array([[2.3 * math.cos(q) - 0, 2.3 * math.sin(q)] for q in np.linspace(-.1, .1, 12)])       # LiDAR at the time of the front picture
+        turned = 0.5 * .5
+        c, s = math.cos(-turned), math.sin(-turned)
+        now = ahead @ np.array([[c, s], [-s, c]])                                                               # the LiDAR points he has now
+        w = worker(front=[(880, 100, 1040, 700)], pts=now, was=yaw, front_age=.5)
+        a, d, _ = w.go()["persons"][0]
+        self.assertAlmostEqual(math.degrees(math.atan2(d * math.tan(a), d + .3)), -14.3, delta=2)
+        w = worker(front=[(880, 100, 1040, 700)], pts=now, front_age=.5)                                        # without knowing that he turned: straight ahead, or a wrong distance
+        self.assertAlmostEqual(w.go()["persons"][0][0], 0.0, delta=.02)
+
+    def test_the_front_camera_tells_how_far(self):
+        pts = np.array([[2.3, y] for y in np.linspace(-.2, .2, 9)])
+        s = worker(top=[(260, 100, 380, 470)], front=[(880, 100, 1040, 700)], pts=pts).go()            # no depth in the picture that looks up
+        self.assertEqual(len(s["persons"]), 1)
+        self.assertAlmostEqual(s["near"][1], 2.08, delta=.05)
+        self.assertAlmostEqual(s["persons"][0][1], 2.08, delta=.05)
+
+    def test_old_front_people_are_dropped(self):
+        w = worker(front=[(880, 100, 1040, 700)], front_age=.7)
+        self.assertEqual(w.go()["persons"], [])
+
+    def test_the_app_gets_every_look(self):
+        """It asks less often than the pictures come: the last look of each camera stays in the snapshot."""
+        w = worker(front=[(880, 100, 1040, 700)], top=[(260, 100, 380, 470)])
+        a, b = w.go(), w.go()
+        self.assertEqual((a["front"]["t"], len(b["front"]["list"]), len(b["seen"]["list"])), (b["front"]["t"], 1, 1))
+
+
 class BothTest(unittest.TestCase):
     def test_each_person_once(self):
         top = [(0.0, 1.2, 0)]
@@ -129,14 +208,15 @@ class BothTest(unittest.TestCase):
         w.scan, w.stand = lambda: np.array([[3.3, y] for y in np.linspace(-.2, .2, 9)]), lambda: (0.0, sight.FRONT_H)
         t = time.time()
         w.front = types.SimpleNamespace(want=lambda: None, latest=lambda: (img, t))
-        w.detector = lambda p: [dict(box=np.array([880, 100, 1040, 700]), score=.9, kp=kp)] if p.shape[1] == 1920 else []
+        w.detector = mock.Mock(side_effect=lambda p: [dict(box=np.array([880, 100, 1040, 700]), score=.9, kp=kp)] if p.shape[1] == 1920 else [])
         w._process(np.zeros((480, 640, 3), np.uint8), np.zeros((480, 640), np.float32), t, False)
         self.assertAlmostEqual(w.snap["near"][1], 3.08, delta=.05)
         self.assertEqual(len(w.snap["persons"]), 1)
         self.assertEqual(len(w.snap["front"]["list"]), 1)
         self.assertEqual([(q[:2], q[3]) for q in w.snap["wears"]], [(w.snap["persons"][0][:2], "front")])      # whose colours they are
         w._process(np.zeros((480, 640, 3), np.uint8), np.zeros((480, 640), np.float32), t, False)
-        self.assertIsNone(w.snap["front"])                # the same picture is not counted twice
+        self.assertEqual(w.snap["front"]["t"], t)         # the same picture: scene.py does not count it twice
+        self.assertEqual(w.detector.call_args_list[-1][0][0].shape[1], 640)
         self.assertIsNotNone(w.snap["near"])              # but the person is still there
 
     def test_arms_from_the_camera_that_sees_them(self):

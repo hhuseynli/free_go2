@@ -36,6 +36,13 @@ def read(p, t):
     return out
 
 
+def join(top, front):
+    """The same person in both cameras. The one that looks up often sees shoulders but no hands: that is not "hands down" when the other one sees a hand."""
+    if top is None or front is None:
+        return front if top is None else top
+    return front if front["swing"] and not top["swing"] else top
+
+
 def sign(hands):
     return None if hands is None else "up" if hands["left"] and hands["right"] else "left" if hands["left"] else "right" if hands["right"] else None
 

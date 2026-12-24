@@ -56,6 +56,7 @@ import faults
 import heat
 import homing
 import life
+import memory
 import mapfind
 import measure
 import moods
@@ -66,6 +67,7 @@ import greet
 import hello
 import neo
 import play
+import robots
 import undock
 import work
 import walls
@@ -171,6 +173,8 @@ class Controller:
         self.map_saved_t = now
         self.pad = homing.Pad(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "dock.json"), self.log)
         self.walls = walls.Walls(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "walls.json"), fresh=getattr(args, "fresh_map", False))
+        self.things = memory.Memory(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "things.json"), self.log,
+                                    hold=lambda: self.map_pending, fresh=getattr(args, "fresh_map", False))      # for the picture in the app only
         self.home = None                   # homing.Homing while going back to the charger
         self.low_since = None
         self.low_tries = 0
@@ -233,6 +237,8 @@ class Controller:
         self.joined = None                 # the old map was taken back, but it has not charged there yet: can be undone
         if not getattr(args, "sim", False) and not getattr(args, "fresh_map", False):
             self._load_aside()
+        if not self.map_pending:           # no map from before: its things have no place either
+            self.things.lost(keep=False)
         self.trust = mapfind.Trust(self.grid if self.map_pending else None)      # notices when it is not where it thinks
         self.clear_map = False             # asked for in the app
         self.off_pad, self.up_since = False, None      # stood up from the charger by hand, or carried: lying somewhere else is not docked
@@ -266,13 +272,19 @@ class Controller:
         if not getattr(args, "no_camera", True):
             from camera_worker import CameraWorker
             self.cam = CameraWorker(args, self.log, sim=getattr(args, "sim", False), scan=lambda: self.scan_xy, stand=self._stand,
-                                    busy=lambda: self.dock_sens is not None and self.dock_sens.enabled.is_set())
+                                    busy=lambda: self.dock_sens is not None and self.dock_sens.enabled.is_set(), was=self._stood)
             if not self.cam.ok:
                 self.cam = None
-        self.scene, self.spotter, self.trace = Scene(), None, collections.deque(maxlen=80)
+        if self.cam is not None and not getattr(args, "sim", False):
+            try:
+                self.cam.kinds = robots.Kinds(self.log)      # who is a person and who a robot: for greeting, faces and the app only
+            except (OSError, ValueError, KeyError) as e:
+                self.log("Person or robot: not told apart, {!r}".format(e))
+        self.scene, self.spotter, self.trace = Scene(self.things), None, collections.deque(maxlen=80)
         if self.cam is not None and not getattr(args, "sim", False):
             from spotter import Spotter
-            self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, lambda t: self._was(t) or self.grid.pose, self.cam)
+            self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, self._stood, self.cam)
+            threading.Thread(target=self._keep_looking, name="things", daemon=True).start()
         threading.Thread(target=self._poll_motion_mode, daemon=True).start()
 
     # ------------------------------------------------------------ helpers
@@ -464,7 +476,7 @@ class Controller:
         elif pl is not None and pl.active():
             state, cmd, info = "PLAY", "stop", pl.info       # "stop": sent once, if he was moving
             self._play_step(pl, cam_snap, gen, now)
-        elif now < self.play_want and not lying and self._play_start((cam_snap or {}).get("near"), now, asked=True):
+        elif now < self.play_want and not lying and self._play_start(self._partner(cam_snap), now, asked=True):
             state, cmd, info = "PLAY", "stop", self.play.info
         elif meeting and now >= resume_at and view is not None and obs.has_lidar and self._waves(cam_snap, now):
             state, cmd, info = "PLAY", "stop", self.play.info
@@ -650,7 +662,6 @@ class Controller:
             old = copy.copy(self.grid)                 # clear() gives the grid new arrays, these stay
             self._set_aside(old)
             self.scene.clear()
-            self.walls.lost()
             self.grid.clear()
             self.lock_map.reset()
             self.pad.forget()
@@ -682,6 +693,7 @@ class Controller:
 
     def _set_aside(self, old):
         """The saved map does not fit. Keep it to look for, unless an older one that knows the charger is waiting."""
+        self._lost_places(keep=not (self.finder is not None and self.finder.pad is not None and self.pad.pose is None))
         try:
             if self.finder is not None and self.finder.pad is not None and self.pad.pose is None:
                 os.replace(MAP_FILE, os.path.join(MAP_DIR, time.strftime("old_%Y%m%d_%H%M%S.npz")))
@@ -693,6 +705,13 @@ class Controller:
             self.finder = mapfind.Finder(old, self.pad.pose)
         except Exception as e:  # noqa: BLE001
             print("old map not kept:", e, flush=True)
+
+    def _lost_places(self, keep):
+        """The lines and the things go with their map: it waits (keep), or it is thrown away and an older one waits on."""
+        self.things.lost(keep)
+        n = self.walls.lost(keep)
+        if n:
+            self.log("%d line%s he must not cross went with a map that is gone: draw them again" % (n, "" if n == 1 else "s"))
 
     def _stands(self):
         st = self.robot.state
@@ -716,7 +735,9 @@ class Controller:
         f, pad = self.finder, self.pad.pose
         if f is not None and f.pad is not None and pad is None:       # the older map knows the charger, this one is worth nothing
             self.finder = mapfind.Finder(f.grid, f.pad)
+            self._lost_places(keep=False)
         else:
+            self._lost_places(keep=True)
             old = self.trust.grid                                     # the copy from before
             self._drop_aside()
             try:
@@ -732,7 +753,6 @@ class Controller:
         self.gw.reset()
         self.pad.forget()
         self.scene.clear()
-        self.walls.lost()
         self.trust = mapfind.Trust()
         if going:
             with self.lock:
@@ -741,8 +761,10 @@ class Controller:
     def _take_apart(self, now):
         j = self.joined
         self.scene.clear()
-        self.walls.lost()                                             # all of them wait: which belong here is not known
+        self.walls.apart()
+        self.things.lost()                                            # all of them wait: what is not there is forgotten when he looks
         self._swap_map(j["new"], mapfind.inverse(j["T"]))
+        self.walls.save()
         self.pad.forget()
         self.joined, self.finder = None, j["finder"]
         self.finder.not_there(j["T"], now + 600.0)
@@ -767,6 +789,7 @@ class Controller:
         mapfind.merge(old, new, T)
         self._swap_map(old, T)
         self.walls.found()
+        self.things.found()
         self.pad.move(mapfind.apply(T, self.pad.pose) if self.pad.pose is not None else f.pad, pose[3])
         self.log("Found my place on the old map" + (": the charger is known again" if self.pad.pose is not None else ""))
         self.finder = None
@@ -785,6 +808,7 @@ class Controller:
         self.lock_map.reset()
         self.lock_map.fix = self.grid.fix = fix
         self.walls.move(T)
+        self.things.move(T)
         self.scene.clear()
         self.gw.reset()
 
@@ -810,7 +834,10 @@ class Controller:
                 self.walls.save()
                 if self.pad.pose is None:
                     self.pad.forget()
+            fresh = self.things.fresh
             self.grid.save(MAP_FILE)
+            if fresh or self.things.dirty:           # always those of this map, also after a power cut
+                self.things.save()
         except Exception as e:  # noqa: BLE001
             print("map not saved:", e, flush=True)
 
@@ -839,6 +866,34 @@ class Controller:
                 return a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1]), a[2] + k * d
         return None
 
+    def _stood(self, t):
+        """The same, for a picture from just now: where it stands."""
+        return self._was(t) or self.grid.pose
+
+    def _look_around(self, now):
+        last = self.cam.latest() if self.cam is not None else None
+        snap = last[0] if last is not None else None
+        if getattr(self.args, "sim", False) and hasattr(self.robot, "visitor"):
+            snap = self.robot.visitor()
+        return self.scene.look(now, self.grid, self.scan_xy, snap, getattr(self.args, "cam_x", 0.3), self.spotter.last if self.spotter is not None else None, self._was)
+
+    THINGS_S = 5.0                # nobody looks at the app: a look at the things around this often is enough
+    scene_t = -1e9                # the app asked for the picture of the room
+
+    def _keep_looking(self):
+        """So that he also knows the things he walks past while nobody has the app open. No motion, and nothing that moves him reads it."""
+        while True:
+            time.sleep(self.THINGS_S)
+            try:
+                now = time.monotonic()
+                if now - self.scene_t > 3.0 and self._stands() and not self.map_pending and self.grid.pose is not None:
+                    self.spotter.watch(1.0)
+                    self._look_around(now)
+                if self.things.due(now) and not self.map_pending:
+                    self.things.save()
+            except Exception as e:  # noqa: BLE001  a picture for the app: nothing else waits for it
+                self.log("Things: {!r}".format(e))
+
     def scene_json(self, have=0, me=False):
         """For the app: what is around Neo, Neo himself with his joints, his way. All in map metres. me: only himself, no camera work."""
         now = time.monotonic()
@@ -850,11 +905,8 @@ class Controller:
             self.cam.watch()
         if self.spotter is not None:
             self.spotter.watch()
-        pts = self.scan_xy
-        snap = self.cam.latest()[0] if self.cam is not None and self.cam.latest() is not None else None
-        if getattr(self.args, "sim", False) and hasattr(self.robot, "visitor"):
-            snap = self.robot.visitor()
-        pose = self.scene.look(now, self.grid, pts, snap, getattr(self.args, "cam_x", 0.3), self.spotter.last if self.spotter is not None else None, self._was)
+        self.scene_t = now
+        pose = self._look_around(now)
         out, h, g, pad = self.scene.json(have), self.home, self.gw, self.pad.pose
         path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None and self.state in ("WANDER", "LIFE") else None      # an old way is no way
         out.update(pose=None if pose is None else [round(float(v), 3) for v in pose[:3]], q=q, state=self.state,
@@ -871,6 +923,7 @@ class Controller:
         self.trust, self.home_wanted = mapfind.Trust(), False
         self.grid.clear()
         self.walls.clear()
+        self.things.clear()
         self.scene.clear()
         self.lock_map.reset()
         self.gw.reset()
@@ -1372,7 +1425,7 @@ class Controller:
     def _rest_step(self, cam_snap, gen, now):
         r = self.rest
         soc = getattr(self.robot, "battery", None)
-        someone = r.notice(now, (cam_snap.get("persons") or []) if cam_snap is not None else [])
+        someone = r.notice(now, self._guests(cam_snap, "maybe") if cam_snap is not None else [])
         wake = (now < self.hold_until or self.pending is not None or isinstance(soc, (int, float)) and soc < life.WAKE_SOC
                 or someone and now - self.spot.last > self.spot.AGAIN_S)
         if self.heat.state == "hot":
@@ -1568,8 +1621,26 @@ class Controller:
         return True
 
     # ------------------------------------------------------------ meeting people
+    @staticmethod
+    def _guests(cam_snap, key="guests"):
+        """The people to greet. Robots and dummies are not among them (robots.py), but they stay in "persons": he is careful with them all the same."""
+        return cam_snap.get(key, cam_snap.get("persons")) or []
+
+    @staticmethod
+    def _guest(cam_snap):
+        """(angle, distance) of the nearest person, never a robot."""
+        return cam_snap.get("guest", cam_snap.get("near")) if cam_snap is not None else None
+
+    @staticmethod
+    def _partner(cam_snap):
+        """(angle, distance) of the person he plays with, never a robot. Is somebody else closer than he moves his body for, a robot too: that one, then he keeps still."""
+        if cam_snap is None:
+            return None
+        near, guest = cam_snap.get("near"), cam_snap.get("guest", cam_snap.get("near"))
+        return near if guest is not None and near is not None and near[1] is not None and near[1] < play.PAW_M else guest
+
     def _spot(self, cam_snap, now):
-        persons, wears = cam_snap.get("persons") or [], cam_snap.get("wears")
+        persons, wears = self._guests(cam_snap), cam_snap.get("wears")
         if wears is None:                                        # nobody can be told apart (simulator)
             return self.spot.look(now, persons)
         self.met.look(now, wears)
@@ -1603,9 +1674,14 @@ class Controller:
         return True
 
     def _greet_step(self, gr, cam_snap, obs, view, pose, now):
-        near = cam_snap.get("near") if cam_snap is not None else None
+        near = self._guest(cam_snap)
         if cam_snap is not None and cam_snap.get("colours") is not None:
             self.colours = cam_snap["colours"]
+        if near is None and cam_snap is not None and cam_snap.get("only_robot") and gr.phase in ("turn", "check", "off", "look"):
+            self.log("That is a robot: no greeting")
+            self._greet_end(now)
+            self.spot.last = now - self.spot.AGAIN_S + 3.0        # a person who comes now does not have to wait
+            return "stop", gr.info, []
         if cam_snap is not None and cam_snap.get("wears") is not None and not gr.asked:       # who comes later has not heard it
             gr.person = self.met.greeted(now, cam_snap["wears"], near) or gr.person
         who = self.faces.answer() if self.faces is not None else None
@@ -1614,7 +1690,7 @@ class Controller:
             self.faces.ask()
             who = "wait"
         talking = self.audio is not None and gr.phase == "intro" and self.audio.status().get("playing") is True
-        gr.paw = self._paw_free(near, obs)
+        gr.paw = self._paw_free(self._partner(cam_snap), obs)
         raw, lean, event = gr.step(now, near, who=who, card=self.greet_card if now - self.card_said >= gr.LOOK_S else None, talking=talking)
         if event == "decide":
             self._decide(gr, who, now)
@@ -1640,7 +1716,7 @@ class Controller:
         if not gr.active():
             self._greet_end(now)
             if not gr.quiet:
-                self._play_start(near, now)
+                self._play_start(self._partner(cam_snap), now)
         if raw == "stop" or view is None:
             return "stop", gr.info, []
         cmd, notes = check_cmd(view, pose, raw, obs.xy)
@@ -1819,10 +1895,10 @@ class Controller:
                 self._spot(cam_snap, now)       # its clock runs on: a hand that is only raised does not wait twice
             return False
         met = now - self.spot.last <= self.spot.AGAIN_S
-        if now >= self.wave_rest and self._play_start(cam_snap.get("near"), now, wave=True):      # with the paw, or a wiggle while paw_rest lasts
+        if now >= self.wave_rest and self._play_start(self._partner(cam_snap), now, wave=True):      # with the paw, or a wiggle while paw_rest lasts
             self.wave_rest, self.play.met = now + play.WAVE_REST_S, met
             if not met:
-                self.met.forget(cam_snap.get("near"))            # waves again after a while: greeted again
+                self.met.forget(self._guest(cam_snap))            # waves again after a while: greeted again
             return True
         if met:
             self.spot.met(now)                                   # greeted a moment ago: waving on does not ask for the greeting again
@@ -1884,7 +1960,8 @@ class Controller:
     def _play_step(self, pl, cam_snap, gen, now):
         snap = cam_snap or {}
         pl.paw = pl.paw and self._room() >= DANCE_ROOM
-        for kind, what in pl.step(now, snap.get("near"), snap.get("hands")):
+        person = self._partner(cam_snap)
+        for kind, what in pl.step(now, person, snap.get("hands") if person is not None else None):      # the arms of a robot are no game
             if self.gen != gen:
                 return
             if kind == "say":
@@ -1974,6 +2051,8 @@ class Controller:
         out = {"ok": True, "command": cmd, "to_me": to_me}
         if not to_me:
             return out
+        if not called and getattr(self.cam, "kinds", None) is not None:      # not the button in the app: whoever calls him is a person
+            self.cam.kinds.name_heard(time.time())
         self.heard = (text if isinstance(text, str) else text[0])[:80] if cmd else ""       # only commands are kept, never what else people say
         self.log("Heard: " + self.heard + " -> " + cmd if cmd else "Heard my name, listening")
         if cmd is None:
@@ -2048,7 +2127,7 @@ class Controller:
             raw = cm.step(now, self.robot.yaw(), cam_snap.get("near"), speed, pose if mapped else None)
         if not cm.active():
             if cm.phase == "done":
-                self.met.forget(cam_snap.get("near"))            # who calls him is greeted again
+                self.met.forget(self._guest(cam_snap))            # who calls him is greeted again
             self._come_end(cm.result, ok=cm.phase == "done")
         if raw == "stop":
             return raw, cm.info, []
