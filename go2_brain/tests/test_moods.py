@@ -43,16 +43,16 @@ class SentencesTest(Base):
         return [c[0][0] for c in ctl.audio.play.call_args_list]
 
     def test_never_the_same_greeting_twice_in_a_row(self):
-        said = self.hear(["bark_1", "hi_neo", "hi_2", "hi_3"])
-        self.assertEqual(set(said), {"hi_neo", "hi_2", "hi_3"})
+        said = self.hear(["bark_1", "hi_pat_1", "hi_2", "hi_3"])
+        self.assertEqual(set(said), {"hi_pat_1", "hi_2", "hi_3"})
         self.assertTrue(all(a != b for a, b in zip(said, said[1:])))
-        self.assertEqual(set(self.hear(["bark_1", "hi_neo", "hello_x"])), {"hi_neo"})          # only the one of today
+        self.assertEqual(set(self.hear(["bark_1", "hi_pat_1", "hello_x"])), {"hi_pat_1"})          # only the one of today
 
     def test_by_the_time_of_the_day(self):
-        bank = ["bark_1", "hi_neo", "hi_morning_1", "hi_evening_1"]
+        bank = ["bark_1", "hi_pat_1", "hi_morning_1", "hi_evening_1"]
         for clock, extra in (("04:59", set()), ("05:00", {"hi_morning_1"}), ("10:59", {"hi_morning_1"}), ("11:00", set()), ("17:59", set()),
                              ("18:00", {"hi_evening_1"}), ("23:59", {"hi_evening_1"}), ("00:00", set())):
-            self.assertEqual(set(self.hear(bank, clock)), {"hi_neo"} | extra, clock)
+            self.assertEqual(set(self.hear(bank, clock)), {"hi_pat_1"} | extra, clock)
 
     def test_it_is_the_time_where_he_works(self):
         w = __import__("work").Work(None)
@@ -60,7 +60,7 @@ class SentencesTest(Base):
         self.assertFalse(moods.in_time("hi_evening_1", w.clock(11 * 3600)))                    # 15:00 here, 19:00 on his clock
 
     def test_no_card_sentence_no_bark(self):
-        self.assertEqual(self.hear(["bark_1", "hi_neo"], kind="card"), [])
+        self.assertEqual(self.hear(["bark_1", "hi_pat_1"], kind="card"), [])
         self.assertEqual(set(self.hear(["bark_1", "card_1", "card_2"], kind="card")), {"card_1", "card_2"})
 
 

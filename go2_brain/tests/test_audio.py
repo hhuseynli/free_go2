@@ -28,7 +28,7 @@ class Hub:
 class StreamTest(unittest.TestCase):
     def player(self, secs):
         d = tempfile.mkdtemp()
-        w = wave.open(os.path.join(d, "hi_neo.wav"), "wb")
+        w = wave.open(os.path.join(d, "hi_pat_1.wav"), "wb")
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(16000)
@@ -48,9 +48,9 @@ class StreamTest(unittest.TestCase):
         from greet import Greet
         p = self.player(Greet.LOOK_S - 1.0)
         p.tail = 1.5                                                   # as on the robot
-        p.play("hi_neo")
+        p.play("hi_pat_1")
         time.sleep(Greet.LOOK_S)
-        p.play("hi_neo")
+        p.play("hi_pat_1")
         time.sleep(p.max_age)
         self.assertEqual(p.status()["dropped"], 0)
         self.assertEqual(self.apis().count(ap.API_MEGA_ENTER), 2)
@@ -63,7 +63,7 @@ class StreamTest(unittest.TestCase):
 
     def test_own_sounds_are_streamed_to_the_end(self):
         p = self.player(.6)
-        self.assertTrue(p.play("hi_neo"))                              # the robot itself has never heard of it
+        self.assertTrue(p.play("hi_pat_1"))                              # the robot itself has never heard of it
         time.sleep(.2)
         self.assertTrue(p.status()["playing"])                        # the ears are shut meanwhile
         self.done(p)
@@ -75,25 +75,25 @@ class StreamTest(unittest.TestCase):
     def test_an_old_error_is_over_when_it_speaks_again(self):
         p = self.player(.1)
         self.hub.slow, self.hub.late = ap.API_MEGA_ENTER, 9
-        p.play("hi_neo")
+        p.play("hi_pat_1")
         self.done(p)
         self.assertIn("3104", p.status()["error"])
         self.hub.late = 0
-        p.play("hi_neo")
+        p.play("hi_pat_1")
         self.done(p)
         self.assertEqual(p.status()["error"], "")
 
     def test_stop_ends_it_and_the_next_one_plays(self):
         p = self.player(4.)
-        p.play("hi_neo")
+        p.play("hi_pat_1")
         time.sleep(.3)
-        p.play("hi_neo")                                               # waiting: goes too
+        p.play("hi_pat_1")                                               # waiting: goes too
         t = time.time()
         p.stop()
         self.done(p)
         self.assertLess(time.time() - t, 1.)
         self.assertEqual(self.apis().count(ap.API_MEGA_ENTER), 1)
-        p.play("hi_neo")
+        p.play("hi_pat_1")
         time.sleep(.3)
         self.assertEqual(self.apis().count(ap.API_MEGA_ENTER), 2)
         p.stop()
@@ -102,14 +102,14 @@ class StreamTest(unittest.TestCase):
         for api in (ap.API_MEGA_ENTER, ap.API_MEGA_EXIT):
             p = self.player(.2)
             self.hub.late, self.hub.slow = 1, api
-            p.play("hi_neo")
+            p.play("hi_pat_1")
             self.done(p)
             self.assertEqual((p.status()["failed"], self.apis().count(api)), (0, 2))
             self.assertIn(ap.API_MEGA_CHUNK, self.apis())
 
     def test_ours_need_no_place_on_the_robot(self):
         p = self.player(.2)
-        self.assertEqual(p.status()["names"], ["hi_neo", "theirs"])
+        self.assertEqual(p.status()["names"], ["hi_pat_1", "theirs"])
         self.assertNotIn(ap.API_UPLOAD, self.apis())
 
     def test_a_sound_only_the_robot_has(self):

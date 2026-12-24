@@ -15,9 +15,15 @@ sudo ./wifi_setup.sh                   # once, optional: lets the app change his
 ```
 
 Sounds: WAV files in `go2_brain/sounds/`. The start of the name decides when it is played: `bark hi happy no yes intro party yawn bye`, also
-`curious idle sit card` and `hello_<name>`. Several of a kind (`hi_neo.wav`, `hi_2.wav`) are mixed, never the same twice in a row. `hi_morning_...` only from 5 to 11
+`curious idle sit card` and `hello_<name>`. Several of a kind (`hi_pat_1.wav`, `hi_2.wav`) are mixed, never the same twice in a row. `hi_morning_...` only from 5 to 11
 o'clock, `hi_evening_...` from 18 to 24, by the time zone set with the working hours. `card_...`: said when a card is out and waits to be taken; silent without
-the file. Greetings and card sentences: at most 2.8 s. A changed sound needs a new file name.
+the file. Greetings and card sentences: at most 3.2 s. A changed sound needs a new file name.
+After `hi_pat_...` ("stroke me") he stands still 7 s longer before the card, so that people can come and do it (`PAT_S` in `greet.py`).
+
+**Login:** the app needs one password. Open the app right after the first start and choose it: until then nothing works but STOP, and whoever comes first
+chooses it. A phone stays logged in for half a year. STOP works without a login, also on the login page. Forgotten: `python3 login.py reset` on Neo, restart, choose a
+new one. More -> Login: change it (all other phones are out then) or log out. On the plain `http` address the password can be read by somebody who listens in on
+the Wi-Fi: better choose and type it on the `https` address (`/setup`).
 
 He greets the same stranger once in 15 minutes (told apart by the colours of the clothes, in memory only), somebody new 15 s after the last greeting at the
 earliest. A raised hand, waving or "come here" always counts.

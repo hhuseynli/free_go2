@@ -14,7 +14,7 @@ class GreetingIsNotCutTest(unittest.TestCase):
     def test_the_next_sound_waits_for_the_end_of_the_sentence(self):
         import os
         import wave
-        with wave.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sounds", "hi_neo.wav")) as w:
+        with wave.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sounds", "hi_pat_1.wav")) as w:
             self.assertEqual((w.getframerate(), w.getnchannels(), w.getsampwidth()), (16000, 1, 2))
             self.assertGreaterEqual(greet.Greet.LOOK_S, w.getnframes() / 16000 + 1.0)      # his speaker starts about 0.9 s late
 
@@ -26,6 +26,23 @@ class GreetingIsNotCutTest(unittest.TestCase):
         for f in glob.glob(d + "/hi_*.wav") + glob.glob(d + "/card_*.wav"):
             with wave.open(f) as w:
                 self.assertGreaterEqual(greet.Greet.LOOK_S, w.getnframes() / w.getframerate() + 1.0, f)
+
+
+class PatTest(unittest.TestCase):
+    def card_at(self, pat, paw):
+        g = greet.Greet(0., "near", want_card=True)
+        for i in range(400):
+            g.paw = paw
+            _, _, event = g.step(i * .1, (0., 1.2))
+            if event == "hi":
+                g.pat, said = pat, i * .1
+            if event == "card":
+                return i * .1 - said
+
+    def test_he_waits_for_a_hand_before_the_card(self):
+        for paw in (False, True):
+            self.assertAlmostEqual(self.card_at(True, paw) - self.card_at(False, paw), greet.Greet.PAT_S, delta=.11)
+            self.assertLess(self.card_at(True, paw), 16.)
 
 
 class SpotTest(unittest.TestCase):

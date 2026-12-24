@@ -29,3 +29,5 @@ go2_brain/work.json
 go2_brain/play.json
 # his last address in each Wi-Fi
 go2_brain/wifi_last.json*
+# password of the app, as a hash
+go2_brain/login.json*

@@ -603,7 +603,7 @@ class LearningTest(unittest.TestCase):
 class HelloTest(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.join(tempfile.mkdtemp(), "hello")
-        self.audio = Mock(files={"hi_neo": "x"})
+        self.audio = Mock(files={"hi_pat_1": "x"})
         self.said = []
 
         def speak(texts):
@@ -618,21 +618,21 @@ class HelloTest(unittest.TestCase):
         self.h.once()
         k, m = hello.key("Kamran bəy"), hello.key("Leyla xanım")
         self.assertEqual(self.said, [["Salam, Kamran bəy!", "Salam, Leyla xanım!"]])
-        self.assertEqual(set(self.audio.files), {"hi_neo", k, m})
+        self.assertEqual(set(self.audio.files), {"hi_pat_1", k, m})
         self.assertEqual(stat.S_IMODE(os.stat(self.h.path("Kamran bəy")).st_mode), 0o600)
-        others = ["people.json", "hello_leyla.wav", "hello_0123456789ab.wav.txt", "hi_neo.wav", "xhello_0123456789ab.wav"]
+        others = ["people.json", "hello_leyla.wav", "hello_0123456789ab.wav.txt", "hi_pat_1.wav", "xhello_0123456789ab.wav"]
         for f in others + ["hello_0123456789ab.wav.tmp"]:
             open(os.path.join(self.dir, f), "w").close()
         os.mkdir(os.path.join(self.dir, "hello_0123456789ab.wav"))
         self.h.want(["Leyla xanım"])
         self.h.once()
         self.assertEqual(sorted(os.listdir(self.dir)), sorted(others + ["hello_0123456789ab.wav", m + ".wav"]))
-        self.assertEqual((set(self.audio.files), len(self.said)), ({"hi_neo", m}, 1))             # not spoken again
+        self.assertEqual((set(self.audio.files), len(self.said)), ({"hi_pat_1", m}, 1))             # not spoken again
 
     def test_one_that_cannot_be_spoken_does_not_stop_the_others(self):
         self.h.want(["Bad", "Leyla xanım"])
         self.h.once()
-        self.assertEqual(set(self.audio.files), {"hi_neo", hello.key("Leyla xanım")})
+        self.assertEqual(set(self.audio.files), {"hi_pat_1", hello.key("Leyla xanım")})
 
     def test_without_the_speech_program(self):
         with self.assertRaises(OSError):

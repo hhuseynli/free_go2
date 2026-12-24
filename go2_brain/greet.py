@@ -156,13 +156,14 @@ class Greet:
     recent: names greeted a short while ago. They are left in peace ("again").
     paw: he lifts his front paw while he says it ("paw"). The caller sets it all along; the body is made level first, for the Go2's own wave.
     After "decide" the caller sets want_card and want_intro: by then it knows who it is."""
-    TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 3.8, 3.5, 40.0, 25.0, 2.0      # LOOK_S: "Men Neoyam, meni sigalla" (2.6 s) is over 3.5 s after the command
+    TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 4.2, 3.5, 40.0, 25.0, 2.0      # LOOK_S: the longest greeting (3.0 s) is over 3.9 s after the command
     FIRST_S = 2.0            # silent while looking who it is, at most: then the usual greeting
     OFF_S, PAW_S = 0.6, 5.0  # body level again before the wave; the wave itself: 4.7 s on 2026-12-23
     PAW_WAIT, PAW_SEEN = 0.6, 2      # room for the paw is judged right before he lifts it: this many looks in a row say so, this much longer at most
     PAW_M = 0.7              # from the camera: nobody closer than this in front of the paw
     RECENT_S = 600.0         # somebody he knows is greeted again after this long; a raised hand always counts
     PET_S, PET_M = 8.0, 1.5  # he asked to be stroked: stands still while somebody is this close, this long at most
+    PAT_S = 7.0              # he asked to be stroked: he stands still this much longer before the card, so that they can come and do it
     TURN = 0.5
 
     def __init__(self, now, why, want_card=False, camera_up=0.0, recent=(), first=False):
@@ -174,6 +175,7 @@ class Greet:
         self.asked, self.close_t = False, -1e9
         self.paw, self.room = False, 0
         self.person = None       # of Met: who he greets
+        self.pat = False         # set by the caller: the sentence he said asks to be stroked
 
     def active(self):
         return self.phase != "done"
@@ -231,7 +233,7 @@ class Greet:
             self.since -= self.LOOK_S - 1.0                       # he has said it already: up to the face, then on
             return "stop", (0.0, self.lean, 0.0), None
         if self.phase == "look":
-            if t < self.LOOK_S or who == "wait" and t < self.WHO_S:
+            if t < self.LOOK_S + (self.PAT_S if self.pat else 0.0) or who == "wait" and t < self.WHO_S:
                 return "stop", None, None
             if not self.asked:
                 self.asked = True

@@ -44,6 +44,7 @@ API_MEGA_ENTER, API_MEGA_EXIT, API_MEGA_CHUNK = 4001, 4002, 4003
 APIS = (API_LIST, API_PLAY, API_PAUSE, API_SET_MODE, API_GET_MODE, API_UPLOAD,
         API_MEGA_ENTER, API_MEGA_EXIT, API_MEGA_CHUNK)
 STATE_TOPIC = "rt/audiohub/player/state"
+RETIRED = {"hi_neo"}      # replaced sounds: the robot keeps them for ever, and an old file may still lie here ("sigalla" is "sigallayin" since 2026-12-24)
 # The robot's own player stops a stored clip after 0.3-1 s or is barely heard, at volume 6 and 10 (14 of 14, heard with its microphone, 2026-12-23).
 # Streamed, every sound came out in full (13 of 13). 16 kHz in few big pieces starts 1 s after the command instead of 2.2 s.
 SAY_RATE, SAY_CHUNK = 16000, 60000
@@ -273,7 +274,7 @@ class AudioPlayer:
         out = {}
         for it in data.get("audio_list", []):
             out.setdefault(str(it.get("CUSTOM_NAME", "")), str(it.get("UNIQUE_ID", "")))
-        return out
+        return {n: i for n, i in out.items() if n not in RETIRED}
 
     def _upload(self, name, path):
         data, dur = wav_bytes(path, self.rate)
@@ -291,7 +292,7 @@ class AudioPlayer:
         if self.bank_dir and os.path.isdir(self.bank_dir):
             for fn in os.listdir(self.bank_dir):
                 name, ext = os.path.splitext(fn)
-                if ext.lower() == ".wav":
+                if ext.lower() == ".wav" and name not in RETIRED:
                     try:
                         w = wave.open(os.path.join(self.bank_dir, fn))
                         self.durations[name] = w.getnframes() / float(w.getframerate())

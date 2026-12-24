@@ -16,9 +16,11 @@ async function call(path, data, ms = 4000) {           // -> answer, or null wit
   try {
     const r = await fetch(path, data === undefined ? { cache: "no-store", signal: c.signal }
       : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data), signal: c.signal });
+    if (r.status === 401 && !leaving) { leaving = true; location.href = "/login"; return null; }        // STOP never needs a login
     return await r.json();
   } catch (_) { return null; } finally { clearTimeout(h); }
 }
+let leaving = false;
 async function post(path, data) {
   const j = await call(path, data || {});
   if (!j) toast("No answer from Neo"); else if (!j.ok) toast(j.error || "That did not work");
@@ -416,3 +418,4 @@ addEventListener("blur", release); addEventListener("resize", () => { release();
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => { });
 show("home");
 poll();
+$("logout").onclick = async () => { const j = await call("/api/login", { out: true }); if (j && j.ok) { leaving = true; location.href = "/login"; } else toast("No answer from Neo"); };

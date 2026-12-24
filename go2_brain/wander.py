@@ -56,6 +56,7 @@ import faults
 import heat
 import homing
 import life
+import login
 import memory
 import mapfind
 import measure
@@ -259,6 +260,7 @@ class Controller:
         self.links = None                  # alerts.Links, set in main()
         self.alert_t, self.alert_since = 0.0, {}
         self.disp = None                   # Dispenser (card dispenser over Wi-Fi), set in main()
+        self.login = None                  # login.Login, set in main()
         self.wifi = None                   # wifi.Wifi: his own network, set in main()
         self.dock_sens = None              # dock.DockSensors (front camera), made on first use
         self.both = None                 # both.py: one picture out of two cameras
@@ -1702,7 +1704,7 @@ class Controller:
         elif event == "intro":
             self._bark("intro")
         elif event == "hi" or event == "hello" and not self._hello(gr.name):
-            self._bark("hi")
+            gr.pat = self._bark("hi") and self.said.get("hi", "").startswith("hi_pat")
         if event == "paw":
             self._paw(gr, now)
         if event == "happy":
@@ -2727,7 +2729,7 @@ class Controller:
 PHONE = {              # the phone app: only these files are served
     "/": ("phone/index.html", "text/html; charset=utf-8"), "/index.html": ("phone/index.html", "text/html; charset=utf-8"),
     "/classic": ("wander_ui.html", "text/html; charset=utf-8"),
-    "/setup": ("phone/setup.html", "text/html; charset=utf-8"),
+    "/setup": ("phone/setup.html", "text/html; charset=utf-8"), "/login": ("phone/login.html", "text/html; charset=utf-8"),
     "/app.css": ("phone/app.css", "text/css; charset=utf-8"), "/app.js": ("phone/app.js", "text/javascript; charset=utf-8"),
     "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("phone/manifest.webmanifest", "application/manifest+json"),
@@ -2760,8 +2762,14 @@ def serve(ctl, port, tls=None):
         def log_message(self, *a):
             pass
 
-        def _send(self, code, ctype, data):
+        def _inside(self):
+            """Logged in, or a program on Neo himself (ears.py). ctl.login is None only in tests and simulations."""
+            return ctl.login is None or self.client_address[0] == "127.0.0.1" or ctl.login.inside(self.headers.get("Cookie"))
+
+        def _send(self, code, ctype, data, cookie=None):
             self.send_response(code)
+            if cookie is not None:
+                self.send_header("Set-Cookie", login.cookie(cookie))
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -2770,7 +2778,12 @@ def serve(ctl, port, tls=None):
 
         def do_GET(self):
             file = PHONE.get(self.path.split("?")[0])
-            if file is not None:
+            if self.path.split("?")[0] == "/classic" and not self._inside():      # the old panel has no login page of its own
+                self.send_response(302)
+                self.send_header("Location", "/login")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            elif file is not None:                                  # the app's own files: nothing private in them
                 with open(os.path.join(HERE, file[0]), "rb") as f:
                     self._send(200, file[1], f.read())
             elif self.path == "/neo-ca.crt" and tls is not None:            # public: what a phone has to trust, see make_cert.sh
@@ -2779,6 +2792,10 @@ def serve(ctl, port, tls=None):
                         self._send(200, "application/x-x509-ca-cert", f.read())
                 except OSError:
                     self._send(404, "text/plain", b"Run ./make_cert.sh on the robot first")
+            elif self.path == "/api/login":
+                self._send(200, "application/json", json.dumps({"set": ctl.login is None or ctl.login.is_set(), "in": self._inside()}).encode())
+            elif not self._inside():                                # everything below: cameras, map, names, status
+                self._send(401, "application/json", b'{"ok": false, "error": "Please log in", "login": true}')
             elif self.path in ("/api/status", "/api/status?panel=1"):      # ?panel=1: panels opened before 2026-12-22
                 self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
             elif self.path == "/api/status?app=1":        # the phone, 4-5 times a second: without what only the old panel draws (76 of 80 KB)
@@ -2830,7 +2847,11 @@ def serve(ctl, port, tls=None):
                 self.close_connection = True      # some other web page open on that phone tries to drive the robot
                 self.send_error(403)
                 return
-            if not 0 <= n <= MOST.get(self.path, 100_000):
+            if self.path not in ("/api/login", "/api/stop") and not self._inside():       # STOP works for everybody
+                self.close_connection = True      # what was sent is not read
+                self._send(401, "application/json", b'{"ok": false, "error": "Please log in", "login": true}')
+                return
+            if not 0 <= n <= (4000 if self.path == "/api/login" else MOST.get(self.path, 100_000)):
                 self.close_connection = True
                 self.send_error(413)
                 return
@@ -2847,6 +2868,14 @@ def serve(ctl, port, tls=None):
                     body = {}
             except ValueError:
                 body = {}
+            if self.path == "/api/login":
+                res, token = ctl.login.ask(body, self.client_address[0], self.headers.get("Cookie")) if ctl.login is not None else ({"ok": True}, None)
+                self._send(200, "application/json", json.dumps(res).encode(), token)
+                return
+            if self.path == "/api/stop" and not self._inside():       # he stops, and tells nothing about himself
+                res = ctl.api("/api/stop", {})
+                self._send(200, "application/json", json.dumps({"ok": bool(res.get("ok"))}).encode())
+                return
             try:
                 res = ctl.api(self.path, body)
             except (TypeError, ValueError) as e:
@@ -2940,6 +2969,8 @@ def main():
         ctl.audio = AudioPlayer(args.iface, os.path.join(HERE, "sounds"), args.volume,
                                 log=ctl.log, dry_run=args.sim).start()
     if not args.sim:
+        ctl.login = login.Login(log=ctl.log)
+        ctl.log("Login: " + ("needed for the app" if ctl.login.is_set() else "NO PASSWORD YET. Open the app and choose one"))
         ctl.links = alerts.Links(args.stt, ctl.log)
     ctl.alerts = alerts.Alerts(None if args.sim else alerts.Push(log=ctl.log), ctl.log)
     if args.faces and not args.sim and ctl.cam is not None:
