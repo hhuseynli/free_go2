@@ -83,10 +83,11 @@ def face_of(img, kp, eyes=10.0, sure=.3):
 
 class One:
     """Somebody at a place, and what the looks said so far. + person, - robot."""
+    DOUBT_S = 2.5                    # not clear after so long in view: greeted anyway. A visitor who is ignored is worse than a greeted dummy (the user, 2026-12-24)
     HAND_S, SIGN_S = 0.65, 90.0      # longer than one picture of the front camera counts / long enough for a greeting with card and introduction
 
     def __init__(self, x, y, now):
-        self.x, self.y, self.t = x, y, now
+        self.x, self.y, self.t, self.since = x, y, now, now
         self.c, self.n, self.f, self.m = 0.0, 0, 0.0, 0            # mean and number of looks: every picture / the face
         self.kind, self.asked = None, -1e9
         self.up_t, self.wave, self.sign_t = None, gestures.Wave(), -1e9      # a hand is up since; when this one last did what only a person does
@@ -116,10 +117,13 @@ class One:
             self.sign_t = now
 
     def what(self, now):
-        return "person" if now - self.sign_t < self.SIGN_S or self.kind is None and self.up_t is not None else self.kind
+        if now - self.sign_t < self.SIGN_S or self.kind is None and (self.up_t is not None or self.t - self.since >= self.DOUBT_S):
+            return "person"
+        return self.kind
 
-    def again(self):
+    def again(self, now):
         """He comes back to it: what he sees now counts more than what he saw then. Somebody else may stand there."""
+        self.since = now
         self.n, self.m = min(self.n, 3), min(self.m, 1)
 
 
@@ -180,7 +184,7 @@ class Kinds:
                     o = One(x, y, now)
                     self.all.append(o)
                 elif now - o.t > 3.0:
-                    o.again()
+                    o.again(now)
                 k = 1.0 if people[i][1] is not None and now - o.t > .5 else .4
                 o.x, o.y, o.t = o.x + k * (x - o.x), o.y + k * (y - o.y), now
                 for q in people[i][2]:
