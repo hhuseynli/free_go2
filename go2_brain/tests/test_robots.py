@@ -49,8 +49,19 @@ class KindsTest(unittest.TestCase):
     def test_no_face_to_see(self):
         self.assertEqual(look(kinds(), 2, (-3.0, None)), "robot")
         self.assertEqual(look(kinds(), 2, (1.0, None)), "person")            # from behind, or with a mask: still greeted
-        self.assertIsNone(look(kinds(), 5, (-.5, None)))
-        self.assertIsNone(look(kinds(), 5, (None, None)))                    # only legs
+        for mark in ((-.5, None), (None, None)):                             # nothing clear, or only legs
+            self.assertIsNone(look(kinds(), 2, mark))
+            self.assertEqual(look(kinds(), 3, mark), "person")               # greeted anyway after a while
+
+    def test_doubt_never_overrules_what_he_knows(self):
+        k = kinds()
+        self.assertEqual(look(k, 6, (-3.0, None)), "robot")                  # long in view, but clear
+        k = kinds(-2.0)
+        self.assertEqual(look(k, 3, (-.5, None)), "person")
+        self.assertEqual(look(k, 3, (-.5, FACE), t0=3.0), "robot")           # he sees its face later: a greeting ends then
+        k = kinds()
+        look(k, 2, (-.5, None))
+        self.assertIsNone(k.judge(6.0, (0., 0., 0.), [(0.0, 1.5, [(-.5, None)])])[0])       # looked away: it counts from the start
 
     def test_a_robot_by_its_colour_with_the_face_of_a_person(self):
         k = kinds(3.0)
