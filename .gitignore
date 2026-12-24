@@ -27,3 +27,5 @@ go2_brain/showroom.env
 go2_brain/work.json
 # games switched on in the app
 go2_brain/play.json
+# his last address in each Wi-Fi
+go2_brain/wifi_last.json*
