@@ -113,6 +113,10 @@ class Login:
         password, new = body.get("password"), body.get("new")
         if not isinstance(password, str) or new is not None and not isinstance(new, str) or len(password) > MOST:
             return no("Type the password")
+        try:
+            password.encode("utf-8"), (new or "").encode("utf-8")
+        except UnicodeEncodeError:              # half a sign
+            return no("Type the password")
         fresh = password if not self.is_set() else new
         if fresh is not None and not LEAST <= len(fresh) <= MOST:
             return no("Take at least %d letters or numbers" % LEAST)
