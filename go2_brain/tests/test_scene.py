@@ -252,6 +252,24 @@ class SceneTest(unittest.TestCase):
         d = s.json(0)
         self.assertEqual((len(d["people"]), d["room"]["things"]), (1, []))
 
+    def test_both_cameras_one_person(self):
+        s, g = scene.Scene(), world(pose=(1.0, 2.0, 0.0))
+        up = []
+        for k in range(1, 25):                                             # the depth camera sees the raised hand, the front camera only legs
+            look = {"t": k * .2, "list": [(0.0, 1.6, True, None)]}
+            front = {"t": k // 2 * .4, "list": [(.05, 1.9, False, None), (-.5, 2.0, False, None)]}
+            s.look(k * .2, g, None, dict(t=k * .2 + (k % 3) * .06, seen=look, front=front))
+            up.append([p.get("hand") for p in s.json(0)["people"]])
+        self.assertEqual(up[-10:], [[True, False]] * 10)
+        s.look(20.0, g, None, dict(t=20.0, seen=look, front=front))         # an old look is no look
+        self.assertEqual(s.json(0)["people"], [])
+
+    def test_a_robot_is_shown_as_a_robot(self):
+        s, g = scene.Scene(), world(pose=(1.0, 2.0, 0.0))
+        for k in range(1, 9):
+            s.look(k * .2, g, None, dict(t=k, seen=[(0.0, 1.6, False, None if k > 5 else True), (.5, 1.6, False, False)]))
+        self.assertEqual([p.get("robot", False) for p in s.json(0)["people"]], [True, False])
+
     def test_a_plant_behind_a_sofa_is_not_on_it(self):
         n, sofa = scene.Names(), [dict(k="object", x=2.0, y=3.0, a=0.0, l=2.1, w=1.0, sure=True)]
         for k in (0.0, 1.0, 2.0):
@@ -310,7 +328,7 @@ class CameraTest(unittest.TestCase):
         w.watch()
         w._process(img, depth, 1.0, False)
         b = w.snap
-        self.assertEqual(len(b["seen"]), 1)
+        self.assertEqual(len(b["seen"]["list"]), 1)
         for k in set(a) - {"seen", "pts", "obs_xy"}:
             self.assertEqual(a[k], b[k], k)
 

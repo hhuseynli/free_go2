@@ -237,6 +237,52 @@ class RestartTest(unittest.TestCase):
         self.assertEqual(self.controller().walls.lines, c.walls.lines)       # a line drawn on the fresh map stays
         self.assertEqual(len([f for f in os.listdir(wander.MAP_DIR) if f.endswith("_walls.json")]), 1)
 
+    def thing(self, x, y):
+        return dict(k="table", legs=True, n=9, empty=0, look=-1e9, x=x, y=y, a=0., l=1., w=.6)
+
+    def test_lost_twice_lines_and_things_stay_with_their_own_map(self):
+        """The older map knows the charger and waits on. The new one is given up: its lines must not turn up on the older map in wrong numbers."""
+        for how in ("lost", "misfit"):
+            c = self.controller()
+            c.walls.add((1., 1., 0.)); c.things.things = [self.thing(1., 1.)]
+            self.misfit(c)
+            mine = list(c.walls.old)
+            self.assertEqual((len(mine), len(c.things.old)), (1, 1))
+            c.walls.add((9., 9., 0.)); c.things.things = [self.thing(9., 9.)]
+            if how == "lost":
+                c._lost(10.)
+            else:
+                world().save(wander.MAP_FILE)
+                self.misfit(c)
+            self.assertEqual((c.walls.lines, c.walls.old), ([], mine), how)
+            self.assertEqual((c.things.things, [t["x"] for t in c.things.old]), ([], [1.]), how)
+            c.reset_map()
+            self.assertEqual((c.walls.old, c.things.old), ([], []))
+            self.tearDown(); self.setUp()
+
+    def test_clear_map_forgets_the_things_also_after_a_restart(self):
+        c = self.controller()
+        c.things.things = [self.thing(1., 1.)]
+        c.things.save()
+        c.reset_map()
+        self.assertEqual(c.things.things, [])
+        with open(os.path.join(wander.MAP_DIR, "things.json")) as f:
+            self.assertEqual(json.load(f), {"things": [], "old": []})
+
+    def test_a_fresh_map_does_not_get_the_old_things_back(self):
+        old = self.controller()
+        old.things.things = [self.thing(5., 5.)]
+        old.things.save()
+        a = SimpleNamespace(sim=False, auto=False, speed=.3, manual_speed=.5, fresh_map=True, no_camera=True)
+        c = wander.Controller(a, Mock(motion_mode=Mock(return_value="?")))
+        self.assertEqual(c.things.things, [])
+        c.things.things, c.things.dirty = [self.thing(2., 2.)], True
+        self.assertFalse(c.things.due(1e9))                                  # not before the new map itself is on the disk
+        c.grid.__dict__.update(world().__dict__)
+        c._save_map()
+        self.assertEqual([t["x"] for t in self.controller().things.things], [2.])
+        self.assertEqual(len([f for f in os.listdir(wander.MAP_DIR) if f.endswith("_things.json")]), 1)
+
     def test_not_while_going_home(self):
         c = self.controller()
         self.misfit(c)

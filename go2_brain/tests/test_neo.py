@@ -315,6 +315,15 @@ class VoiceTest(Base):
         self.assertFalse(ctl.come.active())
         self.assertEqual(ctl.state, "STOPPED")
 
+    def test_who_calls_is_a_person(self):
+        ctl, r = self.world((0., 0., 0.))
+        ctl.cam = Mock()
+        ctl.voice("it is raining")
+        ctl.voice("Neo", called=True)                              # the button in the app: whoever holds the phone may be anywhere
+        ctl.cam.kinds.name_heard.assert_not_called()
+        ctl.voice("Neo")
+        ctl.cam.kinds.name_heard.assert_called_once()
+
     def test_camera_stays_with_one_person(self):
         w = CameraWorker.__new__(CameraWorker)
         w._near_box = None

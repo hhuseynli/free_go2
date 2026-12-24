@@ -11,6 +11,7 @@ class Walls:
     def __init__(self, path=None, fresh=False):
         """fresh: a new map is started. The lines on the disk belong to another one: put into the archive at the first save."""
         self.path, self.lines, self.old = path, [], []      # old: they belong to the map it is looking for (mapfind.py)
+        self.back = []                                      # lines that came with the old map when it was found
         self.t, self.fresh = -1e9, fresh
         if fresh:
             return
@@ -52,9 +53,17 @@ class Walls:
         self.t = -1e9
         self.save()
 
-    def lost(self):
-        """Another map from now on: these lines wait until the old one is found again."""
-        self.old, self.lines = self.old + self.lines, []
+    def lost(self, keep=True):
+        """Another map from now on. keep: these lines wait with the present map until it is found again. Otherwise that map was thrown away, an older one
+        and its lines wait on. Never both: each map has its own numbers. -> how many lines are gone"""
+        gone = self.old if keep else self.lines
+        self.old, self.lines = self.lines if keep else self.old, []
+        self._changed()
+        return len(gone)
+
+    def apart(self):
+        """found() was wrong: the lines of the old map wait again. Those drawn here stay, move() puts them back into the numbers from before."""
+        self.old, self.lines = [q for q in self.lines if q in self.back], [q for q in self.lines if q not in self.back]
         self._changed()
 
     def move(self, T):
@@ -63,7 +72,7 @@ class Walls:
         self.lines = [mapfind.apply(T, (q[0], q[1], 0.0))[:2] + mapfind.apply(T, (q[2], q[3], 0.0))[:2] for q in self.lines]
 
     def found(self):
-        self.lines, self.old = self.old + self.lines, []
+        self.lines, self.old, self.back = self.old + self.lines, [], self.old
         self._changed()
 
     def points(self):
