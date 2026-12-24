@@ -3,10 +3,10 @@ const $ = id => document.getElementById(id), body = document.body;
 const SAY = { WANDER: "Exploring the room", LIFE: "Out and about", REST: "Having a rest", SHOW: "Showing off", GREET: "Meeting somebody", COME: "Coming to you",
   FOLLOW: "Following somebody", DOCK: "Getting onto the charger", HOME: "Going back to the charger", MANUAL: "You are driving", REMOTE: "The remote is driving",
   ACTION: "Doing a trick", MEASURE: "Measuring", WAITING: "Waiting", STOPPED: "Standing still" };
-let st = null, okT = 0, sheetFor = null, seenAlert = +(store("alert") || 0), wake = null;
+let st = null, okT = 0, sheetFor = null, seenAlert = +(store("alert") || 0), readAlert = +(store("read") || 0), wake = null;
 
 function store(k, v) { try { if (v === undefined) return localStorage.getItem("neo." + k); localStorage.setItem("neo." + k, v); } catch (_) { return null; } }
-function toast(t) { const e = $("toast"); e.textContent = t; e.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => e.hidden = true, 3200); }
+function toast(t) { const e = $("toast"); e.textContent = t; e.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => e.hidden = true, Math.max(3200, 60 * t.length)); }
 function buzz(ms) { if (navigator.vibrate) navigator.vibrate(ms); }
 function text(e, t) { if (e.textContent !== t) e.textContent = t; }
 const online = () => performance.now() - okT < 1200;
@@ -53,26 +53,42 @@ const page = () => body.dataset.page;
 function sentence(s) {
   if (s.charging) return "Charging";
   if (s.state === "WAITING" && s.listening) return "Listening";
-  if (s.dock && s.dock.run && s.dock.run.phase === "docked") return "On the charger";
+  if (s.pad) return "On the charger";
+  if (s.state === "WAITING" && blind(s)) return "He cannot see";
   if ((s.state === "REST" || s.state === "SHOW") && s.info) return s.info;
   const q = window.twin && twin.d && twin.d.q;                        // his real knees: all four folded = he lies
-  if (q && ["STOPPED", "WAITING", "ACTION"].includes(s.state) && [2, 5, 8, 11].every(k => q[k] < -2.45)) return "Lying down";
+  if (["STOPPED", "WAITING", "ACTION"].includes(s.state) && (s.lying || q && [2, 5, 8, 11].every(k => q[k] < -2.45))) return "Lying down";
   return SAY[s.state] || s.state;
 }
-const own = s => ["WANDER", "LIFE", "MANUAL"].includes(s.state) || s.charging || /^Wandering is off/.test(s.info || "") ? "" : s.info;      // how the planner walks is for the old panel
+const own = s => ["WANDER", "LIFE", "MANUAL"].includes(s.state) || s.pad || blind(s) || s.info === "Cooling down" || /^Wandering is off/.test(s.info || "") ? "" : s.info;      // how the planner walks is for the old panel
+const blind = s => !s.lidar && !s.pad;                                 // on the charger the LiDAR is off on purpose
+const next = w => w.from + (w.now >= w.from ? " tomorrow" : "");
+function why(s) {                                                      // why he stands, and what gets him going
+  const w = s.work && s.work.mode === "auto" ? s.work : null, active = !!(s.dock && s.dock.run && s.dock.run.active);
+  if (s.remote || active) return "";
+  if (s.motors && s.motors.state === "hot") return "Cooling his legs. He needs at least 5 minutes";
+  if (s.pad) {
+    if (s.roam && !s.stay) return s.battery >= s.undock_soc ? "Gets up in a moment" : "Gets up by himself at " + s.undock_soc + "%";
+    return w && !w.inside ? "Off work until " + next(w) : w && (w.paused || w.parked) ? "Stays here until " + next(w) : "Stays here until you tap Let him live";
+  }
+  if (blind(s)) return s.state === "WAITING" ? "He stands still to be safe" : "He cannot see around him";
+  if (!w || s.state !== "STOPPED") return "";
+  return w.paused ? "Stopped until " + next(w) : !w.inside ? "Off work until " + next(w) : "Tap Let him live to start him";
+}
 function render(s) {
   st = s;
   const low = s.battery != null && s.battery <= 25 && !s.charging, busy = !!(s.home && s.home.active || s.dock && s.dock.run && s.dock.run.active), say = sentence(s);
-  const lying = !!(s.charging || s.state === "REST" && s.info === "Taking a nap" || say === "On the charger");
+  const lying = !!(s.charging || s.state === "REST" && s.info === "Taking a nap" || say === "On the charger" || say === "Lying down");
   if (window.twin) twin.st = { lying, info: s.info || "" };
   if (page() === "home" && online()) {
     const h = $("home");
     text($("say"), say); $("say").classList.toggle("long", say.length > 15);
-    const bits = [s.dry_run && "Test mode, he does not move", s.sim && "Simulation", !s.lidar && "No LiDAR data", low && "Battery is low", lying && !s.charging && "Wakes up when you say “Neo”", s.info !== say && own(s), s.mood && s.mood !== "calm" && "Feels " + s.mood].filter(Boolean);
-    text($("sub"), bits.slice(0, 2).join(". ") || (s.auto ? "Press GO to drive him yourself" : "")); $("live").hidden = !!(s.auto || s.roam || s.track || busy || s.remote);
+    const bad = (s.alerts || []).filter(a => a.urgent && !a.over && a.id > readAlert).pop(); $("sub").classList.toggle("warn", !!bad);
+    const bits = bad ? [bad.text] : [s.dry_run && "Test mode, he does not move", s.sim && "Simulation", why(s), low && "Battery is low", say === "Taking a nap" && "Wakes up when you say “Neo”", s.info !== say && own(s), s.mood && s.mood !== "calm" && "Feels " + s.mood].filter(Boolean);
+    text($("sub"), bits.slice(0, 2).join(". ") || (s.auto && !s.pad ? "Press GO to drive him yourself" : "")); $("live").hidden = !!(s.auto || s.roam && !s.stay || s.track || busy || s.remote);
     h.classList.toggle("low", low); h.classList.toggle("charging", !!s.charging); h.style.setProperty("--soc", s.battery == null ? 0 : s.battery);
     text($("bat"), s.battery == null ? "" : s.battery + "%"); $("bat").setAttribute("aria-label", "Battery " + (s.battery == null ? "unknown" : s.battery + "%"));
-    $("tHome").classList.toggle("on", busy); text($("tHome").lastElementChild, busy ? "Cancel" : "Charge"); $("tHome").disabled = !busy && (!s.home || !s.home.known || s.charging !== false);
+    $("tHome").classList.toggle("on", busy); text($("tHome").lastElementChild, busy ? "Cancel" : "Charge"); $("tHome").classList.toggle("why", !busy && !!noCharge(s));
   }
   if (page() === "card") renderCard(s);
   if (page() === "more") renderMore(s, busy);
@@ -83,61 +99,69 @@ function render(s) {
     $("chip").hidden = !back; if (back) text($("chip").firstElementChild, "Goes on in " + Math.ceil(s.resume_in) + " s");
     $("noguard").hidden = s.guard;
   }
-  if (page() === "map") { text($("mSay"), say); $("wUndo").disabled = !s.walls; $("mHome").classList.toggle("on", busy); $("mHome").disabled = !busy && (!s.home || !s.home.known || s.charging !== false); text($("mHome").lastElementChild, busy ? "Cancel" : "Go charge"); }
+  if (page() === "map") { text($("mSay"), say); $("wUndo").disabled = !s.walls; $("mHome").classList.toggle("on", busy); $("mHome").classList.toggle("why", !busy && !!noCharge(s)); text($("mHome").lastElementChild, busy ? "Cancel" : "Go charge"); }
   const last = (s.alerts || []).slice(-1)[0];
-  if (last && last.id !== seenAlert) { if (last.id > seenAlert) { toast(last.text); buzz([80, 60, 80]); if (page() !== "more") news(true); } seenAlert = last.id; store("alert", seenAlert); }
+  if (last && last.id < readAlert) { readAlert = 0; store("read", 0); }      // he was restarted: his alerts count from 1 again
+  if (last && last.id !== seenAlert) { const fresh = s.alerts.filter(a => a.id > seenAlert); if (fresh.length) { toast((fresh.filter(a => a.urgent && !a.over).pop() || last).text + (fresh.length > 1 ? " (and " + (fresh.length - 1) + " more)" : "")); buzz([80, 60, 80]); if (page() !== "more") news(true); } seenAlert = last.id; store("alert", seenAlert); }
   if (sheetFor) fillSheet();
 }
 function news(on) { $("toMore").classList.toggle("news", on); $("toMore").setAttribute("aria-label", on ? "More, new alert" : "More"); }
-const FAIL = { empty: "The dispenser is empty", exit_blocked: "Something is in front of the slot", unreachable: "The dispenser does not answer", timeout: "The dispenser did not finish", busy: "The dispenser is busy" };
+const FAIL = { empty: "The dispenser is empty", exit_blocked: "Something is in front of the slot", unreachable: "The dispenser does not answer", timeout: "The dispenser did not finish", busy: "The dispenser is busy", no_card_out: "A card is stuck. Open the dispenser and take it out" };
 function renderCard(s) {
   const c = s.card, p = c && c.phase, d = c && c.device || {}, L = c && c.last, on = !!(c && c.online), empty = d.cards_available === false;
   const [t, u, out] = !c ? ["No dispenser", "No card dispenser is connected", 105] : !on ? ["Dispenser is offline", "Is it switched on and in the Wi-Fi?", 105]
     : p === "waiting_take" ? ["Take a card", "He waits until somebody takes it", 0] : p !== "idle" ? ["Here it comes", "One moment", 45]
-    : L && L.result && L.result !== "success" ? ["That did not work", FAIL[L.result] || String(L.result), 105] : empty ? ["No cards left", "Fill the dispenser", 105]
+    : L && L.result && L.result !== "success" ? ["That did not work", FAIL[L.result] || "The dispenser has a problem (" + L.result + ")", 105] : empty ? ["No cards left", "Fill the dispenser", 105]
     : L && L.taken === true ? ["Card taken", "Ready for the next one", 60] : L && L.taken === false ? ["Nobody took it", "The card may still be in the slot", 0] : ["Give a card", "Ready", 60];
   text($("cSay"), t); $("cSay").classList.toggle("long", t.length > 15); text($("cSub"), u); $("card").classList.toggle("off", !on || empty); $("card").style.setProperty("--out", out + "%"); $("cMore").disabled = !on || p !== "idle" || empty;
 }
 function renderAlerts(s) {
-  const a = (s.alerts || []).slice(-15).reverse(), key = a.map(q => q.id).join() + (s.push_key ? 1 : 0), box = $("alerts");
+  const rank = q => q.over ? 2 : q.urgent ? 0 : 1, a = (s.alerts || []).slice(-15).reverse().sort((x, y) => rank(x) - rank(y)), key = a.map(q => q.id + (q.over ? "o" : "")).join() + (s.push_key ? 1 : 0), box = $("alerts");
   if (box.dataset.key !== key) {
     box.dataset.key = key; box.textContent = "";
     if (!a.length) { const p = document.createElement("p"); p.className = "mut"; p.textContent = "Nothing to report"; box.append(p); }
-    for (const q of a) { const d = document.createElement("div"), b = document.createElement("span"), t = document.createElement("time"); d.className = "alert" + (q.urgent ? " urgent" : ""); b.textContent = q.text;
-      t.textContent = new Date(q.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); d.append(b, t); box.append(d); }
+    for (const q of a) { const d = document.createElement("div"), b = document.createElement("span"), t = document.createElement("time"); d.className = "alert" + (q.over ? " over" : q.urgent ? " urgent" : ""); b.textContent = q.text;
+      t.textContent = new Date(q.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + (q.over ? ", solved" : ""); d.append(b, t); box.append(d); }
   }
   const on = !!s.push_key && store("push") === s.push_key; $("push").hidden = !s.push_key || on; $("pushTest").hidden = !on;
 }
+function placeAlerts() {                                               // on top while something is wrong. Only when the page opens: nothing jumps under a finger
+  const a = st && st.alerts || []; if (a.some(q => !q.over)) $("more").querySelector("h1").after($("news")); else $("work").after($("news"));
+  if (a.length) { readAlert = a[a.length - 1].id; store("read", readAlert); }
+}
 const line = (id, name, sub) => { const t = $(id).querySelector(".tx"); text(t.firstElementChild, name); if (sub !== undefined) text(t.lastElementChild, sub); };
 let sliding = 0;
-function renderWork(w) {
+function renderWork(s) {
+  const w = s.work;
   $("work").hidden = !w; if (!w) return;
   document.querySelectorAll("#wMode button").forEach(b => { const on = b.dataset.m === w.mode; b.classList.toggle("on", on); b.setAttribute("aria-checked", on); });
   $("wHours").hidden = w.mode !== "auto";
   for (const [id, k] of [["wFrom", "from"], ["wTo", "to"]]) if ($("wSave").hidden) $(id).value = w[k];
-  text($("wInfo"), w.mode !== "auto" ? "He only walks when somebody tells him to" : w.parked && w.inside ? "Sent to the charger. He starts again at " + w.from + ", or when you tap Let him live" : w.paused ? "Paused by STOP. He starts again at " + w.from + ", or when you tap Let him live"
-    : w.inside ? "Working until " + w.to + ". He charges in between when the battery is low" : "Off work until " + w.from);
+  text($("wInfo"), w.mode !== "auto" ? "He only walks when somebody tells him to" : w.parked && w.inside ? "Sent to the charger. He starts again at " + next(w) + ", or when you tap Let him live"
+    : w.paused ? s.pad ? "Paused by STOP. He starts again at " + next(w) + ", or when you tap Let him live" : "Paused by STOP. Tap Let him live to go on. By himself he only starts from the charger, at " + next(w)
+    : w.inside && !s.roam && !s.pad ? "Working hours are on, but by himself he only starts from the charger. Tap Let him live to start him here" : w.inside ? "Working until " + w.to + ". He charges in between when the battery is low" : "Off work until " + next(w));
 }
 const work = b => post("/api/work", { tz: -new Date().getTimezoneOffset(), ...b });       // the robot's own clock is set to another country
 document.querySelectorAll("#wMode button").forEach(b => b.onclick = () => {
   if (b.dataset.m !== "auto") return work({ mode: "manual" });
-  if (confirm("Automatic: Neo gets off the charger and walks around by himself during working hours, every day, also when nobody is next to him. Is his area free of cars, stairs and cables?")) work({ mode: "auto" });
+  ask("Switch to Automatic? Neo gets off the charger and walks around by himself during working hours, every day, also when nobody is next to him. Is his area free of cars, stairs and cables?", "Switch on", () => work({ mode: "auto" }));
 });
 $("wFrom").oninput = $("wTo").oninput = () => { $("wSave").hidden = false; };              // both times together: one alone can mean "now"
-$("wSave").onclick = async () => { const from = $("wFrom").value, to = $("wTo").value; if (from && to && await work({ from, to })) $("wSave").hidden = true; };
+$("wSave").onclick = async () => { const from = $("wFrom").value, to = $("wTo").value; if (!from || !to) return; const j = await work({ from, to }); if (j && j.ok) $("wSave").hidden = true; };
 function renderMore(s, busy) {
-  renderAlerts(s); renderWork(s.work); $("sLive").checked = !!(s.auto || s.roam);
+  renderAlerts(s); renderWork(s); $("sLive").checked = !!(s.auto || s.roam && !s.stay);
   if (performance.now() - sliding > 1500) for (const [r, v, k] of [["sAuto", "vAuto", "auto_speed"], ["sMan", "vMan", "manual_speed"]]) { $(r).max = s.max_speed; $(r).value = s[k]; text($(v), s[k].toFixed(2) + " m/s"); }
   $("guard").checked = s.guard; $("camobs").checked = s.cam_obs;
   const c = s.cam, run = s.dock && s.dock.run, docking = !!(run && run.active);
-  $("track").disabled = !(c && c.detector); $("track").classList.toggle("on", s.track); line("track", s.track ? "Stop following" : "Follow a person", s.track ? "He walks after somebody now" : c && c.detector ? "Whoever raises a hand" : "Needs the depth camera and its model");
+  $("track").disabled = !(c && c.detector); $("track").classList.toggle("on", s.track); line("track", s.track ? "Stop following" : "Follow a person", s.track ? "He walks after somebody now" : c && c.detector ? "Whoever raises a hand" : "His camera is off");
   $("undock").hidden = !(s.charging || run && run.phase === "docked");
-  text($("dockInfo"), (run ? docking ? run.info : run.result || run.phase : "Place Neo about 1.5 m in front of the tag, with room to turn.") + (s.battery_ma == null ? "" : " · " + (s.battery_ma / 1000).toFixed(1) + " A"));
-  $("dock").disabled = !docking && (busy || s.charging !== false || !!s.sim); line("dock", docking ? "Abort docking" : "Dock from here");
+  text($("dockInfo"), (run ? docking ? run.info : run.result || run.phase : "Place Neo about 1.5 m in front of the tag, with room to turn."));
+  $("dock").disabled = !docking && (busy || s.charging !== false || !!s.sim); line("dock", docking ? "Cancel docking" : "Dock from here", docking ? "" : s.pad ? "He is on the charger already" : busy ? "He is busy with the charger" : s.charging == null ? "No battery data yet" : "");
   $("shadow").disabled = docking || !!s.sim; line("shadow", s.dock && s.dock.shadow ? "Hide the dock tag" : "Show the dock tag");
   line("measure", s.measure && s.measure.active ? "Stop measuring" : "Measure how he moves", s.measure && s.measure.active ? s.measure.text : "Takes about 4 minutes");
   const L = s.links || {}, yn = v => v == null ? "unknown" : v ? "yes" : "no";
   const rows = [["State", s.state], ["LiDAR points", s.lidar || "none"], ["Free ahead", s.front == null ? "unknown" : s.front + " m"], ["Depth camera", !c ? "none" : c.fps + " fps, " + (c.people || 0) + " people"],
+    ["Warmest leg motor", s.motors && s.motors.max != null ? s.motors.name + ", " + s.motors.max + " °C" : "unknown"], ["Battery current", s.battery_ma == null ? "unknown" : (s.battery_ma / 1000).toFixed(1) + " A"],
     ["Internet", yn(L.internet)], ["Speech server", L.stt == null ? "not set up" : yn(L.stt)], ["Card dispenser", s.card ? (s.card.online ? "online" : "offline") : "none"], ["Command", s.cmd.map(v => v.toFixed(2)).join(" / ")],
     ["Motion service", s.motion_mode || "unknown"], ["Loop", s.loop_ms + " ms"]];
   const dl = $("diag"); if (dl.childElementCount !== rows.length * 2) { dl.textContent = ""; for (const r of rows) dl.append(document.createElement("dt"), document.createElement("dd")); }
@@ -145,48 +169,11 @@ function renderMore(s, busy) {
   text($("events"), (s.events || []).slice().reverse().join("\n"));
 }
 
-// ---------------------------------------------------------------- people he knows
-let folk = null, editing = null, folkT = 0;
-async function people() {
-  clearTimeout(folkT);
-  if (page() !== "more" || document.hidden) return;
-  const j = await call("/api/people"); if (j) { folk = j; drawPeople(); }
-  folkT = setTimeout(people, folk && folk.job && folk.job.state === "look" ? 500 : 4000);
-}
-function drawPeople() {
-  const list = $("pList"), job = folk.job, busy = !!job && job.state === "look", key = JSON.stringify([folk.on, folk.people]);
-  if (list.dataset.key !== key) {
-    list.dataset.key = key; list.textContent = "";
-    for (const p of folk.people) {
-      const r = document.createElement("div"), t = document.createElement("span"), b = document.createElement("b"), s = document.createElement("small"), e = document.createElement("button"), x = document.createElement("button");
-      r.className = "row"; t.className = "tx"; b.textContent = p.name; s.textContent = [p.note, "agreed " + p.consent].filter(Boolean).join(", ");
-      e.textContent = "Edit"; e.setAttribute("aria-label", "Edit " + p.name); e.onclick = () => personForm(p);
-      x.textContent = "Remove"; x.setAttribute("aria-label", "Remove " + p.name);
-      x.onclick = async () => { if (confirm("Remove " + p.name + "? Neo forgets the face.")) { await post("/api/people", { do: "remove", name: p.name }); people(); } };
-      t.append(b, s); if (p.photo) { const i = document.createElement("img"); i.src = "data:image/jpeg;base64," + p.photo; i.alt = ""; r.append(i); } r.append(t, e, x); list.append(r);
-    }
-  }
-  text($("pInfo"), !folk.on ? "Face recognition is not set up on the robot" : busy ? "Look at Neo and turn your head a little, " + job.name + ": " + job.got + " of " + job.of
-    : job ? job.text : folk.people.length ? "" : "Nobody yet");
-  const form = !$("pForm").hidden; $("pAdd").hidden = !folk.on || form && !busy;
-  line("pAdd", busy ? "Stop" : "Add somebody", busy ? "Nothing is stored then" : "They stand 1 to 1.5 m in front of his nose");
-}
-function personForm(p) {                                 // null: somebody new
-  editing = p; $("pForm").hidden = false; $("pName").value = p ? p.name : ""; $("pNote").value = p ? p.note : ""; $("pOk").checked = $("pPhoto").checked = false; $("pAgree").hidden = $("pPhotoRow").hidden = !!p; $("pAdd").hidden = true; $("pName").focus();
-}
-$("pAdd").onclick = async () => { if (folk && folk.job && folk.job.state === "look") { await post("/api/people", { do: "cancel" }); people(); } else personForm(null); };
-$("pCancel").onclick = () => { $("pForm").hidden = true; if (folk) drawPeople(); };
-$("pForm").onsubmit = async e => {
-  e.preventDefault();
-  const name = $("pName").value, note = $("pNote").value, j = await post("/api/people", editing ? { do: "edit", name: editing.name, new: name, note } : { do: "add", name, note, consent: $("pOk").checked, photo: $("pPhoto").checked });
-  if (j && j.ok) { $("pForm").hidden = true; document.activeElement.blur(); }
-  people();
-};
-
 // ---------------------------------------------------------------- pages and views
 function show(p) {
   release(); talkEnd(); closeSheet(); body.dataset.page = p; $("control").style.display = "";
-  if (p === "more") { news(false); $("more").scrollTop = 0; people(); }
+  if (p === "more") { $("eng").open = false; placeAlerts(); news(false); $("more").scrollTop = 0; }
+  if (p === "more" || p === "faces") people();              // faces.js
   if (p === "talk") talkPage();
   views(); keepAwake(); if (st) render(st); connection();
 }
@@ -278,30 +265,51 @@ $("stop").onclick = e => { if (e.detail === 0) stop(); };          // keyboard a
 const busyNow = () => st && (st.home && st.home.active || st.dock && st.dock.run && st.dock.run.active);
 const act = n => () => post("/api/action", { name: n });
 const MENU = {
-  Neo: () => [["Tricks"], ["Hello", act("hello")], ["Stretch", act("stretch")], ["Heart", act("heart")], ...(st.demo_gestures ? [["Dance", () => confirm("Is there 1 m of free space all around Neo?") && act("dance")()]] : []), ["Party", party], ["Lie down", act("sit")], ["Stand up", act("stand")], ...(st.charging ? [["Get off the charger", getOff]] : []),
-    ["Give card", card, false, !(st.card && st.card.online)],
-    ["Who leads"], ["You drive", () => post("/api/auto", { on: false }), !st.auto && !st.track], ["Let him live", () => post("/api/auto", { on: true }), st.auto], ["Follow", follow, st.track, !(st.cam && st.cam.detector)],
-    [busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), !busyNow() && (!st.home || !st.home.known)],
-    ...(st.audio && st.audio.names && st.audio.names.length ? [["Sounds"]] : []), ...((st.audio && st.audio.names) || []).map(n => [n[0].toUpperCase() + n.slice(1).replace(/_/g, " "), () => post("/api/sound", { name: n })])] };
+  Neo: () => [["Tricks"], ["Hello", act("hello")], ["Stretch", act("stretch")], ["Heart", act("heart")], ...(st.demo_gestures ? [["Dance", () => ask("Dance? He needs 1 m of free space all around him.", "Dance", act("dance"))]] : []), ["Party", party], ["Lie down", act("sit")], ["Stand up", act("stand")], ...(st.charging ? [["Get off the charger", getOff]] : []),
+    ["Give card", card, false, st.card && st.card.online ? "" : "The card dispenser does not answer"],
+    ["Who leads"], ["You drive", () => post("/api/auto", { on: false }), !st.auto && !st.track], ["Let him live", () => post("/api/auto", { on: true }), st.auto], ["Follow", follow, st.track, st.cam && st.cam.detector ? "" : "His camera is off, so he cannot follow"],
+    [busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), busyNow() ? "" : noCharge(st)]] };
 function fillSheet() {
   const items = MENU[sheetFor](), blocked = busyNow(), key = sheetFor + blocked + JSON.stringify(items.map(i => [i[0], !!i[2], !!i[3]])), e = $("sheet");
   if (e.dataset.key === key) return;
   e.dataset.key = key; e.textContent = ""; let part = "";
   for (const [n, f, on, off] of items) {
     if (!f) { part = n; const h = document.createElement("h3"); h.textContent = n === "Tricks" && blocked ? "Busy with the charger: cancel that first" : n; e.append(h); continue; }
-    const b = document.createElement("button"); b.textContent = n; b.className = on ? "on" : ""; b.disabled = !!off || blocked && part === "Tricks"; b.onclick = () => { closeSheet(); f(); }; e.append(b); }
+    const b = document.createElement("button"); b.textContent = n; b.className = on ? "on" : off ? "why" : ""; b.disabled = blocked && part === "Tricks"; b.onclick = () => { closeSheet(); if (off) toast(off); else f(); }; e.append(b); }
 }
-function openSheet(n) { if (!st) return; release(); sheetFor = n; $("sheet").dataset.key = ""; fillSheet(); $("sheet").hidden = $("shade").hidden = false; }
-function closeSheet() { sheetFor = null; $("sheet").hidden = $("shade").hidden = true; }
+function openSheet(n) { if (!st) return; release(); closeSheet(); sheetFor = n; $("sheet").dataset.key = ""; fillSheet(); $("sheet").hidden = $("shade").hidden = false; }
+// A question instead of confirm(): that one freezes the page, and STOP with it. STOP, another page or a tap beside it: the answer is no, and yes does nothing any more.
+let asking = null, askedFrom = null;
+function ask(q, yes, f) {
+  release(); closeSheet();
+  const me = asking = { t: performance.now() }, e = $("sheet"), p = document.createElement("p"), n = document.createElement("button"), y = document.createElement("button");
+  askedFrom = document.activeElement; e.dataset.key = ""; e.textContent = ""; e.className = "q"; p.id = "q"; p.textContent = q; e.setAttribute("aria-labelledby", "q");
+  n.textContent = "Not now"; n.onclick = closeSheet; y.textContent = yes; y.className = "on"; y.onclick = () => { if (asking !== me || performance.now() - me.t < 500) return; closeSheet(); f(); };        // it comes up under the finger: a double tap is no answer
+  e.append(p, n, y); e.hidden = $("shade").hidden = false; n.focus();
+}
+function closeSheet() {
+  sheetFor = null; const e = $("sheet"); e.hidden = $("shade").hidden = true;
+  if (asking) { asking = null; e.className = ""; e.textContent = ""; e.removeAttribute("aria-labelledby"); if (askedFrom && askedFrom.focus) askedFrom.focus({ preventScroll: true }); askedFrom = null; }
+}
+addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
 $("shade").onclick = closeSheet; $("bAct").onclick = () => openSheet("Neo");
 
 // ---------------------------------------------------------------- buttons
+const noCharge = s => s.charging || s.pad ? "He is on the charger already" : s.charging == null ? "No battery data yet. Try again in a moment"
+  : !s.home || !s.home.known ? "He does not know where his charger is yet. Drive him in front of it, then More, Dock from here" : "";
+function lies() {                                                      // true: it cannot be done lying, and he offers to stand up
+  if (!st.lying) return false;
+  if (st.pad) toast("He is on the charger. Get him off first: More, Get off the charger"); else ask("He is lying down. Stand him up first?", "Stand him up", act("stand"));
+  return true;
+}
 function goHome() {
   if (busyNow()) return post("/api/home", { on: false });
-  if (confirm("Go back to the charger and dock? Neo walks there by itself. STOP, the joystick or the remote cancels.")) post("/api/home", { on: true });
+  if (noCharge(st)) return toast(noCharge(st));
+  if (lies()) return;
+  ask("Send him to the charger? He walks there by himself. STOP, the joystick or the remote cancels.", "Go charge", () => post("/api/home", { on: true }));
 }
-function follow() { const on = !st.track; if (!on || confirm("Follow: Neo walks after the person who raises a hand. STOP, the joystick or the remote ends it. Turn on?")) post("/api/track", { on }); }
-function party() { if (confirm("Party: hello, a wild dance on the spot, cross step and heart, about 35 seconds. Is there 1 m of free space all around Neo?")) post("/api/party", { on: true }); }
+function follow() { if (st.track) return post("/api/track", { on: false }); ask("Follow somebody? He walks after the person who raises a hand. STOP, the joystick or the remote ends it.", "Follow", () => post("/api/track", { on: true })); }
+function party() { if (lies()) return; ask("Party? A hello, a wild dance on the spot, cross step and heart, about 35 seconds. He needs 1 m of free space all around him.", "Party", () => post("/api/party", { on: true })); }
 async function card() { buzz(40); const j = await post("/api/card"); if (j && j.ok && page() !== "card") toast("Card is coming"); }
 $("live").onclick = () => post("/api/auto", { on: true });
 $("sLive").onchange = e => post("/api/auto", { on: e.target.checked });
@@ -314,18 +322,18 @@ $("qHello").onclick = $("cHello").onclick = act("hello"); $("qLie").onclick = ac
 $("chip").lastElementChild.onclick = () => post("/api/auto", { on: false }).then(() => st && st.track && post("/api/track", { on: false }));
 $("wAdd").onclick = async () => { const r = await post("/api/wall", {}); if (r && r.ok) toast("Neo will not go past here"); };
 $("wUndo").onclick = () => post("/api/wall", { undo: true });
-$("mClear").onclick = () => { if (confirm("Clear the map? Neo has to learn the room and the charger again.")) post("/api/map/reset"); };
-$("guard").onchange = e => { const on = e.target.checked; if (on || confirm("Without the guard you can drive Neo into people and things. Switch it off?")) post("/api/guard", { on }); else e.target.checked = true; };
+$("mClear").onclick = () => { ask("Clear the map? Neo has to learn the room and the charger again.", "Clear map", () => post("/api/map/reset")); };
+$("guard").onchange = e => { if (e.target.checked) return post("/api/guard", { on: true }); e.target.checked = true; ask("Switch the guard off? Then you can drive Neo into people and things.", "Switch off", () => post("/api/guard", { on: false })); };
 $("camobs").onchange = e => post("/api/camobs", { on: e.target.checked });
 for (const [r, v, k] of [["sAuto", "vAuto", "auto"], ["sMan", "vMan", "manual"]]) { $(r).oninput = e => { sliding = performance.now(); text($(v), (+e.target.value).toFixed(2) + " m/s"); }; $(r).onchange = e => post("/api/speed", { [k]: +e.target.value }); }
 $("track").onclick = follow;
-$("dock").onclick = () => { const on = !(st.dock.run && st.dock.run.active);
-  if (!on || confirm("Start docking? Neo may turn a full circle and move up to 25 cm to make room, then it sidesteps up to 90 cm, walks straight in and lies down. Keep the area clear. It carries on if the app closes. STOP, the joystick or the remote cancels.")) post("/api/dock", { on, target_cm: 40 }); };
-function getOff() { if (confirm("Get off the charger? Neo stands up and walks 1 m straight back. He cannot see that floor well: is 1.5 m behind him free? STOP or the remote ends it.")) post("/api/undock", { sure: true }); }
+$("dock").onclick = () => { if (st.dock.run && st.dock.run.active) return post("/api/dock", { on: false });
+  ask("Start docking? Neo may turn a full circle and move up to 25 cm to make room, then it sidesteps up to 90 cm, walks straight in and lies down. Keep the area clear. It carries on if the app closes. STOP, the joystick or the remote cancels.", "Dock", () => post("/api/dock", { on: true, target_cm: 40 })); };
+function getOff() { ask("Get off the charger? Neo stands up and walks 1 m straight back. He cannot see that floor well: is 1.5 m behind him free? STOP or the remote ends it.", "It is free", () => post("/api/undock", { sure: true })); }
 $("undock").onclick = getOff;
 $("shadow").onclick = () => post("/api/dock_shadow", { on: !(st.dock && st.dock.shadow) });
-$("measure").onclick = () => { const on = !(st.measure && st.measure.active);
-  if (!on || confirm("Walk Neo to about 1.6 m in front of the tag, facing it, with 60 cm free on both sides. It makes short moves for about 4 minutes. STOP or the remote ends it. Start?")) post("/api/measure", { on }); };
+$("measure").onclick = () => { if (st.measure && st.measure.active) return post("/api/measure", { on: false });
+  ask("Walk Neo to about 1.6 m in front of the tag, facing it, with 60 cm free on both sides. It makes short moves for about 4 minutes. STOP or the remote ends it.", "Start", () => post("/api/measure", { on: true })); };
 async function voice(t) {
   said(t); tell("One moment");
   const j = await post("/api/voice", { text: /neo|нео/i.test(t) ? t : "Neo, " + t }); if (!j) return tell("No answer");
@@ -351,7 +359,7 @@ let rec = null, wantRec = false, ear = null, level = 0;
 async function talkStart(b) {
   if (!canTalk()) {
     show("talk");
-    if (!window.isSecureContext && st && st.https) { if (confirm("Phones only allow the microphone on the secure address. Open it? The first time the browser warns: choose Show details, then visit this website.")) location.href = "https://" + location.hostname + ":" + st.https; }
+    if (!window.isSecureContext && st && st.https) ask("Phones only allow the microphone on the secure address. Open it? The first time the browser warns: choose Show details, then visit this website.", "Open it", () => { location.href = "https://" + location.hostname + ":" + st.https; });
     else toast("Talking needs the https address");
     return;
   }

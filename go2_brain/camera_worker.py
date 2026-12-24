@@ -98,7 +98,8 @@ class SimCamera(View):
 
 
 class CameraWorker:
-    face, face_until = (0.0, None), -1e9      # newest face for faces.py: (time.time(), 112 x 112 picture)
+    face_until = -1e9
+    study_q = None                 # an uploaded picture waiting for the detector
     watch_t = -1e9
     STALE = 0.5   # s: camera results older than this are not used
 
@@ -118,6 +119,8 @@ class CameraWorker:
         self._watched = 0.0
         self.seek, self._near_box = False, None      # "come here": the nearest person, hand raised or not
         self.snap = None
+        self.faces = {}                # newest face of each camera for faces.py: "top" or "front" -> (time.time(), 112 x 112 picture, pixels between the eyes)
+        self.study_lock = threading.Lock()
         self.viewers = 0
         self.jpeg, self.jpeg_n = None, 0
         self.jcond = threading.Condition()
@@ -164,17 +167,43 @@ class CameraWorker:
         self.face_until = time.monotonic() + seconds
         self.watch_t = max(self.watch_t, self.face_until)        # both cameras look for people, also while he does nothing
 
-    def _keep_face(self, img, people, t):
+    def study(self, img, wait=6.0):
+        """The face in an uploaded picture -> (face, "") or (None, why). Called from other threads: the detector may only run in the camera thread."""
+        if self.cam is None or self.detector is None:
+            raise RuntimeError("The camera or its model is not running")
+        with self.study_lock:                                     # one at a time
+            job = self.study_q = dict(img=img, done=threading.Event())
+            if not job["done"].wait(wait):
+                self.study_q = None
+                raise RuntimeError("The camera does not answer")
+        if "error" in job:
+            raise RuntimeError("The picture could not be searched")
+        return job["res"]
+
+    def _study(self):
+        """In the camera thread, one picture between two camera pictures."""
+        job, self.study_q = self.study_q, None
+        if job is None:
+            return
+        try:
+            from faces import only_face
+            job["res"] = only_face(job["img"], self.detector)
+        except Exception as e:  # noqa: BLE001
+            job["error"] = e
+            self.log("Faces: {!r}".format(e))
+        job["done"].set()
+
+    def _keep_face(self, img, people, t, cam="top"):
         if people and time.monotonic() < self.face_until:
             from faces import find
             try:
-                face = find(img, [p for p in people if is_body(p)], self.detector)
+                face, eyes = find(img, [p for p in people if is_body(p)], self.detector, size=True)
             except Exception as e:  # noqa: BLE001  names are a nicety: finding people must go on
                 self.face_until = -1e9
                 self.log("Faces: {!r}".format(e))
                 return
             if face is not None:
-                self.face = (t, face)
+                self.faces[cam] = (t, face, eyes)
 
     def _nearest(self, people):
         """The biggest person in the picture; once chosen, stay with that one."""
@@ -253,6 +282,7 @@ class CameraWorker:
         told, started = False, time.time()
         while self.running:
             try:
+                self._study()
                 color, depth, t = self.cam.latest()
                 if color is None or t == last_t:
                     time.sleep(0.005)
@@ -346,7 +376,7 @@ class CameraWorker:
         up, height = self.stand()
         pts, res = self.scan(), []
         people = self.detector(img)
-        self._keep_face(img, people, t)
+        self._keep_face(img, people, t, "front")
         for p in people:
             if not is_body(p):
                 continue

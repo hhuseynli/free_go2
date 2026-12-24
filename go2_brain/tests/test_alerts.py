@@ -46,6 +46,7 @@ class AlertsTest(unittest.TestCase):
         self.assertTrue(self.a.add("x", "X"))
         self.assertFalse(self.a.add("x", "X"))
         self.a.over("x")
+        self.assertTrue(all(q.get("over") for q in self.a.list() if q["kind"] == "x"))
         self.assertTrue(self.a.add("x", "X"))
 
     def test_only_push_services(self):

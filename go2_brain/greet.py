@@ -38,45 +38,60 @@ class Spot:
 
 
 class Cards:
-    """Who had a card already. Strangers only by the colours they wear, in memory, for a while: no face is kept."""
-    STRANGER_S, KNOWN_S, SAME = 1200.0, 12 * 3600.0, 0.85
+    """Who had a card already: only strangers get one. They are told apart by the colours they wear, in memory, for a while: no face is kept."""
+    STRANGER_S, SAME = 1200.0, 0.85
 
     def __init__(self, like):
-        self.like, self.given = like, []        # like(a, b) -> 0..1; [(time, name or None, colours or None)]
+        self.like, self.given = like, []        # like(a, b) -> 0..1; [(time, colours or None)]
 
-    def had(self, now, name=None, colours=None):
-        self.given = [g for g in self.given if now - g[0] < (self.STRANGER_S if g[1] is None else self.KNOWN_S)]
-        if name is not None:
-            return any(g[1] == name for g in self.given)
-        return colours is not None and any(g[1] is None and g[2] is not None and self.like(g[2], colours) > self.SAME for g in self.given)
+    def had(self, now, colours=None):
+        self.given = [g for g in self.given if now - g[0] < self.STRANGER_S]
+        return colours is not None and any(g[1] is not None and self.like(g[1], colours) > self.SAME for g in self.given)
 
-    def gave(self, now, name=None, colours=None):
-        self.given.append((now, name, colours))
+    def gave(self, now, colours=None):
+        self.given.append((now, colours))
 
 
 class Greet:
-    """turn (-> check) -> look (-> card (-> intro)) -> wiggle -> level -> done.
-    step() returns (command, body pose or None, event or None). Events: "hi", "decide", "card", "intro", "happy", "sorry", "again".
-    recent: names greeted a short while ago. Then it looks who it is before it says anything, and leaves them in peace ("again").
+    """turn (-> check) (-> level off -> paw) -> look (-> card (-> intro)) -> wiggle -> level -> done.
+    step() returns (command, body pose or None, event or None). Events: "hi", "hello", "paw", "decide", "card", "intro", "happy", "sorry", "again".
+    first: he knows people, so it looks who it is before it says anything: "hello" is the greeting by name, "hi" the usual one.
+    recent: names greeted a short while ago. They are left in peace ("again").
+    paw: he lifts his front paw while he says it ("paw"). The caller sets it all along; the body is made level first, for the Go2's own wave.
     After "decide" the caller sets want_card and want_intro: by then it knows who it is."""
     TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 3.8, 3.5, 40.0, 25.0, 2.0      # LOOK_S: "Men Neoyam, meni sigalla" (2.6 s) is over 3.5 s after the command
+    FIRST_S = 2.0            # silent while looking who it is, at most: then the usual greeting
+    OFF_S, PAW_S = 0.6, 5.0  # body level again before the wave; the wave itself: 4.7 s on 2026-12-23
+    PAW_WAIT, PAW_SEEN = 0.6, 2      # room for the paw is judged right before he lifts it: this many looks in a row say so, this much longer at most
+    PAW_M = 0.7              # from the camera: nobody closer than this in front of the paw
     RECENT_S = 600.0         # somebody he knows is greeted again after this long; a raised hand always counts
     PET_S, PET_M = 8.0, 1.5  # he asked to be stroked: stands still while somebody is this close, this long at most
     TURN = 0.5
 
-    def __init__(self, now, why, want_card=False, camera_up=0.0, recent=()):
-        self.recent, self.quiet = recent, False
+    def __init__(self, now, why, want_card=False, camera_up=0.0, recent=(), first=False):
+        self.recent, self.first, self.quiet = recent, first, False
         self.camera_up, self.lean = camera_up, LOOK_UP
         self.why, self.want_card, self.want_intro, self.name = why, want_card, False, None
         self.phase, self.since, self.began = "turn", now, now
         self.info = "Hello there"
         self.asked, self.close_t = False, -1e9
+        self.paw, self.room = False, 0
 
     def active(self):
         return self.phase != "done"
 
     def _go(self, phase, now):
         self.phase, self.since = phase, now
+
+    def _greets(self, now, say):
+        """The greeting begins. Paw or not is decided in "off"."""
+        self._go("off", now)
+        return "stop", (0.0, 0.0, 0.0), say
+
+    def no_paw(self, now):
+        """The Go2 did not take the wave."""
+        if self.phase == "paw":
+            self.since = now - self.PAW_S
 
     def step(self, now, person, who=None, card=None, talking=False):
         """person: (angle, distance) or None. who: "wait" while the face is being recognised, else None.
@@ -86,19 +101,37 @@ class Greet:
             self.close_t = now
         if self.phase == "turn":
             if person is None or abs(person[0]) < math.radians(12) or t > self.TURN_S:
-                self._go("check" if self.recent else "look", now)
                 self.lean = lean(self.camera_up, person[1] if person is not None else None)
-                return "stop", (0.0, self.lean, 0.0), None if self.recent else "hi"
+                if not self.first:
+                    return self._greets(now, "hi")
+                self._go("check", now)
+                return "stop", (0.0, self.lean, 0.0), None
             return (0.0, 0.0, math.copysign(self.TURN, person[0])), None, None
         if self.phase == "check":
-            if who == "wait" and t < self.WHO_S:
+            if who == "wait" and t < self.FIRST_S:
                 return "stop", None, None
-            if isinstance(who, tuple) and who[1] in self.recent:
-                self.quiet, self.name = True, who[1]
+            self.name = who[1] if isinstance(who, tuple) else None
+            if self.name is not None and self.name in self.recent:
+                self.quiet = True
                 self._go("level", now)
                 return "stop", (0.0, 0.0, 0.0), "again"
+            return self._greets(now, "hi" if self.name is None else "hello")
+        if self.phase == "off":
+            self.room = self.room + 1 if self.paw else 0
+            if t >= self.OFF_S and self.room >= self.PAW_SEEN:
+                self._go("paw", now)
+                return "stop", None, "paw"
+            if t < self.OFF_S + self.PAW_WAIT:
+                return "stop", None, None
+            self._go("look", now)                                  # without the paw
+            self.since -= t                                       # the sentence began back then
+            return "stop", (0.0, self.lean, 0.0), None
+        if self.phase == "paw":
+            if t < self.PAW_S:
+                return "stop", None, None
             self._go("look", now)
-            return "stop", None, "hi"
+            self.since -= self.LOOK_S - 1.0                       # he has said it already: up to the face, then on
+            return "stop", (0.0, self.lean, 0.0), None
         if self.phase == "look":
             if t < self.LOOK_S or who == "wait" and t < self.WHO_S:
                 return "stop", None, None
