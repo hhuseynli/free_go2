@@ -44,6 +44,7 @@ LEARN, CLEAR = 0.60, 0.20                # so sure (0 of 48000 strangers in LFW)
 LEARNED, AT_ONCE = 8, 2  # sets kept for one person besides those given at the start; new ones from one meeting
 TWIN = 0.85              # so much like a set he has: nothing new in it
 SHARP = 40.0             # variance of the Laplacian: 95 of 100 small LFW faces have more, no blurred one has (up to 30)
+TELL_S = 3600.0          # at most one line in the log in this time about why he learned nothing
 PLACE = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366]])      # where SFace wants them
 
 
@@ -71,7 +72,7 @@ class Book:
         self.rev = str(time.time())              # another one after every change: the app asks for the photos only then
         try:
             with open(path) as f:
-                self.people = {n: dict(consent=p["consent"], note=str(p.get("note", "")), call=str(p.get("call", "")), photos=list(p.get("photos") or [q for q in [p.get("photo")] if q]), v=np.array(p["v"], np.float32), learned=self._learned(p)) for n, p in json.load(f).items()}
+                self.people = {n: dict(consent=p["consent"], note=str(p.get("note", "")), call=str(p.get("call", "")), photos=list(p.get("photos") or [q for q in [p.get("photo")] if q]), joined=[q for q in p.get("joined") or [] if isinstance(q, str)] if isinstance(p.get("joined"), list) else [], v=np.array(p["v"], np.float32), learned=self._learned(p)) for n, p in json.load(f).items()}
         except (OSError, ValueError, KeyError):
             pass
 
@@ -97,7 +98,7 @@ class Book:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = self.path + ".tmp"
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump({n: dict(consent=p["consent"], note=p.get("note", ""), call=p.get("call", ""), photos=p.get("photos", []), v=np.round(p["v"], 5).tolist(),
+            json.dump({n: dict(consent=p["consent"], note=p.get("note", ""), call=p.get("call", ""), photos=p.get("photos", []), joined=p.get("joined", []), v=np.round(p["v"], 5).tolist(),
                               learned=np.round(p["learned"], 5).tolist()) for n, p in self.people.items()}, f)
         os.replace(tmp, self.path)
         if seen:
@@ -120,27 +121,81 @@ class Book:
             p, v = self.people[name], np.array(vectors, np.float32)
             v = np.concatenate([v / np.linalg.norm(v, axis=1, keepdims=True), p["v"]])[:NUMBERS]
             self.people = {**self.people, name: dict(p, v=v, learned=p["learned"][:NUMBERS - len(v)], photos=(list(photos) + p["photos"])[:PHOTOS])}
+            self._fewer(name)
             self._save()
         return True
 
-    def learn(self, name, vectors):
+    def _fewer(self, name):
+        """Pictures of joined faces only fill what the person's own ones leave free: nothing is kept that nobody sees."""
+        p = self.people[name]
+        self.people = {**self.people, name: dict(p, joined=p.get("joined", [])[:max(PHOTOS - len(p["photos"]), 0)])}
+
+    def judge(self, name, v, got=()):
+        """One picture of somebody he is sure of -> "new", or why there is nothing to learn from it: "unsure", "same"."""
+        p = self.people[name]
+        own = likeness(p["v"], v)
+        second = max((self.like(q, v) for n, q in self.people.items() if n != name), default=0.0)
+        if own < LEARN or own - second < CLEAR:
+            return "unsure"
+        return "new" if max(float(q @ v) for q in [*self.sets(p), *got]) < TWIN else "same"
+
+    def learn(self, name, vectors, why=None):
         """Somebody he is sure of: what looks new is kept beside the sets given at the start. Only those count for being sure,
-        so one learned set never opens the door for the next, further away. -> how many were kept"""
+        so one learned set never opens the door for the next, further away. -> how many were kept. why: a dict that counts the reasons for the others"""
         with self.lock:
             p, got = self.people.get(name), []
             if p is None:
                 return 0
-            for v in map(unit, vectors):
-                own = likeness(p["v"], v)
-                second = max((self.like(q, v) for n, q in self.people.items() if n != name), default=0.0)
-                if len(got) < AT_ONCE and own >= LEARN and own - second >= CLEAR and max(float(q @ v) for q in [*self.sets(p), *got]) < TWIN:
-                    got.append(v)
             room = min(LEARNED, NUMBERS - len(p["v"]))
-            if not got or room < 1:
+            for v in map(unit, vectors):
+                if len(got) >= AT_ONCE:
+                    break
+                r = self.judge(name, v, got)
+                if r == "new" and room < 1:
+                    r = "full"
+                if r == "new":
+                    got.append(v)
+                elif why is not None:
+                    why[r] = why.get(r, 0) + 1
+            if not got:
                 return 0
             self.people = {**self.people, name: dict(p, learned=np.array([*got, *p["learned"]], np.float32)[:room])}
-            self._save(seen=False)
-            return len(got)
+            self._save(seen=not len(p["learned"]))           # from now on the app offers to forget it
+            return min(len(got), room)
+
+    def join(self, name, sets, photos=()):
+        """A new face that somebody in the app says is this person: kept like learned sets, so like() still asks for a face that resembles
+        those given at the start. A wrong name can be taken back with unlearn(). photos: only if this person agreed to photos. -> error or None"""
+        with self.lock:
+            p = self.people.get(name)
+            if p is None:
+                return "He does not know %s" % name
+            m = unit(np.mean(sets, 0))
+            second, other = max(((self.like(q, m), n) for n, q in self.people.items() if n != name), default=(0.0, None))
+            own = likeness(p["v"], m)
+            if second >= SAME or second > own and own >= OTHER:
+                return "This face looks more like %s. Nothing was added" % other
+            good = [v for v in map(unit, sets) if likeness(p["v"], v) >= OTHER]
+            if own < OTHER or not good:                      # like() would never use it
+                return "This face looks too different from %s. Nothing was added. If it is %s, open %s and add photos" % (name, name, name)
+            room = min(LEARNED, NUMBERS - len(p["v"]))
+            if room < 1:
+                return "He has as many pictures of %s as he can use. Nothing was added" % name
+            got = [good.pop(int(np.argmax([v @ m for v in good])))]                  # the most usual one, then what differs most from it
+            while good and len(got) < min(AT_ONCE, room):
+                got.append(good.pop(int(np.argmin([max(q @ v for q in got) for v in good]))))
+            self.people = {**self.people, name: dict(p, learned=np.array([*got, *p["learned"]], np.float32)[:room], joined=(list(photos) if p["photos"] else []) + p.get("joined", []))}
+            self._fewer(name)
+            self._save()
+
+    def unlearn(self, name):
+        """Back to what was given at the start: without the sets he learned by himself, the joined faces and their pictures. -> error or None"""
+        with self.lock:
+            p = self.people.get(name)
+            if p is None:
+                return "He does not know %s" % name
+            self.people = {**self.people, name: dict(p, learned=p["learned"][:0], joined=[])}
+            self._save()
 
     def delete(self, name):
         with self.lock:
@@ -163,7 +218,7 @@ class Book:
             self._save()
 
     def list(self):
-        return [dict(name=n, note=p.get("note", ""), consent=p["consent"], call=p.get("call", ""), photos=p.get("photos", [])) for n, p in sorted(self.people.items())]
+        return [dict(name=n, note=p.get("note", ""), consent=p["consent"], call=p.get("call", ""), photos=p.get("photos", []) + p.get("joined", []), learned=len(p.get("learned", ())) > 0 or bool(p.get("joined"))) for n, p in sorted(self.people.items())]
 
     def match(self, v):
         """(name or None, likeness)"""
@@ -390,6 +445,7 @@ class FaceID:
         self.reader, self.camera = reader, camera
         self.new = Strangers()
         self.seen = []                           # the last look: (numbers, picture, who)
+        self.count, self.hour, self.told = self._zero(), self._zero(), time.monotonic()      # since the start, for the app; since the last line in the log
         self.wake = threading.Event()
         self.res, self.n = "unclear", 0
         threading.Thread(target=self._run, name="faces", daemon=True).start()
@@ -451,12 +507,70 @@ class FaceID:
         self.log("Faces: somebody new was stored")
         self.changed()
 
+    def join_new(self, cid, name):
+        """A new face is somebody he knows and did not recognise. -> error or None"""
+        if self.job is not None and self.job["state"] == "look":
+            return "He is still looking at %s" % self.job["name"]
+        with self.new.lock, self.book.lock:
+            c = self.new.get(cid)
+            if c is None:
+                return "Neo has forgotten this face by now. He has to meet this person again"
+            err = self.book.join(name, c["v"], [q for _, q in c["photos"]])
+            if err is not None:
+                return err
+            self.new.forget(cid)
+            self.new.known(self.book)
+        self.log("Faces: a new face was added to somebody he knows")
+
+    @staticmethod
+    def _zero():
+        """Looks at one person he knows, sets learned; pictures not used: too blurred (and nothing else wrong), nothing new, not sure enough, no room. blur: how sharp the blurred ones were."""
+        return dict(looks=0, learned=0, blurred=0, same=0, unsure=0, full=0, blur=[])
+
+    def _learn(self, name, seen):
+        n = dict(self._zero(), looks=1)
+        if any(who != name for _, _, who in seen):           # somebody else in the picture, or he was not sure every time
+            n["unsure"] = len(seen)
+        else:
+            clear = []
+            for v, img, _ in seen:
+                s = sharp(img)
+                if s >= SHARP:
+                    clear.append(v)
+                    continue
+                with self.book.lock:
+                    r = self.book.judge(name, v) if name in self.book.people else "unsure"
+                r = "blurred" if r == "new" else r           # only what the limit SHARP alone kept out
+                n[r] += 1
+                if r == "blurred":
+                    n["blur"].append(round(s, 1))
+            n["learned"] = self.book.learn(name, clear, n)
+        for a in ("count", "hour"):                          # new dicts: the web server may be reading the old one
+            old = getattr(self, a)
+            setattr(self, a, {k: (old[k] + n[k])[-200:] if k == "blur" else old[k] + n[k] for k in old})
+
+    def learning(self):
+        """For the app: numbers only, nobody's name."""
+        n = self.count
+        return dict({k: v for k, v in n.items() if k != "blur"}, best=max(n["blur"], default=None), needed=SHARP)
+
+    def _tell(self):
+        """How the learning goes, for the log: no names, at most one line in TELL_S."""
+        n = self.hour
+        if not n["looks"] or time.monotonic() - self.told < TELL_S:
+            return
+        self.told, self.hour = time.monotonic(), self._zero()
+        blur = " (sharpness mostly %d, best %d, needed %d)" % (np.median(n["blur"]), max(n["blur"]), SHARP) if n["blur"] else ""
+        self.log("Faces: %d looks at known people, %d new views learned. Pictures not used: %d not sharp%s, %d nothing new, %d not sure enough, %d no room"
+                 % (n["looks"], n["learned"], n["blurred"], blur, n["same"], n["unsure"], n["full"]))
+
     def _after_look(self, res, seen):
         """The answer is out already: the greeting does not wait for this."""
         if res == "new":
             self.new.met([(v, img) for v, img, who in seen if who is None], self.book)
-        elif isinstance(res, tuple) and all(who == res[1] for _, _, who in seen):
-            self.book.learn(res[1], [v for v, img, _ in seen if sharp(img) >= SHARP])
+        elif isinstance(res, tuple):
+            self._learn(res[1], seen)
+        self._tell()
 
     def _upload(self, j):
         (owner, imgs), self.imgs = self.imgs, (None, [])
@@ -563,6 +677,7 @@ class FaceID:
         while True:
             if not self.wake.wait(20.0):
                 self.new.tidy()                  # also while nobody looks at the page
+                self._tell()
                 continue
             self.wake.clear()
             n, j = self.n, self.job
