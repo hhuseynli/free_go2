@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 import unittest
+import unittest.mock
 import wave
 from unittest.mock import Mock
 
@@ -11,6 +12,8 @@ import audio_player as ap
 
 
 class Hub:
+    STORED = ("theirs",)
+
     def __init__(self):
         self.calls, self.late, self.slow = [], 0, None
 
@@ -19,7 +22,7 @@ class Hub:
         if api == self.slow and self.late:
             self.late -= 1
             return 3104, ""
-        return 0, json.dumps({"audio_list": [{"CUSTOM_NAME": n, "UNIQUE_ID": "id_" + n} for n in ("theirs",)]}) if api == ap.API_LIST else ""
+        return 0, json.dumps({"audio_list": [{"CUSTOM_NAME": n, "UNIQUE_ID": "id_" + n} for n in self.STORED]}) if api == ap.API_LIST else ""
 
     def get_volume(self):
         return 0, 10
@@ -106,6 +109,13 @@ class StreamTest(unittest.TestCase):
             self.done(p)
             self.assertEqual((p.status()["failed"], self.apis().count(api)), (0, 2))
             self.assertIn(ap.API_MEGA_CHUNK, self.apis())
+
+    def test_a_replaced_sound_is_gone(self):
+        old = next(iter(ap.RETIRED))
+        with unittest.mock.patch.object(Hub, "STORED", ("theirs", old)), unittest.mock.patch.object(ap, "RETIRED", {old, "hi_pat_1"}):      # a file of it and a copy on the robot
+            p = self.player(.2)
+        self.assertEqual(p.status()["names"], ["theirs"])
+        self.assertNotIn(ap.API_UPLOAD, self.apis())
 
     def test_ours_need_no_place_on_the_robot(self):
         p = self.player(.2)

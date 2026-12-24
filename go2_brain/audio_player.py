@@ -304,7 +304,7 @@ class AudioPlayer:
             return
         for fn in sorted(os.listdir(self.bank_dir)):
             name, ext = os.path.splitext(fn)
-            if ext.lower() != ".wav" or name in self.clips or name in self.files:         # ours are streamed: no need for them on the robot
+            if ext.lower() != ".wav" or name in RETIRED or name in self.clips or name in self.files:         # ours are streamed: no need for them on the robot
                 continue
             try:
                 self._upload(name, os.path.join(self.bank_dir, fn))
