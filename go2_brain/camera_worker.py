@@ -332,10 +332,11 @@ class CameraWorker:
             hands = gestures.read(near, t)
             colours = torso_hist(color, near["box"])
             near = place(cam, depth, near)
-        persons = []
+        persons, wears = [], None      # wears: [(direction, distance, colours, camera)] of everybody, to know who was greeted already (greet.Met)
         if seek:
-            from perception import hands_up
+            from perception import hands_up, torso_hist
             persons = [place(cam, depth, p) + (hands_up(p["kp"], p["box"]),) for p in people if is_body(p)]
+            wears = [q[:2] + (torso_hist(color, p["box"]), "top") for q, p in zip(persons, [p for p in people if is_body(p)])]
         seen = None                    # for the app only (scene.py). Everything that moves the robot reads "persons", "near", "people"
         if looked:
             from perception import hands_up
@@ -345,6 +346,7 @@ class CameraWorker:
             front = self._look_front()
             if seek and time.time() - self.front_t < .6:
                 far = [q for q in self.front_people if q[1] is not None]
+                wears += [(q[0], q[1], q[3], "front") for q in self.front_people]
                 persons = merge(persons, [q[:3] for q in self.front_people])
                 if near is None and far:             # too far or too small for the camera that looks up
                     q = min(far, key=lambda q: q[1])
@@ -363,7 +365,7 @@ class CameraWorker:
         keep = (pts[:, 2] > OBS_MIN_H) & (pts[:, 2] < OBS_MAX_H) & \
                ~((np.abs(pts[:, 0]) < ROBOT_HALF_LEN) & (np.abs(pts[:, 1]) < ROBOT_HALF_W))
         snap = {"t": t, "pts": pts, "obs_xy": pts[keep, :2], "n_obs": int(keep.sum()),
-                "ang": ang, "dist": dist, "search": search, "near": near, "hands": hands, "colours": colours, "persons": persons, "seen": seen, "front": front, "people": max(len(people), len(persons)),
+                "ang": ang, "dist": dist, "search": search, "near": near, "hands": hands, "colours": colours, "wears": wears, "persons": persons, "seen": seen, "front": front, "people": max(len(people), len(persons)),
                 "state": self.tracker.state if tracking else "", "msg": self.tracker.msg if tracking else ""}
         with self.lock:
             self.snap = snap

@@ -13,28 +13,116 @@ def lean(camera_up, dist, face=1.15):
 
 
 class Spot:
-    """Decides when to greet: a person in front for a moment, or one raised hand."""
+    """Decides when to greet: a person in front for a moment, or one raised hand. Who was greeted already (Met) is left in peace."""
     SEEN_S, HAND_S = 0.8, 0.7
     AGAIN_S, HAND_AGAIN_S = 60.0, 10.0       # after one meeting: nobody is greeted / a raised hand counts again
 
+    NEW_S, SURE_S = 15.0, 1.5    # somebody who was certainly not greeted yet: so soon after the last meeting (at 0.3 m/s he is 4.5 m further, out of SEE_M), seen this long
+
     def __init__(self):
-        self.near_t = self.hand_t = None
+        self.near_t = self.new_t = self.hand_t = None
         self.last = -1e9
 
     def met(self, now):
-        self.last, self.near_t, self.hand_t = now, None, None
+        self.last, self.near_t, self.new_t, self.hand_t = now, None, None, None
 
-    def look(self, now, persons):
-        """persons: [(angle, distance or None, hands up 0/1/2)] -> None, "near" or "hand"."""
-        near = any(d is not None and d < SEE_M and abs(a) < math.radians(SEE_DEG) for a, d, _ in persons)
+    def look(self, now, persons, known=None):
+        """persons: [(angle, distance or None, hands up 0/1/2)] -> None, "near" or "hand".
+        known: for each of them True (greeted a while ago), False (not greeted) or None (cannot tell); without it nobody can be told apart."""
+        known = [None] * len(persons) if known is None else known
+        front = [k for (a, d, _), k in zip(persons, known) if d is not None and d < SEE_M and abs(a) < math.radians(SEE_DEG) and k is not True]
+        near, new = bool(front), False in front
         hand = any(up == 1 and (d is None or d < HAND_M) for _, d, up in persons)
         self.near_t = (now if self.near_t is None else self.near_t) if near else None
+        self.new_t = (now if self.new_t is None else self.new_t) if new else None
         self.hand_t = (now if self.hand_t is None else self.hand_t) if hand else None
         if self.hand_t is not None and now - self.hand_t >= self.HAND_S and now - self.last > self.HAND_AGAIN_S:
             return "hand"
         if self.near_t is not None and now - self.near_t >= self.SEEN_S and now - self.last > self.AGAIN_S:
             return "near"
+        if self.new_t is not None and now - self.new_t >= self.SURE_S and now - self.last > self.NEW_S:
+            return "near"
         return None
+
+
+class Met:
+    """Who was greeted a while ago: told apart by the colours they wear, and by standing where they stood a moment ago (somebody who turns
+    round or steps into other light looks different: that look is learned too). In memory only, no face, forgotten after KEEP_S."""
+    KEEP_S, BESIDE_S = 900.0, 60.0     # greeted / only stood beside somebody who was
+    HEARD_M = 4.0
+    GONE_S, ASIDE, STEP_M, LOOKS = 1.0, math.radians(15), 0.7, 6
+
+    def __init__(self, like):
+        self.like, self.people = like, []          # like(a, b) -> 0..1; [{"until", "looks": [colours], "at": {camera: (time, angle, distance)}}]
+        self.wears, self.who = None, []            # the last picture and who was in it
+
+    def _same_place(self, now, i, wears, who):
+        """Who stood here a moment ago, or is seen here by the other camera. One camera never sees one person twice."""
+        a, d, _, cam = wears[i]
+        best = None
+        for p in self.people:
+            if any(q is p and w[3] == cam for q, w in zip(who, wears)):
+                continue
+            for t, b, e in p["at"].values():
+                off = abs(a - b)
+                if now - t < self.GONE_S and off < self.ASIDE and (d is None or e is None or abs(d - e) < self.STEP_M) and (best is None or off < best[0]):
+                    best = off, p
+        return best[1] if best is not None else None
+
+    def _is(self, now, i, p, wears, who):
+        a, d, colours, cam = wears[i]
+        who[i] = p
+        p["at"][cam] = now, a, d
+        if colours is not None and len(p["looks"]) < self.LOOKS and not any(self.like(c, colours) > Cards.SAME for c in p["looks"]):
+            p["looks"].append(colours)
+
+    def look(self, now, wears):
+        """wears: [(angle, distance or None, colours or None, camera)] -> for each of them who it is, or None."""
+        if wears is self.wears:                    # the same picture again
+            return self.who
+        self.people = [p for p in self.people if now < p["until"]]
+        who = [None] * len(wears)
+        alike = [(max([self.like(c, w[2]) for c in p["looks"]] or [0.0]), i, k)
+                 for i, w in enumerate(wears) if w[2] is not None for k, p in enumerate(self.people)]
+        for s, i, k in sorted(alike, reverse=True):
+            p = self.people[k]
+            if s > Cards.SAME and who[i] is None and not any(q is p and w[3] == wears[i][3] for q, w in zip(who, wears)):
+                self._is(now, i, p, wears, who)
+        for i in range(len(wears)):
+            p = self._same_place(now, i, wears, who) if who[i] is None else None
+            if p is not None:
+                self._is(now, i, p, wears, who)
+        self.wears, self.who = wears, who
+        return who
+
+    def greeted(self, now, wears, near):
+        """He greets who is at near (angle, distance). Who stands beside them heard it too. -> the one he greets, or None."""
+        who, main = self.look(now, wears), None
+        for i, (a, d, colours, cam) in enumerate(wears):
+            if d is not None and d > self.HEARD_M:
+                continue
+            if who[i] is None:
+                p = self._same_place(now, i, wears, who)
+                if p is None:
+                    p = {"until": now, "looks": [], "at": {}}
+                    self.people.append(p)
+                self._is(now, i, p, wears, who)
+            who[i]["until"] = max(who[i]["until"], now + self.BESIDE_S)
+        main = self.at(near)
+        if main is not None:
+            main["until"] = max(main["until"], now + self.KEEP_S)
+        return main
+
+    def at(self, near):
+        """Who of the last picture is there."""
+        there = [(abs(w[0] - near[0]), i) for i, w in enumerate(self.wears or []) if self.who[i] is not None] if near is not None else []
+        return self.who[min(there)[1]] if there and min(there)[0] < self.ASIDE else None
+
+    def forget(self, near):
+        """That person called him: greeted again like somebody new."""
+        p = self.at(near)
+        self.people = [q for q in self.people if q is not p]
+        self.who = [None if q is p else q for q in self.who]
 
 
 class Cards:
@@ -76,6 +164,7 @@ class Greet:
         self.info = "Hello there"
         self.asked, self.close_t = False, -1e9
         self.paw, self.room = False, 0
+        self.person = None       # of Met: who he greets
 
     def active(self):
         return self.phase != "done"

@@ -43,6 +43,18 @@ class StreamTest(unittest.TestCase):
     def apis(self):
         return [c[1] for c in self.hub.calls if c[1] not in (ap.API_LIST, ap.API_SET_MODE)]
 
+    def test_a_sound_asked_for_when_the_sentence_is_over_is_not_dropped(self):
+        """The card sentence, as long as it may be, and "thank you" LOOK_S later (greet.py): neither is lost."""
+        from greet import Greet
+        p = self.player(Greet.LOOK_S - 1.0)
+        p.tail = 1.5                                                   # as on the robot
+        p.play("hi_neo")
+        time.sleep(Greet.LOOK_S)
+        p.play("hi_neo")
+        time.sleep(p.max_age)
+        self.assertEqual(p.status()["dropped"], 0)
+        self.assertEqual(self.apis().count(ap.API_MEGA_ENTER), 2)
+
     def done(self, p, limit=5.):
         t = time.time() + limit
         time.sleep(.05)

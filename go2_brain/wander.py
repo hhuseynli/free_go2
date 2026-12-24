@@ -192,6 +192,8 @@ class Controller:
         self.greet_gen = 0
         self.faces = None                  # faces.FaceID, set in main() with --faces
         self.cards = greet.Cards(self._like)
+        self.met = greet.Met(self._like)   # who was greeted a while ago
+        self.card_out, self.card_said = False, -1e9        # a card waits to be taken; when he said so
         self.colours = None                # what the person in front wears
         self.greet_card = None             # result of the card for this person: None while it is under way
         self.mood = moods.Mood()
@@ -392,6 +394,9 @@ class Controller:
         if self.cam is not None:
             self.cam.set_seek(meeting or pl is not None and pl.active() or now < self.play_want or self.rest is not None or self.come is not None and self.come.active())
         self.mood.update(now, getattr(self.robot, "battery", None), charging)
+        self._card_watch(now)
+        if cam_snap is not None and cam_snap.get("wears") is not None:
+            self.met.look(now, cam_snap["wears"])                # every picture: so he knows them also when they turn round
         sh = self.show
         if sh is not None and sh.active() and (remote or joy_on or gen != self.show_gen or now < self.hold_until
                                                or self.home is not None and self.home.active()
@@ -1563,8 +1568,22 @@ class Controller:
         return True
 
     # ------------------------------------------------------------ meeting people
+    def _spot(self, cam_snap, now):
+        persons, wears = cam_snap.get("persons") or [], cam_snap.get("wears")
+        if wears is None:                                        # nobody can be told apart (simulator)
+            return self.spot.look(now, persons)
+        there = {w[:2]: True if p is not None else False if w[2] is not None else None for w, p in zip(wears, self.met.look(now, wears))}
+        return self.spot.look(now, persons, [there.get(tuple(q[:2])) for q in persons])
+
+    def _card_watch(self, now):
+        """The card is really out and waits: he says so. Not before, not when it failed; silent without such a sound."""
+        out = self.disp is not None and (self.disp.status() or {}).get("phase") == "waiting_take"
+        if out and not self.card_out and self._bark("card"):
+            self.card_said = now
+        self.card_out = out
+
     def _meets(self, cam_snap, now):
-        why = self.spot.look(now, cam_snap.get("persons") or []) if cam_snap is not None else None
+        why = self._spot(cam_snap, now) if cam_snap is not None else None
         if why is None:
             return False
         try:
@@ -1587,6 +1606,8 @@ class Controller:
         near = cam_snap.get("near") if cam_snap is not None else None
         if cam_snap is not None and cam_snap.get("colours") is not None:
             self.colours = cam_snap["colours"]
+        if cam_snap is not None and cam_snap.get("wears") is not None and not gr.asked:       # who comes later has not heard it
+            gr.person = self.met.greeted(now, cam_snap["wears"], near) or gr.person
         who = self.faces.answer() if self.faces is not None else None
         if gr.phase == "check" and who == "unclear" and self.look_again:       # while he turned he saw no face well: once more, now that he stands
             self.look_again = False
@@ -1594,7 +1615,7 @@ class Controller:
             who = "wait"
         talking = self.audio is not None and gr.phase == "intro" and self.audio.status().get("playing") is True
         gr.paw = self._paw_free(near, obs)
-        raw, lean, event = gr.step(now, near, who=who, card=self.greet_card, talking=talking)
+        raw, lean, event = gr.step(now, near, who=who, card=self.greet_card if now - self.card_said >= gr.LOOK_S else None, talking=talking)
         if event == "decide":
             self._decide(gr, who, now)
         elif event == "intro":
@@ -1612,6 +1633,7 @@ class Controller:
             self._bark("sorry")
         elif event == "again":
             self.log("Met %s again: no new greeting yet" % gr.name)
+            self._known_until(gr)
         elif event == "card" and not self._ask_card(gr):
             self.greet_card = False
         self._lean(lean, now)
@@ -1699,6 +1721,7 @@ class Controller:
             gr.name = who[1]
         if gr.name is not None:
             self.greeted[gr.name] = now
+            self._known_until(gr)
         had = self.cards.had(now, self.colours)
         wants = gr.name is None and (gr.why == "hand" or getattr(self.args, "card_for_new", False))
         gr.want_card = wants and not had and self.disp is not None
@@ -1710,6 +1733,11 @@ class Controller:
         like = getattr(self.faces, "like", None)
         self.log("Met " + (gr.name or {"new": "somebody new", "unclear": "somebody, face not seen well enough"}.get(who, "somebody"))
                  + (" (likeness %.2f, %.2f is needed)" % (like, __import__("faces").SAME) if isinstance(like, float) else "") + (" · had a card already" if wants and had else ""))
+
+    def _known_until(self, gr):
+        """Somebody he knows has an own rule: greeted by name again after RECENT_S, not later."""
+        if gr.person is not None:
+            gr.person["until"] = self.greeted[gr.name] + gr.RECENT_S
 
     def _lean(self, lean, now):
         """Body pose. It waits until the robot really stands (a pose together with Move is lost)."""
@@ -1788,11 +1816,13 @@ class Controller:
             return False
         if not self.hail.look(now, cam_snap.get("hands")):
             if self.hail.maybe(now):
-                self.spot.look(now, cam_snap.get("persons") or [])       # its clock runs on: a hand that is only raised does not wait twice
+                self._spot(cam_snap, now)       # its clock runs on: a hand that is only raised does not wait twice
             return False
         met = now - self.spot.last <= self.spot.AGAIN_S
         if now >= self.wave_rest and self._play_start(cam_snap.get("near"), now, wave=True):      # with the paw, or a wiggle while paw_rest lasts
             self.wave_rest, self.play.met = now + play.WAVE_REST_S, met
+            if not met:
+                self.met.forget(cam_snap.get("near"))            # waves again after a while: greeted again
             return True
         if met:
             self.spot.met(now)                                   # greeted a moment ago: waving on does not ask for the greeting again
@@ -1904,15 +1934,19 @@ class Controller:
 
     # ------------------------------------------------------------ Neo: voice commands
     def _bark(self, kind):
-        """A sound from the bank whose name starts with `kind`, else any bark. No sound is no error."""
-        names = self.audio.status().get("names", []) if self.audio is not None else []
+        """A sound from the bank whose name starts with `kind`, else any bark. No sound is no error. -> True when it plays."""
+        minute = self.work.clock()
+        names = [n for n in self.audio.status().get("names", []) if moods.in_time(n, minute)] if self.audio is not None else []
         pick = ([n for n in names if getattr(self.args, "moods", False) and n.startswith(kind + "_" + self.mood.name)]
                 or [n for n in names if n.lower().startswith(kind)] or [n for n in names if n.startswith("bark")])
-        if kind in ("party", "intro", "sit", "idle", "curious") and not any(n.startswith(kind) for n in names):
-            return                                       # no music, no introduction, a quiet habit: a bark in its place would be odd
+        if kind in ("party", "intro", "sit", "idle", "curious", "card") and not any(n.startswith(kind) for n in names):
+            return False                                 # no music, no introduction, a quiet habit: a bark in its place would be odd
         if pick:
             name = self.said[kind] = random.choice([n for n in pick if n != self.said.get(kind)] or pick)
-            self.log("Sound: " + name if self.audio.play(name) else "Sound NOT played: " + name)
+            ok = self.audio.play(name)
+            self.log("Sound: " + name if ok else "Sound NOT played: " + name)
+            return bool(ok)
+        return False
 
     def talk(self, audio):
         """A recording from the "hold to talk" button (WAV, 16 kHz, mono): always meant for Neo, the name is not needed."""
@@ -2013,6 +2047,8 @@ class Controller:
         else:
             raw = cm.step(now, self.robot.yaw(), cam_snap.get("near"), speed, pose if mapped else None)
         if not cm.active():
+            if cm.phase == "done":
+                self.met.forget(cam_snap.get("near"))            # who calls him is greeted again
             self._come_end(cm.result, ok=cm.phase == "done")
         if raw == "stop":
             return raw, cm.info, []
