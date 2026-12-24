@@ -627,8 +627,9 @@ class Controller:
                     continue
             elif cp[3:4] == (self.grid.src,):
                 lk.update(pts, cp, now, hold=docking)
-            looks = not self.map_pending and cp[3:4] == (self.grid.src,) and (not docking or self.dockrun.phase == "search") and self._stands()
-            moved = looks and self.jump.check(pts, cp, self.grid, now)
+            looks = not self.map_pending and cp[3:4] == (self.grid.src,) and self._stands()
+            moved = looks and not isinstance(self.dockrun, undock.Undock) and self.jump.check(pts, cp, self.grid, now)
+            looks = looks and (not docking or self.dockrun.phase == "search")
             if moved or looks and self.trust.check(pts, cp, self.grid, now, keep=self.joined is not None):
                 self._lost(now, self.jump.grid if moved else None)
                 self.view, self.pose = None, None                    # one step without a map, then a new start
@@ -761,6 +762,11 @@ class Controller:
             except OSError as e:
                 print("old map not kept on disk:", e, flush=True)
             self.finder = mapfind.Finder(old, pad)
+        try:
+            if os.path.exists(os.path.join(MAP_DIR, ASIDE[0])):       # it waits there; with the numbers from before the carry a restart could take it for true
+                os.remove(MAP_FILE)
+        except OSError:
+            pass
         self.grid.clear()
         self.lock_map.reset()
         self.gw.reset()
@@ -810,7 +816,8 @@ class Controller:
         self.trust = mapfind.Trust(f.grid)                            # the untouched old one: does it fit wherever it walks?
         if charged or f.pad is None:                                  # nothing left to prove
             self._drop_aside()
-        self.map_saved_t = -1e9                                       # save the joined map now
+        self.map_saved_t = now
+        self._in_background(self._save_map)                           # at once: the charger on the disk is already in the numbers of this map
 
     def _swap_map(self, grid, T):
         """Another map from now on; T: numbers of the present one -> of that one."""

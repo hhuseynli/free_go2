@@ -308,7 +308,7 @@ class Jump:
     The copy from before is kept meanwhile: that is the map to look for the place on."""
     EVERY_S, OLD_S, AWAY_M = 1.0, 30.0, 1.5      # no look for a while (docking, no LiDAR): a copy this old, or from this far away, says nothing
     LOW, LOOKS = 0.62, 4            # how well the walls fit the copy, so many looks in a row. Simulated: carried 0.25-0.54, nine people round him never below 0.79
-    MIN_PTS, REACH = 80, 5.0
+    MIN_PTS, REACH, HOLDS = 80, 5.0, 0.8         # HOLDS: a copy is good for comparing when it shows what he sees now
 
     def __init__(self):
         self.rng = np.random.RandomState(0)
@@ -328,21 +328,21 @@ class Jump:
         p = pts[(h > 0.15) & (h < 0.75) & (r > 0.5) & (r < 4.0), :2]
         if len(p) < self.MIN_PTS:
             return False
+        q = p[self.rng.choice(len(p), 200, replace=False)] if len(p) > 200 else p
         if self.old is not None and now - self.made <= self.OLD_S and math.hypot(pose[0] - self.at[0], pose[1] - self.at[1]) < self.AWAY_M:
-            q = p[self.rng.choice(len(p), 200, replace=False)] if len(p) > 200 else p
             self.fit = self._fits(q, pose)
             if self.fit < self.LOW:
                 self.low += 1
                 return self.low >= self.LOOKS
         self.low = 0
-        self._copy(grid, pose, now)
+        self._copy(grid, pose, q, now)
         return False
 
     def _fits(self, q, pose):
         knew = Trust._knew(self.old, q)
         return float(self.old.score(Trust._near(pose), q[knew], q[:0]).max()) if knew.any() else 0.0
 
-    def _copy(self, grid, pose, now):
+    def _copy(self, grid, pose, q, now):
         m = copy_map(grid)
         self.old = None
         if m is None or m["occ"].sum() < MIN_WALLS / 2:
@@ -351,8 +351,9 @@ class Jump:
         k = int(self.REACH / RES)
         a, b = max(i - k, 0), max(j - k, 0)
         m = dict(occ=m["occ"][a:max(i + k, 1), b:max(j + k, 1)], known=m["known"][a:max(i + k, 1), b:max(j + k, 1)], ox=m["ox"] + a * RES, oy=m["oy"] + b * RES)
-        if m["occ"].any():
-            self.old, self.grid, self.made, self.at = Old(m), snapshot(grid), now, pose[:2]
+        old = Old(m) if m["occ"].any() else None
+        if old is not None and float(old.score(np.zeros((1, 3)), q, q[:0])[0]) >= self.HOLDS:      # a map only just begun does not show all of it yet
+            self.old, self.grid, self.made, self.at = old, snapshot(grid), now, pose[:2]
 
 
 class Trust:
