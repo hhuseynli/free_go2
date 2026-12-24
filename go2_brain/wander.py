@@ -56,6 +56,7 @@ import faults
 import heat
 import homing
 import life
+import memory
 import mapfind
 import measure
 import moods
@@ -166,6 +167,8 @@ class Controller:
         self.map_saved_t = now
         self.pad = homing.Pad(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "dock.json"), self.log)
         self.walls = walls.Walls(None if getattr(args, "sim", False) or getattr(args, "fresh_map", False) else os.path.join(MAP_DIR, "walls.json"))
+        self.things = memory.Memory(None if getattr(args, "sim", False) or getattr(args, "fresh_map", False) else os.path.join(MAP_DIR, "things.json"), self.log,
+                                    hold=lambda: self.map_pending)      # for the picture in the app only
         self.home = None                   # homing.Homing while going back to the charger
         self.low_since = None
         self.low_tries = 0
@@ -218,6 +221,8 @@ class Controller:
         self.joined = None                 # the old map was taken back, but it has not charged there yet: can be undone
         if not getattr(args, "sim", False) and not getattr(args, "fresh_map", False):
             self._load_aside()
+        if not self.map_pending:           # no map from before: its things have no place either
+            self.things.lost(keep=False)
         self.trust = mapfind.Trust(self.grid if self.map_pending else None)      # notices when it is not where it thinks
         self.clear_map = False             # asked for in the app
         self.off_pad, self.up_since = False, None      # stood up from the charger by hand, or carried: lying somewhere else is not docked
@@ -250,13 +255,14 @@ class Controller:
         if not getattr(args, "no_camera", True):
             from camera_worker import CameraWorker
             self.cam = CameraWorker(args, self.log, sim=getattr(args, "sim", False), scan=lambda: self.scan_xy, stand=self._stand,
-                                    busy=lambda: self.dock_sens is not None and self.dock_sens.enabled.is_set())
+                                    busy=lambda: self.dock_sens is not None and self.dock_sens.enabled.is_set(), was=self._stood)
             if not self.cam.ok:
                 self.cam = None
-        self.scene, self.spotter, self.trace = Scene(), None, collections.deque(maxlen=80)
+        self.scene, self.spotter, self.trace = Scene(self.things), None, collections.deque(maxlen=80)
         if self.cam is not None and not getattr(args, "sim", False):
             from spotter import Spotter
-            self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, lambda t: self._was(t) or self.grid.pose, self.cam)
+            self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, self._stood, self.cam)
+            threading.Thread(target=self._keep_looking, name="things", daemon=True).start()
         threading.Thread(target=self._poll_motion_mode, daemon=True).start()
 
     # ------------------------------------------------------------ helpers
@@ -648,6 +654,7 @@ class Controller:
 
     def _set_aside(self, old):
         """The saved map does not fit. Keep it to look for, unless an older one that knows the charger is waiting."""
+        self.things.lost(keep=not (self.finder is not None and self.finder.pad is not None and self.pad.pose is None))
         try:
             if self.finder is not None and self.finder.pad is not None and self.pad.pose is None:
                 os.replace(MAP_FILE, os.path.join(MAP_DIR, time.strftime("old_%Y%m%d_%H%M%S.npz")))
@@ -682,7 +689,9 @@ class Controller:
         f, pad = self.finder, self.pad.pose
         if f is not None and f.pad is not None and pad is None:       # the older map knows the charger, this one is worth nothing
             self.finder = mapfind.Finder(f.grid, f.pad)
+            self.things.lost(keep=False)
         else:
+            self.things.lost()
             old = self.trust.grid                                     # the copy from before
             self._drop_aside()
             try:
@@ -708,6 +717,7 @@ class Controller:
         j = self.joined
         self.scene.clear()
         self.walls.lost()                                             # all of them wait: which belong here is not known
+        self.things.lost()
         self._swap_map(j["new"], mapfind.inverse(j["T"]))
         self.pad.forget()
         self.joined, self.finder = None, j["finder"]
@@ -733,6 +743,7 @@ class Controller:
         mapfind.merge(old, new, T)
         self._swap_map(old, T)
         self.walls.found()
+        self.things.found()
         self.pad.move(mapfind.apply(T, self.pad.pose) if self.pad.pose is not None else f.pad, pose[3])
         self.log("Found my place on the old map" + (": the charger is known again" if self.pad.pose is not None else ""))
         self.finder = None
@@ -751,6 +762,7 @@ class Controller:
         self.lock_map.reset()
         self.lock_map.fix = self.grid.fix = fix
         self.walls.move(T)
+        self.things.move(T)
         self.scene.clear()
         self.gw.reset()
 
@@ -801,6 +813,34 @@ class Controller:
                 return a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1]), a[2] + k * d
         return None
 
+    def _stood(self, t):
+        """The same, for a picture from just now: where it stands."""
+        return self._was(t) or self.grid.pose
+
+    def _look_around(self, now):
+        last = self.cam.latest() if self.cam is not None else None
+        snap = last[0] if last is not None else None
+        if getattr(self.args, "sim", False) and hasattr(self.robot, "visitor"):
+            snap = self.robot.visitor()
+        return self.scene.look(now, self.grid, self.scan_xy, snap, getattr(self.args, "cam_x", 0.3), self.spotter.last if self.spotter is not None else None, self._was)
+
+    THINGS_S = 5.0                # nobody looks at the app: a look at the things around this often is enough
+    scene_t = -1e9                # the app asked for the picture of the room
+
+    def _keep_looking(self):
+        """So that he also knows the things he walks past while nobody has the app open. No motion, and nothing that moves him reads it."""
+        while True:
+            time.sleep(self.THINGS_S)
+            try:
+                now = time.monotonic()
+                if now - self.scene_t > 3.0 and self._stands() and not self.map_pending and self.grid.pose is not None:
+                    self.spotter.watch(1.0)
+                    self._look_around(now)
+                if self.things.due(now) and not self.map_pending:
+                    self.things.save()
+            except Exception as e:  # noqa: BLE001  a picture for the app: nothing else waits for it
+                self.log("Things: {!r}".format(e))
+
     def scene_json(self, have=0, me=False):
         """For the app: what is around Neo, Neo himself with his joints, his way. All in map metres. me: only himself, no camera work."""
         now = time.monotonic()
@@ -812,11 +852,8 @@ class Controller:
             self.cam.watch()
         if self.spotter is not None:
             self.spotter.watch()
-        pts = self.scan_xy
-        snap = self.cam.latest()[0] if self.cam is not None and self.cam.latest() is not None else None
-        if getattr(self.args, "sim", False) and hasattr(self.robot, "visitor"):
-            snap = self.robot.visitor()
-        pose = self.scene.look(now, self.grid, pts, snap, getattr(self.args, "cam_x", 0.3), self.spotter.last if self.spotter is not None else None, self._was)
+        self.scene_t = now
+        pose = self._look_around(now)
         out, h, g, pad = self.scene.json(have), self.home, self.gw, self.pad.pose
         path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None and self.state in ("WANDER", "LIFE") else None      # an old way is no way
         out.update(pose=None if pose is None else [round(float(v), 3) for v in pose[:3]], q=q, state=self.state,
@@ -830,6 +867,7 @@ class Controller:
         self.trust, self.home_wanted = mapfind.Trust(), False
         self.grid.clear()
         self.walls.clear()
+        self.things.clear()
         self.scene.clear()
         self.lock_map.reset()
         self.gw.reset()
