@@ -151,8 +151,11 @@ cd ~/free_go2/go2_brain
 | Who | Without a raised hand | With one raised hand |
 |---|---|---|
 | New, or the face is not clear | sound, wiggle; with `--card-for-new` a card and the introduction | card and the introduction |
-| Known (`--faces`) | greeting `hello_<name>*.wav`, else `happy*` | card, once a day |
+| Known (`--faces`) | "Salam, <as written in the app>!", else the usual sound; no card | the same, no card |
 
+- As soon as somebody is stored, he first looks who it is, silent for 2 s at most after turning to the person, and then greets. Both cameras count.
+- "Salam, ...!" is spoken once by the speech program in `~/neo_tts` (`hello.py`) and kept in `go2_brain/faces/hello/`, not in git. Without it: the usual greeting.
+  The text is used exactly as written in the app. The names of these sounds are numbers, and the app's status does not list them.
 - The introduction is `intro*.wav` in `sounds/` (about 15 s, at most 25 s). It plays after the card was taken.
 - Nobody gets two cards: strangers are told apart by the colours they wear, for 20 minutes, in memory only.
 - After a greeting he stands still up to 8 s while somebody is within 1.5 m, so that people can stroke him (`PET_S` in `greet.py`).
@@ -161,8 +164,9 @@ cd ~/free_go2/go2_brain
 
 ## Speaking to Neo
 
-- In the app: More, "People he knows": add (only with written consent, wandering off), edit name and note, remove. Names and face numbers stay in
-  `faces/people.json` on the Jetson; the app gets names and notes only. There is no login: whoever is on the Wi-Fi can see and change the list.
+- In the app: More, Faces: add somebody (only with written consent, wandering off), from 1 to 6 photos or standing in front of him; how he greets them, note, more photos, remove.
+  The phone makes the photos small before it sends them; the robot keeps numbers of the face and, if the person agreed to that too, 3 small photos (about 5 kB each), never the pictures sent.
+  All of it stays in `faces/people.json` on the Jetson; the app gets names, greetings, notes and the small photos. There is no login: whoever is on the Wi-Fi can see and change the list.
 - Camera in the app: phone upright = both cameras as one tall picture, shoes to face (`both.py`, `/both`); sideways = the wide front camera.
   The angle between the cameras is fixed in `both.py`: fit it again if the upper camera is moved.
 - Hold to talk in the app (needs HTTPS): the phone sends the recording to `/api/talk`; the name "Neo" is not needed there.
