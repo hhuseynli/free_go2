@@ -22,8 +22,10 @@ from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowState_, SportModeState_, W
 
 # Charging, measured on our Go2 on the Unitree pad (2026-12-21): bms_state.current is about +8 A on the
 # pad and -1..-5 A off it. bms_state.status stays 8 either way, so it is not used.
-CHARGE_MIN_MA = 300        # off the charger the battery only gives. Nearly full it takes little: +0.5 to +0.8 A at 94 % on 2026-12-24, and 1000 here called that "not charging"
-CHARGE_END_MA = -300       # once charging, it is over below this: around 0 the battery is full and he still lies on the contacts
+# Battery current, + = into the battery. Measured: lying off the charger -1300 to -5300 mA, standing about -4000 to -6000; on the contacts +8000, nearly full
+# +500 to +800, and full 0 to -245, because the charger carries him. So "charging" means: he is on contacts that give current, full or not.
+CHARGE_MIN_MA = -600
+CHARGE_END_MA = -1000      # once charging, it is over below this
 CHARGE_HOLD = 3.0      # s above CHARGE_MIN_MA before we call it charging
 LOW_STALE = 1.0        # s without lowstate -> charging unknown
 

@@ -40,12 +40,16 @@ class ChargingTest(unittest.TestCase):
     def test_full_on_the_contacts_and_then_away(self):
         self.flow(800, 4.0)
         self.assertTrue(self.flow(0, 60.0))
-        self.assertTrue(self.flow(-100, 5.0))
-        self.assertFalse(self.flow(-2000, .1))                    # off the contacts: at once
-        self.assertFalse(self.flow(0, 10.0))
+        self.assertTrue(self.flow(-245, 5.0))
+        self.assertFalse(self.flow(-1300, .1))                    # off the contacts: at once
+        self.assertFalse(self.flow(-1300, 10.0))
+
+    def test_full_when_the_program_starts(self):
+        self.assertFalse(self.flow(-150, 2.0))
+        self.assertTrue(self.flow(-245, 2.0))                     # 94 %, 2026-12-24: the old limit said "not charging"
 
     def test_never_without_a_charger(self):
-        for ma in (-2500, -400, 0, 200):
+        for ma in (-5990, -3897, -2276, -1300):                   # measured, standing and lying
             self.assertFalse(self.flow(ma, 10.0))
         self.flow(3000, 1.0)                                      # a moment is none
         self.assertFalse(self.flow(-2000, 1.0))
