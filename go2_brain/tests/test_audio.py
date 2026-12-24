@@ -60,6 +60,17 @@ class StreamTest(unittest.TestCase):
         self.assertNotIn(ap.API_PLAY, self.apis())
         self.assertFalse(p.status()["playing"])
 
+    def test_an_old_error_is_over_when_it_speaks_again(self):
+        p = self.player(.1)
+        self.hub.slow, self.hub.late = ap.API_MEGA_ENTER, 9
+        p.play("hi_neo")
+        self.done(p)
+        self.assertIn("3104", p.status()["error"])
+        self.hub.late = 0
+        p.play("hi_neo")
+        self.done(p)
+        self.assertEqual(p.status()["error"], "")
+
     def test_stop_ends_it_and_the_next_one_plays(self):
         p = self.player(4.)
         p.play("hi_neo")

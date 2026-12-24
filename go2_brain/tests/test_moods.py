@@ -146,6 +146,22 @@ class ShowTest(Base):
         self.assertEqual(len(at), 8)
         self.assertTrue(all(0 <= a - k * moods.BEAT < .11 for k, a in enumerate(at)), at)
 
+    def test_after_a_body_pose_he_walks_again(self):
+        ctl, r = self.start()
+        deaf, move, stop = [False], r.move, r.stop
+        r.body = Mock(side_effect=lambda *q: deaf.__setitem__(0, True) or 0)          # as the real Go2: deaf until a stop
+        r.stop = lambda: (deaf.__setitem__(0, False), stop())[1]
+        r.move = lambda *c: stop() if deaf[0] else move(*c)
+        ctl._start_show("look around", moods.HABITS["look around"], self.clock.t)
+        self.go(ctl, 10, lambda: not ctl.show.active())
+        x = r.odo
+        self.go(ctl, 3)
+        self.assertFalse(deaf[0])
+        self.assertGreater(r.odo - x, .3)
+        deaf[0], x = True, r.odo                                                      # deaf for a reason nobody knows
+        self.go(ctl, 8)
+        self.assertGreater(r.odo - x, .5)
+
     def test_no_room_no_party(self):
         ctl, r = self.start()
         ctl._room = lambda: .5

@@ -195,6 +195,8 @@ class Controller:
         self.show = None                   # moods.Show: party mode or an idle habit
         self.show_gen = 0
         self.body_t, self.body_on, self.body_want = 0.0, False, None
+        self.leaned = False              # a body pose was sent, and no stop since
+        self.deaf_t = self.deaf_at = None
         self.cross_at = None             # where the cross step began; None: it is off
         self.hold_until = 0.0              # stand still and listen before going on
         self.called_until = 0.0
@@ -535,6 +537,8 @@ class Controller:
             if not stale:
                 if cmd == "stop":
                     self._send_stop()
+                elif cmd is not None and self._deaf(cmd, raw_pose, now):
+                    self._send_stop(force=True)              # this turn a stop, the next one walks
                 elif cmd is not None:
                     if not a.dry_run:
                         self.robot.move(*cmd)
@@ -866,10 +870,30 @@ class Controller:
             out["goal"] = [round(float(a), 2), round(float(b), 2)]
         return out
 
+    def _deaf(self, cmd, raw, now):
+        """After a body pose (Euler) the Go2 ignores every Move until it gets a StopMove: seen on 2026-12-24, ten times out of ten,
+        up to 80 s of standing. So a stop goes first, and also when it does not budge for another reason."""
+        if self.leaned:
+            self.deaf_t = None
+            return True
+        if raw is None or max(abs(cmd[0]), abs(cmd[1])) < 0.15 and abs(cmd[2]) < 0.3:
+            self.deaf_t = None
+            return False
+        at = self.deaf_at
+        if (self.deaf_t is None or raw[3:4] != at[3:4] or math.hypot(raw[0] - at[0], raw[1] - at[1]) > 0.04 or abs(math.remainder(raw[2] - at[2], 2 * math.pi)) > 0.06):
+            self.deaf_t, self.deaf_at = now, raw
+            return False
+        if now - self.deaf_t < 2.5:
+            return False
+        self.deaf_t = None
+        self.log("He does not follow the walk command: a stop, then again")
+        return True
+
     def _send_stop(self, force=False):
         if self.moving or force:
             if not self.args.dry_run:
                 self.robot.stop()
+            self.leaned = False
         self.moving = False
 
     def _update_status(self, now, state, info, notes, cmd, obs, remote, sport_mode, resume_at, cam_snap=None):
@@ -1583,11 +1607,13 @@ class Controller:
         lean, self.body_want = self.body_want, None
         self.body_t, self.body_on = now, lean != (0.0, 0.0, 0.0)
         self.robot.body(*lean)
+        self.leaned = True
 
     def _level(self, remote=False):
         """Before it walks again."""
         if self.body_on and not remote and not self.args.dry_run:
             self.robot.body(0.0, 0.0, 0.0)
+            self.leaned = True
         self.body_on, self.body_want = False, None
 
     def _ask_card(self, gr):

@@ -417,7 +417,7 @@ class AudioPlayer:
                     self._volume_once(arg)
                 if kind in ("play", "say"):
                     with self.lock:
-                        self._st.update(last=str(arg), last_t=time.time())
+                        self._st.update(last=str(arg), last_t=time.time(), error="")       # it speaks again
                         self._st["played"] += 1
             except Exception as e:  # noqa: BLE001
                 with self.lock:
