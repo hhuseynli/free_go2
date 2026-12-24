@@ -349,6 +349,11 @@ class CameraWorker:
         both = [one(top[i] if i is not None else None, far[j][:3] if j is not None else None) for i, j in P]
         arms = [gestures.join(arms[i] if i is not None else None, far[j][4] if j is not None else None) for i, j in P]
         persons = both if seek else []
+        wears = None                             # [(direction, distance, colours, camera)]: to know who was greeted already (greet.Met). The numbers are those of "persons"
+        if seek:
+            from perception import torso_hist
+            wears = ([both[n][:2] + (torso_hist(color, bodies[i]["box"]), "top") for n, (i, _) in enumerate(P) if i is not None]
+                     + [both[n][:2] + (far[j][3], "front") for n, (_, j) in enumerate(P) if j is not None])
         if seek and k is None:                   # too far or too small for the camera that looks up
             k = min((n for n, q in enumerate(both) if q[1] is not None), key=lambda n: both[n][1], default=None)
             colours = far[P[k][1]][3] if k is not None else None
@@ -359,6 +364,9 @@ class CameraWorker:
                 who, meet, colours, hands = self._who(color, bodies, far, P, both, arms, k, colours, t, seek)
             except Exception as e:  # noqa: BLE001  seeing people must go on
                 self._no_kinds(e)
+        if seek:                                 # nobody is taken for a robot that stood there
+            real = {q[:2] for q in meet["maybe"]}
+            wears = [w for w in wears if w[:2] in real]
         if looked:
             self._keep_face(color, [p for p, k in zip(bodies, who) if k != "robot"], t)
             self.last_seen = {"t": t, "list": [person_place(cam, depth, p) + (q[2] > 0, None if k is None else k == "robot") for p, q, k in zip(bodies, top, who)]}
@@ -373,7 +381,7 @@ class CameraWorker:
         keep = (pts[:, 2] > OBS_MIN_H) & (pts[:, 2] < OBS_MAX_H) & \
                ~((np.abs(pts[:, 0]) < ROBOT_HALF_LEN) & (np.abs(pts[:, 1]) < ROBOT_HALF_W))
         snap = {"t": t, "pts": pts, "obs_xy": pts[keep, :2], "n_obs": int(keep.sum()),
-                "ang": ang, "dist": dist, "search": search, "near": near, "hands": hands, "colours": colours, "persons": persons,
+                "ang": ang, "dist": dist, "search": search, "near": near, "hands": hands, "colours": colours, "wears": wears, "persons": persons,
                 "seen": self.last_seen, "front": self.last_front, "people": max(len(people), len(persons)),
                 "state": self.tracker.state if tracking else "", "msg": self.tracker.msg if tracking else ""}
         snap.update(meet)

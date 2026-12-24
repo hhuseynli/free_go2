@@ -29,6 +29,17 @@ class Mood:
         return min(max(v * self.SPEED.get(self.name, 1.0), min(v, self.MIN_SPEED)), top)
 
 
+MORNING, EVENING = (5 * 60, 11 * 60), (18 * 60, 24 * 60)        # minutes since midnight: "Sabahiniz xeyir", "Axsaminiz xeyir"
+
+
+def in_time(name, minute):
+    """hi_morning..., hi_evening...: only at that time of the day, where he works. Every other sound: always."""
+    for start, (a, b) in (("hi_morning", MORNING), ("hi_evening", EVENING)):
+        if name.lower().startswith(start):
+            return a <= minute < b
+    return True
+
+
 # steps: ("do", action, seconds) · ("body", (roll, pitch, yaw), seconds) · ("sound", start of the name)
 #        ("cross", True, seconds): the cross step, a gait that goes on until it is switched off; the caller does that, whatever happens
 LEVEL = ("body", (0.0, 0.0, 0.0), 0.8)

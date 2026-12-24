@@ -14,7 +14,12 @@ python3 check.py                       # what is ready, what is missing
 ```
 
 Sounds: WAV files in `go2_brain/sounds/`. The start of the name decides when it is played: `bark hi happy no yes intro party yawn bye`, also
-`curious idle sit` and `hello_<name>`. Several of a kind (`hi1.wav`, `hi2.wav`) are mixed. A changed sound needs a new file name.
+`curious idle sit card` and `hello_<name>`. Several of a kind (`hi_neo.wav`, `hi_2.wav`) are mixed, never the same twice in a row. `hi_morning_...` only from 5 to 11
+o'clock, `hi_evening_...` from 18 to 24, by the time zone set with the working hours. `card_...`: said when a card is out and waits to be taken; silent without
+the file. Greetings and card sentences: at most 2.8 s. A changed sound needs a new file name.
+
+He greets the same stranger once in 15 minutes (told apart by the colours of the clothes, in memory only), somebody new 15 s after the last greeting at the
+earliest. A raised hand, waving or "come here" always counts.
 
 Speech: the speech-to-text runs on the robot itself (`~/neptun/stt`, see README, Neo). With a microphone on the robot, its name goes into `showroom.env`:
 

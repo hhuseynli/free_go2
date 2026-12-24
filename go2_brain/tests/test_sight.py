@@ -213,6 +213,7 @@ class BothTest(unittest.TestCase):
         self.assertAlmostEqual(w.snap["near"][1], 3.08, delta=.05)
         self.assertEqual(len(w.snap["persons"]), 1)
         self.assertEqual(len(w.snap["front"]["list"]), 1)
+        self.assertEqual([(q[:2], q[3]) for q in w.snap["wears"]], [(w.snap["persons"][0][:2], "front")])      # whose colours they are
         w._process(np.zeros((480, 640, 3), np.uint8), np.zeros((480, 640), np.float32), t, False)
         self.assertEqual(w.snap["front"]["t"], t)         # the same picture: scene.py does not count it twice
         self.assertEqual(w.detector.call_args_list[-1][0][0].shape[1], 640)
