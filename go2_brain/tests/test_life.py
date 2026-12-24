@@ -44,7 +44,7 @@ class LifeTest(Base):
         ctl.auto = True
         return ctl, r
 
-    def test_a_while_in_the_room(self, minutes=25):
+    def test_a_while_in_the_room(self, minutes=15):
         random.seed(3)
         ctl, r = self.dog(battery=80)
         states = collections.Counter()
@@ -55,15 +55,11 @@ class LifeTest(Base):
             states[s] += 1
         n = sum(states.values())
         print({k: round(v / n, 2) for k, v in states.items()}, "odo", round(r.odo), "hits", r.collisions, collections.Counter(a[1] for a in self.log))
-        self.assertTrue(.08 < states["LIFE walking"] / n < .5, states)
-        self.assertGreater(states["REST"] / n, .1)
+        self.assertGreater(states["LIFE walking"] / n, .75, states)      # always on the move
         self.assertEqual(states["WANDER"], 0)
         did = [a[1] for a in self.log]
-        self.assertTrue({"sitdown", "standdown"} <= set(did))
+        self.assertFalse({"sitdown", "standdown"} & set(did))           # rests on the charger only
         self.assertLessEqual(r.collisions, 1)
-        for _, a, (x, y) in self.log:                                   # naps beside something, not in the middle
-            if a == "standdown":
-                self.assertLess(np.hypot(r.surface[:, 0] - x, r.surface[:, 1] - y).min(), 1.4)
 
     def nap(self, ctl):
         ctl._rest_down(life.NAP, self.clock.t)
@@ -152,18 +148,14 @@ class LifeTest(Base):
         self.assertGreater(r.odo, 1.)
         self.assertEqual(r.collisions, 0)
 
-    def test_choice(self):
+    def test_one_stroll_after_the_other(self):
         lf = life.Life(0., random.Random(1))
-        lf.now = life.STROLL
-        n = collections.Counter()
-        for _ in range(300):
-            lf.nap_t = -1e9
-            lf.now = life.STROLL
-            n[lf.choose(0., "sleepy", True)] += 1
-        self.assertGreater(n[life.NAP], n[life.LINGER])
-        lf.now = life.STROLL
-        lf.nap_t = -1e9
-        self.assertNotEqual({lf.choose(0., "calm", False) for _ in range(20)} & {life.NAP}, {life.NAP})
+        for mood in ("calm", "sleepy", "excited", "curious"):
+            for was in (None, life.STROLL, life.LINGER, life.SIT, life.NAP):
+                lf.now, lf.nap_t = was, -1e9
+                self.assertEqual(lf.choose(0., mood, True), life.STROLL)
+        lf.begin(life.LINGER, 100.)                                     # with somebody he met: a moment
+        self.assertLessEqual(lf.until - 100., 5.)
 
 
 if __name__ == "__main__":

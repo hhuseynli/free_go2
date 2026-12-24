@@ -157,6 +157,7 @@ class FaceID:
     """Own thread, works only after ask(). answer(): "wait", ("known", name), "new" or "unclear"."""
     LOOKS, TIME_S = 3, 3.0
     SHOTS, ENROLL_S, GAP_S = 12, 45.0, 0.35
+    like = None              # how much the last face resembled somebody he knows, for the log
     job = None               # storing somebody new, started in the app: name, note, got, state (look, done, failed), text
 
     def __init__(self, log=print, book=None, reader=None, camera=None):
@@ -222,14 +223,16 @@ class FaceID:
 
     def look(self):
         """One question: several pictures must agree."""
-        votes, t0 = [], time.monotonic()
+        votes, t0, self.like = [], time.monotonic(), None
         while time.monotonic() - t0 < self.TIME_S:
             img = self.camera.grab()
             v = self.reader(img) if img is not None else None
             if v is None:
                 time.sleep(0.05)
                 continue
-            votes.append(self.book.match(v)[0])
+            who, like = self.book.match(v)
+            self.like = max(like, self.like or 0.0)
+            votes.append(who)
             for who in set(votes):
                 if votes.count(who) >= self.LOOKS:
                     return ("known", who) if who is not None else "new"

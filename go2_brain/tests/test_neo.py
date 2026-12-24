@@ -74,7 +74,7 @@ class Base(unittest.TestCase):
         ctl.dock_sens = Mock()
         ctl.dock_sens.latest.return_value = ([], "")
         ctl.audio = Mock()
-        ctl.audio.status.return_value = {"names": ["bark_1", "yes_1", "no_1", "happy_1"]}
+        ctl.audio.status.return_value = {"names": ["bark_1", "yes_1", "no_1", "sorry_1", "happy_1"]}
         return ctl, r
 
     def go(self, ctl, secs, until=lambda: False):

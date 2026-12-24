@@ -23,3 +23,5 @@ go2_brain/push/
 
 # settings of one place
 go2_brain/showroom.env
+# working hours set in the app
+go2_brain/work.json

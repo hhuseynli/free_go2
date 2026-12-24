@@ -64,6 +64,7 @@ import ears
 import greet
 import neo
 import undock
+import work
 import walls
 
 from nav import ROBOT_HALF_LEN, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
@@ -218,6 +219,7 @@ class Controller:
         self.trust = mapfind.Trust(self.grid if self.map_pending else None)      # notices when it is not where it thinks
         self.clear_map = False             # asked for in the app
         self.off_pad, self.up_since = False, None      # stood up from the charger by hand, or carried: lying somewhere else is not docked
+        self.work = work.Work()            # manual, or by itself between two times of the day
         self.stay = False                  # somebody sent it to the charger: it stays there until somebody wants it to walk
         self.home_wanted = False           # lost on the way home: go on as soon as it knows the place again
         self.pause_until = 0.0
@@ -349,6 +351,7 @@ class Controller:
                        and now - max(self.last_manual, self.last_remote) > 10.0
                        and not any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)))
         self._check_low_battery(auto or standing_by, charging, now)
+        self._check_work(charging, lying, remote or joy_on or busy, now)
         self._check_leave(charging, lying, remote or joy_on or busy, now)
         if self.dock_alone and self.dockrun is not None and not self.dockrun.active():
             self.dock_alone = False            # could not dock from where it was started: go to the charger on the map
@@ -919,7 +922,7 @@ class Controller:
                 "push_key": self.alerts.push.key if self.alerts.push is not None else "",
                 "mood": self.mood.name if getattr(self.args, "moods", False) else "",
                 "demo_gestures": getattr(self.args, "demo_gestures", False), "heard": self.heard, "listening": now < self.called_until,
-                "roam": self.roam, "undock_soc": getattr(self.args, "undock_soc", UNDOCK_SOC),
+                "work": self.work.status(), "roam": self.roam, "undock_soc": getattr(self.args, "undock_soc", UNDOCK_SOC),
             }
 
     # ------------------------------------------------------------ dock (shadow)
@@ -1051,6 +1054,27 @@ class Controller:
             if err is None:
                 self.low_tries = min(self.low_tries + 1, 6)
             self.log("Battery %d%%: " % soc + (err or "going back to the charger by itself"))
+
+    # ------------------------------------------------------------ working hours
+    def _check_work(self, charging, lying, busy, now):
+        docked = lying and self.dockrun is not None and self.dockrun.phase == "docked" and not self.off_pad
+        busy = busy or self.args.dry_run or self.track or any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come, self.show, self.greet))
+        todo = self.work.step(now, self.roam, charging is True and lying or docked, busy)
+        if todo == "start":
+            with self.lock:
+                self.roam, self.stay = True, False             # _check_leave gets him off as soon as he is charged
+            self.log("Working hours: he starts when he is charged")
+        elif todo == "home":
+            err = self._go_home()
+            if err is None:
+                self.stay = True
+            else:                                              # no way home known: he does not walk on after hours
+                with self.cmd_lock:
+                    with self.lock:
+                        self.auto = False
+                        self.gen += 1
+                    self._send_stop()
+            self.log("Working hours are over: " + (err or "going to the charger"))
 
     # ------------------------------------------------------------ off the charger again
     def _check_leave(self, charging, lying, busy, now):
@@ -1481,7 +1505,7 @@ class Controller:
                 self.cards.gave(now, gr.name, self.colours)
             self._bark("hello_" + gr.name.lower() if gr.name else "happy")
         elif event == "sorry":
-            self._bark("no")
+            self._bark("sorry")
         elif event == "again":
             self.log("Met %s again: no new greeting yet" % gr.name)
         elif event == "card" and not self._ask_card(gr):
@@ -1546,7 +1570,9 @@ class Controller:
             gr.want_card = False
             self.log("No card: the dispenser has not answered for {:.0f} s".format(time.time() - gone))
         gr.want_intro = gr.want_card and gr.name is None
-        self.log("Met " + (gr.name or "somebody new") + (" · had a card already" if wants and had else ""))
+        like = getattr(self.faces, "like", None)
+        self.log("Met " + (gr.name or {"new": "somebody new", "unclear": "somebody, face not seen well enough"}.get(who, "somebody"))
+                 + (" (likeness %.2f, %.2f is needed)" % (like, __import__("faces").SAME) if isinstance(like, float) else "") + (" · had a card already" if wants and had else ""))
 
     def _lean(self, lean, now):
         """Body pose. It waits until the robot really stands (a pose together with Move is lost)."""
@@ -1969,6 +1995,7 @@ class Controller:
                 changed = self.auto != on
                 self.auto = self.roam = on
                 self.stay = self.stay and not on
+                (self.work.asked if on else self.work.pause)()
                 if not on:
                     self.gen += 1
             if not on:
@@ -1976,6 +2003,15 @@ class Controller:
                     self._send_stop()
             if changed:
                 self.log("Wandering " + ("ON" if on else "OFF") + " (web panel)")
+        elif path == "/api/work":
+            try:
+                self.work.change(body)
+            except (ValueError, TypeError, OSError) as e:
+                return {"ok": False, "error": str(e)}
+            self.work.paused, self.work.extra, self.work.last_in = None, False, None
+            if self.work.set["mode"] == "manual" and self.roam:            # from now on only when somebody asks him to
+                return self.api("/api/auto", {"on": False})
+            self.log("Work: %(mode)s, %(from)s to %(to)s" % self.work.set)
         elif path == "/api/track":
             on = bool(body.get("on"))
             if on and (self.cam is None or not self.cam.can_track()):
@@ -1996,6 +2032,7 @@ class Controller:
             self._set_track(False, None)
             with self.lock:
                 self.auto = self.roam = self.leaving = False
+                self.work.pause()
                 self.joy, self.joy_t = (0.0, 0.0, 0.0), 0.0
                 self.gen += 1
             with self.cmd_lock:
@@ -2042,6 +2079,7 @@ class Controller:
                     return {"ok": False, "error": err}
                 self.dock_alone = True
                 self.stay = True
+                self.work.parked()
             else:
                 self._home_cancel("panel")
                 self._dock_abort("panel")
@@ -2058,6 +2096,7 @@ class Controller:
                 err = self._go_home()
                 if err is None or self.robot.charging() is True:
                     self.stay = True
+                    self.work.parked()
                 if err:
                     return {"ok": False, "error": err}
             else:

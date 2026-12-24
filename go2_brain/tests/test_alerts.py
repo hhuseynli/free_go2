@@ -131,7 +131,7 @@ class OfflineTest(Base):
             self.clock.t += .1
             ctl.step(self.clock.t)
             _t.sleep(.005)
-        self.assertEqual([c[0][0] for c in ctl.audio.play.call_args_list][-1], "no_1")
+        self.assertEqual([c[0][0] for c in ctl.audio.play.call_args_list][-1], "sorry_1")
         self.go(ctl, 90)
         self.assertIn(ctl.state, ("WANDER", "GREET"))
         self.assertIn("cards", [a["kind"] for a in ctl.alerts.list()])

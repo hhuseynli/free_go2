@@ -110,8 +110,22 @@ function renderAlerts(s) {
 }
 const line = (id, name, sub) => { const t = $(id).querySelector(".tx"); text(t.firstElementChild, name); if (sub !== undefined) text(t.lastElementChild, sub); };
 let sliding = 0;
+function renderWork(w) {
+  $("work").hidden = !w; if (!w) return;
+  document.querySelectorAll("#wMode button").forEach(b => { const on = b.dataset.m === w.mode; b.classList.toggle("on", on); b.setAttribute("aria-checked", on); });
+  $("wHours").hidden = w.mode !== "auto";
+  for (const [id, k] of [["wFrom", "from"], ["wTo", "to"]]) if (document.activeElement !== $(id)) $(id).value = w[k];
+  text($("wInfo"), w.mode !== "auto" ? "He only walks when somebody tells him to" : w.paused ? "Paused by STOP. He starts again at " + w.from + ", or when you tap Let him live"
+    : w.inside ? "Working until " + w.to + ". He charges in between when the battery is low" : "Off work until " + w.from);
+}
+const work = b => post("/api/work", { tz: -new Date().getTimezoneOffset(), ...b });       // the robot's own clock is set to another country
+document.querySelectorAll("#wMode button").forEach(b => b.onclick = () => {
+  if (b.dataset.m !== "auto") return work({ mode: "manual" });
+  if (confirm("Automatic: Neo gets off the charger and walks around by himself during working hours, every day, also when nobody is next to him. Is his area free of cars, stairs and cables?")) work({ mode: "auto" });
+});
+$("wFrom").onchange = e => e.target.value && work({ from: e.target.value }); $("wTo").onchange = e => e.target.value && work({ to: e.target.value });
 function renderMore(s, busy) {
-  renderAlerts(s); $("sLive").checked = !!(s.auto || s.roam);
+  renderAlerts(s); renderWork(s.work); $("sLive").checked = !!(s.auto || s.roam);
   if (performance.now() - sliding > 1500) for (const [r, v, k] of [["sAuto", "vAuto", "auto_speed"], ["sMan", "vMan", "manual_speed"]]) { $(r).max = s.max_speed; $(r).value = s[k]; text($(v), s[k].toFixed(2) + " m/s"); }
   $("guard").checked = s.guard; $("camobs").checked = s.cam_obs;
   const c = s.cam, run = s.dock && s.dock.run, docking = !!(run && run.active);

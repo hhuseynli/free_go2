@@ -107,7 +107,7 @@ class GreetTest(Base):
     def test_no_card_left(self):
         ctl, r = self.meet(1, "empty", None)
         self.go(ctl, 20, lambda: ctl.state != "GREET")
-        self.assertEqual(self.sounds(ctl)[-1], "no_1")
+        self.assertEqual(self.sounds(ctl)[-1], "sorry_1")
 
     def test_stop_and_remote_end_it(self):
         for how in ("stop", "remote"):

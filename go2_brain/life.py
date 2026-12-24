@@ -1,5 +1,5 @@
-"""How a dog lives in a room: a short stroll to a place it knows, then it stands and looks around, sits, or naps by a wall.
-It gets up when somebody comes or calls. Computes only; wander.py sends the motion."""
+"""How a dog lives in a room: one stroll after the other to places it knows, a short look around with the people it meets.
+It does not sit or nap by itself (user decision, 2026-12-24): it rests on the charger, or lies down when the motors are hot. Computes only; wander.py sends the motion."""
 import math
 import random
 
@@ -10,14 +10,14 @@ import homing
 from gridnav import RES
 
 STROLL, LINGER, SIT, NAP = "stroll", "linger", "sit", "nap"
-SECONDS = {STROLL: (15.0, 45.0), LINGER: (8.0, 25.0), SIT: (15.0, 40.0), NAP: (60.0, 180.0)}
+SECONDS = {STROLL: (15.0, 45.0), LINGER: (2.0, 5.0), SIT: (15.0, 40.0), NAP: (60.0, 180.0)}
 # what comes after what (weights)
 AFTER = {
-    None: {LINGER: 1},
-    STROLL: {STROLL: 3, LINGER: 5, SIT: 2, NAP: 2},
-    LINGER: {STROLL: 8, SIT: 1, NAP: 1},
-    SIT: {LINGER: 1, STROLL: 2, NAP: 1},
-    NAP: {LINGER: 1},
+    None: {STROLL: 1},
+    STROLL: {STROLL: 1},
+    LINGER: {STROLL: 1},
+    SIT: {STROLL: 1},
+    NAP: {STROLL: 1},
 }
 NAP_GAP_S = 300.0            # not one nap after the other
 NAP_ROOM = (0.5, 0.95)       # m to the nearest wall or furniture: beside it, never in the middle where people trip over it
@@ -47,7 +47,7 @@ class Life:
         elif mood == "excited":
             w = {k: v * {NAP: 0, STROLL: 2}.get(k, 1) for k, v in w.items()}
         if not may_nap or now - self.nap_t < NAP_GAP_S:
-            w[NAP] = 0
+            w.pop(NAP, None)
         self.begin(self.rnd.choices(list(w), list(w.values()))[0] if any(w.values()) else LINGER, now, mood)
         return self.now
 
