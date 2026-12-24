@@ -76,6 +76,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MAP_DIR = os.path.join(HERE, "maps")
 MAP_FILE = os.path.join(MAP_DIR, "last.npz")
 MAP_SAVE_SEC = 30.0
+DEAF_S = 6.0                 # s told to walk and not budging: a stop, then again. Short stalls are normal, the real ones took 16 to 80 s
 ASIDE = "aside.npz", "aside_dock.json"        # the last map that did not fit after a restart, and its charger
 
 JOY_TIMEOUT = 0.5      # s: without a signal from the web joystick for this long the manual command is cleared
@@ -892,7 +893,7 @@ class Controller:
         if (self.deaf_t is None or now - last > 0.5 or raw[3:4] != at[3:4] or math.hypot(raw[0] - at[0], raw[1] - at[1]) > 0.04 or abs(math.remainder(raw[2] - at[2], 2 * math.pi)) > 0.06):
             self.deaf_t, self.deaf_at = now, raw
             return False
-        if now - self.deaf_t < 2.5:
+        if now - self.deaf_t < DEAF_S:
             return False
         self.deaf_t = None
         self.log("He does not follow the walk command: a stop, then again")

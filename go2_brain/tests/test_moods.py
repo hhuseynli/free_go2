@@ -159,7 +159,9 @@ class ShowTest(Base):
         self.assertFalse(deaf[0])
         self.assertGreater(r.odo - x, .3)
         deaf[0], x = True, r.odo                                                      # deaf for a reason nobody knows
-        self.go(ctl, 8)
+        self.go(ctl, 5)
+        self.assertTrue(deaf[0])                                                      # a short stall is left alone
+        self.go(ctl, 7)
         self.assertGreater(r.odo - x, .5)
 
     def test_no_room_no_party(self):
