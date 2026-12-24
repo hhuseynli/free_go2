@@ -10,6 +10,15 @@ import greet
 from tests.test_neo import Base
 
 
+class GreetingIsNotCutTest(unittest.TestCase):
+    def test_the_next_sound_waits_for_the_end_of_the_sentence(self):
+        import os
+        import wave
+        with wave.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sounds", "hi_neo.wav")) as w:
+            self.assertEqual((w.getframerate(), w.getnchannels(), w.getsampwidth()), (16000, 1, 2))
+            self.assertGreaterEqual(greet.Greet.LOOK_S, w.getnframes() / 16000 + 1.0)      # his speaker starts about 0.9 s late
+
+
 class SpotTest(unittest.TestCase):
     def test_when_it_greets(self):
         s = greet.Spot()

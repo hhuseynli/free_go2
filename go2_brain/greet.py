@@ -59,7 +59,7 @@ class Greet:
     step() returns (command, body pose or None, event or None). Events: "hi", "decide", "card", "intro", "happy", "sorry", "again".
     recent: names greeted a short while ago. Then it looks who it is before it says anything, and leaves them in peace ("again").
     After "decide" the caller sets want_card and want_intro: by then it knows who it is."""
-    TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 3.4, 3.5, 40.0, 25.0, 2.0      # LOOK_S: "Men Neoyam, meni sigalla" is over 3.2 s after the command
+    TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 3.8, 3.5, 40.0, 25.0, 2.0      # LOOK_S: "Men Neoyam, meni sigalla" (2.6 s) is over 3.5 s after the command
     RECENT_S = 600.0         # somebody he knows is greeted again after this long; a raised hand always counts
     PET_S, PET_M = 8.0, 1.5  # he asked to be stroked: stands still while somebody is this close, this long at most
     TURN = 0.5
