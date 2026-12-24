@@ -11,6 +11,7 @@ cd go2_brain
 pip3 install --user pywebpush          # alerts with the app closed (needs internet)
 python3 faces.py --get-models          # known people (needs internet)
 python3 check.py                       # what is ready, what is missing
+sudo ./wifi_setup.sh                   # once, optional: lets the app change his Wi-Fi network. Read it first
 ```
 
 Sounds: WAV files in `go2_brain/sounds/`. The start of the name decides when it is played: `bark hi happy no yes intro party yawn bye`, also

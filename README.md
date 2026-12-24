@@ -210,3 +210,7 @@ cd ~/free_go2/go2_brain
   Without a name of your own: `./make_cert.sh` on the Jetson (phones warn once), then `https://<IP>:8443`.
 - **After a reboot**: `./start_at_boot.sh on` starts everything by itself, standing still, wandering off. `off` ends that.
 - There is no login: whoever is on the Wi-Fi can drive. Keep the robot off the guest network.
+- Wi-Fi page (More, Wi-Fi): networks of Neo and of the card dispenser. Looking works at once; changing Neo's network needs `sudo ./wifi_setup.sh` once on the robot
+  (undo: `sudo ./wifi_setup.sh undo`). It gives his user four fixed commands of a small root helper (`wifi_helper.py`), for wlan0 only. A new network gets 25 s to work, else he
+  goes back by himself, also when `wander.py` died. His address changes with the network: the app shows where to find him, and phones with alerts are told.
+  The https certificate and the app icon belong to the old address: run `./make_cert.sh` again and do `/setup` on the phone again.

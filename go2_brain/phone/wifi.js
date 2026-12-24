@@ -43,7 +43,7 @@ function drawWifi() {
   text($("wlInfo"), job && !going ? outcome(job) : ""); $("wlInfo").classList.toggle("bad", !!(job && job.state !== "ok"));
   const known = new Set(n.saved.map(q => q.ssid)), back = n.saved.find(q => q.uuid === n.prev);
   wlSee("wlBack", !!back); if (back) line("wlBack", "Go back to " + back.ssid, "The network before this one"); $("wlBack").onclick = () => back && goTo(back);
-  rowsOf("wlSaved", n.saved.filter(q => !now || q.uuid !== now.uuid), q => [q.ssid, bars(q.signal) + (q.last ? ", his address was " + q.last : ""), () => goTo(q)], "No other saved networks");
+  rowsOf("wlSaved", n.saved.filter(q => (!now || q.uuid !== now.uuid) && q !== back), q => [q.ssid, bars(q.signal) + (q.last ? ", his address was " + q.last : ""), () => goTo(q)], "No other saved networks");
   rowsOf("wlNets", n.networks.filter(q => !q.now && !known.has(q.ssid)), q => [q.ssid, bars(q.signal) + (NEEDS[q.kind] || "") + (q.slow ? "" : ", 5 GHz"), () => openForm({ who: "neo", ...q })], n.scanning ? "Searching" : "Nothing new found");
   $("wlScan").disabled = n.scanning || !n.right; text($("wlScan"), n.scanning ? "Searching" : "Search");
   $("wlOther").disabled = !n.right;
@@ -90,11 +90,14 @@ function findHim(f) {
   if (box.dataset.key === key) return;
   box.dataset.key = key; box.textContent = "";
   box.append(el("p", "1. Join " + f.ssid + " with this phone."), el("p", l.length ? "2. Then open:" : "2. His new address is in the list of devices in the router."));
-  l.forEach((u, i) => { const a = el("a", u, "wide"); a.href = u; box.append(a, el("p", i || !f.last ? "Most phones find this name." : "His address there the last time. It can change.", "mut")); });
-  box.append(el("p", "Phones that get his alerts are told the new address. If it does not work he comes back by himself, and this page goes on.", "mut"));
+  l.forEach((u, i) => { const a = el("a", u, "wide"); a.href = u; box.append(a, el("p", i || !f.last ? "Many phones find this name." : "His address there the last time. It can change.", "mut")); });
+  box.append(el("p", "Phones that get his alerts are told the new address. If it does not work he comes back by himself, and this page goes on. The app icon and holding to talk stay at the old address, until somebody runs ./make_cert.sh on the robot and /setup on the phone again.", "mut"));
 }
-const lead = (f, l) => "Neo leaves " + (net.now ? net.now.ssid + " " : "his network ") + "and joins " + f.ssid + ". This phone loses him, and STOP too: keep the remote near. Then join " + f.ssid + " with this phone and open "
-  + (l.length ? l.map(u => u.slice(7)).join(" or ") : "his new address, it is in the list of devices in the router") + ". The app icon and holding to talk only work at the old address, until make_cert.sh was run again on the robot. If it does not work, he comes back by himself within 2 minutes.";
+const lead = (f, l) => {
+  const d = net.disp, stays = !f.take && d && d.online && d.net && d.net.ssid !== f.ssid;
+  return "Neo leaves " + (net.now ? net.now.ssid : "his network") + " for " + f.ssid + ". This phone loses him, and STOP: keep the remote near. Then join " + f.ssid + " with this phone and open " + (l.length ? l.map(u => u.slice(7)).join(" or ") : "his new address (see the router)")
+    + ". If it does not work, he comes back within 2 minutes." + (f.take ? " In between he comes back once, for the dispenser." : stays ? " The card dispenser stays behind: no cards until it is there too." : "");
+};
 async function sendWifi(data) {
   const j = await call("/api/wifi", data, 5000);
   if (j && j.ok) return true;
