@@ -77,6 +77,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MAP_DIR = os.path.join(HERE, "maps")
 MAP_FILE = os.path.join(MAP_DIR, "last.npz")
 MAP_SAVE_SEC = 30.0
+PAW_CLEAR, PAW_ROOM = 0.6, 0.45      # m free ahead of him and around his middle to lift a paw
 DEAF_S = 6.0                 # s told to walk and not budging: a stop, then again. Short stalls are normal, the real ones took 16 to 80 s
 ASIDE = "aside.npz", "aside_dock.json"        # the last map that did not fit after a restart, and its charger
 
@@ -1564,6 +1565,7 @@ class Controller:
             self.faces.ask()
             who = "wait"
         talking = self.audio is not None and gr.phase == "intro" and self.audio.status().get("playing") is True
+        gr.paw = self._paw_free(near, obs)
         raw, lean, event = gr.step(now, near, who=who, card=self.greet_card, talking=talking)
         if event == "decide":
             self._decide(gr, who, now)
@@ -1571,7 +1573,9 @@ class Controller:
             self._bark("intro")
         elif event == "hi" or event == "hello" and not self._hello(gr.name):
             self._bark("hi")
-        elif event == "happy":
+        if event == "paw":
+            self._paw(gr, now)
+        if event == "happy":
             if gr.want_card:
                 self.mood.card_taken(now)
                 self.cards.gave(now, self.colours)
@@ -1589,6 +1593,24 @@ class Controller:
             return "stop", gr.info, []
         cmd, notes = check_cmd(view, pose, raw, obs.xy)
         return cmd, gr.info, notes
+
+    def _paw_free(self, near, obs):
+        """May he lift his paw to greet? Nobody and nothing right in front of it, a little room behind (he rocks back 10 cm), legs not warm."""
+        d = near[1] if near is not None else None
+        return (self.heat.state == "ok" and not self.args.dry_run and (d is None or d >= greet.Greet.PAW_M)
+                and obs.has_lidar and obs.clear(0.0) >= PAW_CLEAR and self._room() >= PAW_ROOM)
+
+    def _paw(self, gr, now):
+        with self.cmd_lock:
+            if self.gen != self.greet_gen:                       # STOP came in between
+                return
+            self._level()
+            self.trick_until = now + gr.PAW_S
+            code = self.robot.action("hello")
+        if code != 0:
+            self.trick_until = 0.0
+            self.log("The robot did not accept the wave (code %s)" % code)
+            gr.no_paw(now)
 
     @staticmethod
     def _like(a, b):

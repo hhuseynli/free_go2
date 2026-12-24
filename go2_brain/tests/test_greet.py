@@ -81,7 +81,7 @@ class GreetTest(Base):
         self.go(ctl, 20, lambda: ctl.state != "GREET")
         ctl.disp.give_card.assert_not_called()
         self.assertEqual(self.sounds(ctl), ["bark_1", "happy_1"])
-        self.assertEqual(r.body.call_args_list[0][0], (0., greet.LOOK_UP, 0.))
+        self.assertIn((0., greet.LOOK_UP, 0.), [c[0] for c in r.body.call_args_list])
         self.assertEqual(r.body.call_args[0], (0., 0., 0.))
         self.go(ctl, 5)
         self.assertEqual(ctl.state, "WANDER")
@@ -104,6 +104,57 @@ class GreetTest(Base):
         ctl.disp.give_card.assert_called_once()
         self.assertIn("happy_1", self.sounds(ctl))
 
+    def actions(self, r):
+        return [c[0][0] for c in r.action.call_args_list if c[0][0] == "hello"]
+
+    def paw(self, prepare=None, code=0, room=2.):
+        def more(ctl):
+            ctl.robot.action, ctl._room = Mock(return_value=code), lambda: room
+            if prepare is not None:
+                prepare(ctl)
+        ctl, r = self.meet(0, prepare=more)
+        return ctl, r
+
+    def test_he_lifts_his_paw_while_he_says_hello(self):
+        ctl, r = self.paw()
+        self.go(ctl, 10, lambda: self.actions(r))
+        self.assertEqual(self.actions(r), ["hello"])
+        self.assertEqual(r.body.call_args[0], (0., 0., 0.))                 # level before he lifts it
+        n, x = r.body.call_count, r.odo
+        self.go(ctl, 4.5)
+        self.assertEqual(r.body.call_count, n)
+        self.assertAlmostEqual(r.odo, x, places=2)                # nothing disturbs the wave
+        self.go(ctl, 30, lambda: ctl.state != "GREET")
+        self.assertNotEqual(ctl.state, "GREET")
+        self.assertEqual(self.actions(r), ["hello"])                        # once
+
+    def test_no_paw_when_it_is_not_safe(self):
+        def warm(ctl):
+            ctl.heat.state, ctl.heat.update = "warm", lambda *a: None
+        for kw in (dict(prepare=warm), dict(room=.3)):
+            ctl, r = self.paw(**kw)
+            self.go(ctl, 30, lambda: ctl.state != "GREET")
+            self.assertEqual(self.actions(r), [])
+            self.assertTrue(self.sounds(ctl))                               # he greets all the same
+        ctl, r = self.paw()
+        obs = Mock(has_lidar=True, clear=lambda a: 3.)
+        self.assertTrue(ctl._paw_free((0., 1.2), obs))
+        self.assertFalse(ctl._paw_free((0., .5), obs))                      # somebody right in front of the paw
+        obs.clear = lambda a: .4
+        self.assertFalse(ctl._paw_free(None, obs))
+
+    def test_refused_wave_and_stop(self):
+        ctl, r = self.paw(code=3203)
+        self.go(ctl, 10, lambda: self.actions(r))
+        t = self.clock.t
+        self.go(ctl, 30, lambda: ctl.state != "GREET")
+        self.assertLess(self.clock.t - t, 12.)                              # goes on without it
+        ctl, r = self.paw()
+        self.go(ctl, 10, lambda: ctl.greet is not None and ctl.greet.phase == "off")
+        ctl.api("/api/stop", {})
+        self.go(ctl, 10)
+        self.assertEqual(self.actions(r), [])
+
     def test_no_card_left(self):
         ctl, r = self.meet(1, "empty", None)
         self.go(ctl, 20, lambda: ctl.state != "GREET")
@@ -112,7 +163,8 @@ class GreetTest(Base):
     def test_stop_and_remote_end_it(self):
         for how in ("stop", "remote"):
             ctl, r = self.meet(0)
-            self.go(ctl, 4, lambda: ctl.body_on)
+            self.go(ctl, 12, lambda: ctl.body_on)                        # after the wave, up to the face
+            self.assertTrue(ctl.body_on)
             n = r.body.call_count
             if how == "stop":
                 ctl.api("/api/stop", {})
