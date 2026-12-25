@@ -789,8 +789,9 @@ def play_cars(seed, p, plan, r, ctl, eye, clock, say, go, log):
         while clock.t < limit and not home() and not (ctl.leave is not None and ctl.leave.phase == "stuck") and not r.car_touches:
             go(5, each=watch, until=home)
             if ctl._car_at_charger() or ctl.cars.old:                          # he will not go there, or he waits to be driven
-                go(20, each=watch)
-                break
+                go(60, each=watch, until=home)                         # the margin shrinks when he looks at the car: then he tries again
+                if ctl._car_at_charger() or ctl.cars.old:
+                    break
     walked = r.odo - walked
     docked = ctl.dockrun is not None and ctl.dockrun.phase == "docked" and r._contact()
     end = ("docked" if docked else "stuck beside a car, says so" if ctl.leave is not None and ctl.leave.phase == "stuck" else "car at the charger, says so" if ctl._car_at_charger() and told("too close to the charger")
