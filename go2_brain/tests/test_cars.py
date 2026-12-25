@@ -293,6 +293,28 @@ class NeoTest(Base):
         self.assertLess(r.x, x0 - .08)
         self.assertGreater(ctl.cars.nearest(ctl.pose)[1], cars.BASE - .1)
 
+    def test_turns_and_looks_before_a_blind_step(self):
+        ctl, r = self.cars_world((-.6, -1., 0.))
+        self.go(ctl, 2)
+        obs = SimpleNamespace(xy=np.zeros((0, 2)))
+        cmd, why = ctl._cars_gate((0., .25, 0.), "WANDER", ctl.pose, self.clock.t, obs)
+        self.assertEqual((cmd, why), ((0., 0., .5), "looks for cars there first"))
+        a = ctl.pose[2] + 1.4                                          # turned there: then he may
+        ctl.cars.looks.append((self.clock.t, (ctl.pose[0], ctl.pose[1], a), []))
+        ctl.cars.trod.append((self.clock.t, (ctl.pose[0], ctl.pose[1], a)))
+        ctl.car_turn = None
+        cmd, why = ctl._cars_gate((0., .25, 0.), "WANDER", ctl.pose, self.clock.t, obs)
+        self.assertEqual(cmd[1], .25)
+        ctl.cars.looks[-1] = (self.clock.t, (ctl.pose[0], ctl.pose[1], a), [(-.6, .6, 0.)])     # but not when a car was there
+        ctl.cars.trod = []
+        self.assertNotEqual(ctl._cars_gate((0., .25, 0.), "WANDER", ctl.pose, self.clock.t, obs)[0][1:2], (.25,))
+
+    def test_very_near_look_reaches_him(self):
+        c = cars.Cars(log=lambda m: None)
+        c.on = True
+        c.take(a_look(1., (0., 0., 0.), (44, -44, 0., .8)), None)
+        self.assertLess(c.nearest((0., 0., 0.))[1], .45)
+
     def test_stop_wins_over_leaving(self):
         ctl, r = self.cars_world((-.6, -1., 0.))
         self.go(ctl, 3)

@@ -1350,6 +1350,7 @@ class Controller:
             self.dockrun = None
 
     # ------------------------------------------------------------ cars (cars.py)
+    car_turn, car_turned = None, -1e9   # (direction to look in, since when); when he last did that
     car_ask = False                   # he would like to get off the charger, but somebody has to look behind him first
 
     def _dock_frame(self):
@@ -1465,7 +1466,7 @@ class Controller:
         return cmd, "Going back the way he came, away from a car", []
 
     def _cars_gate(self, cmd, state, pose, now, obs):
-        """The last check of every walk command while cars are expected. It only ever takes motion away. -> (command or "stop", note or None)"""
+        """The last check of every walk command while cars are expected. It takes motion away, or turns him on the spot to look first. -> (command or "stop", note or None)"""
         c, alone = self.cars, state != "MANUAL"
         if alone and self._cars_no(now) is not None:
             return "stop", self._cars_no(now)
@@ -1480,8 +1481,17 @@ class Controller:
             if cmd[0] > .02 and abs(math.remainder(at - pose[2], 2 * math.pi)) > cars.TURNED:
                 cmd, note = (0., 0., cmd[2]), "looks for cars there first"
             elif (cmd[0] < -.02 or abs(cmd[1]) > .04) and c.unseen(now, pose, cmd):
-                on = (max(cmd[0], 0.), 0., cmd[2])
-                cmd, note = on, "has not looked for cars there lately"
+                if state in ("WANDER", "HOME") and self.car_turn is None and now > self.car_turned + 6.:       # else he would stand here for good
+                    self.car_turn = pose[2] + math.atan2(cmd[1], cmd[0]), now
+                cmd, note = (max(cmd[0], 0.), 0., cmd[2]), "has not looked for cars there lately"
+            if self.car_turn is not None:                              # turns there and looks, then he may
+                a, t = self.car_turn
+                a = math.remainder(a - pose[2], 2 * math.pi)
+                turn = (0., 0., math.copysign(.5, a))
+                if state not in ("WANDER", "HOME") or abs(a) < .35 or now - t > 9. or check_cmd(self.view, pose, turn, obs.xy)[0] != turn:
+                    self.car_turn, self.car_turned = None, now
+                else:
+                    cmd, note = turn, "looks for cars there first"
         if c.inside(pose, slack=-.10) is not None:                 # in a zone the map is full of obstacles and check_cmd() cannot tell a wall: once more without
             bare = self.grid.local(pose[0], pose[1], now, zones=False)
             cmd, more = check_cmd(bare, pose, cmd, obs.xy)
