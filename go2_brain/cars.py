@@ -24,7 +24,7 @@ SIZE = {"car": (4.6, .4, 3.4, 5.6, 1.9, .10), "truck": (5.2, .7, 3.6, 8., 2.05, 
         "motorcycle": (2.1, .2, 1.6, 2.7, .85, .1)}                      # length, its spread, least, most, width, its spread
 OVER = 1.0                            # m: the bumper reaches this far over the place where the first wheel stands on the floor
 # Margin in m between his body and the outline. BASE: 0.15 to stop, and 0.30 for what the simulator does not know. (There the side of the car next to
-# him was inside the outline by 0.15 or more in 99 of 100 looks, in the worst one it stuck out 0.37.) SLIP: how far the map moved under him within so many seconds of walking since the car was last seen: 99 of 100 values in the
+# him was inside the outline in 99 of 100 looks; in 3 of 400 walks it stuck out by 0.3 to 1.3 for a look or two.) SLIP: how far the map moved under him within so many seconds of walking since the car was last seen: 99 of 100 values in the
 # recording of 2026-12-24 (41 minutes, 116 m), and at the end what one correction can do at once (1.0 to 1.36 m that day).
 BASE = .45
 SLIP = ((0., 5., 10., 20., 30., 60.), (0., .33, .46, .68, .90, 1.35))

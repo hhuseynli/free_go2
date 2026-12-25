@@ -1711,7 +1711,7 @@ class Controller:
                 ("cam", bool(cam_err), 10, False, "Depth camera: %s" % cam_err),
                 ("sound", bool(sound_err), 3, False, "Speaker: %s" % sound_err),
                 ("mode", mode.startswith("error:"), 20, True, "He cannot walk now. Restart him if this stays (motion service: %s)" % mode[6:].strip()),
-                ("car near", near is not None and near[2] < cars.NEAR_M, 0, False, "Neo is %.1f m from a car" % (max(near[1], 0.) if near is not None else 0.)),
+                ("car near", near is not None and near[2] < cars.NEAR_M, 0, False, "Neo is close to a car"),
                 ("car eye", self.cars.on and self.car_why is not None and (self.roam or home is not None and home.active()), 8, True, str(self.car_why)),
                 ("car behind", self.cars.on and self.car_ask and charging is not False, 0, False, "Neo wants to leave the charger. Look whether a car stands behind him, then tap Get off"),
                 ("stt", self.links is not None and self.links.state.get("stt") is False, 60, False, "He does not understand speech now. Use the buttons in the app")):
