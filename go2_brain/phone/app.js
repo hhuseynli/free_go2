@@ -186,15 +186,51 @@ function views() {                                       // only the picture on 
   const live = page() === "control" && !document.hidden;
   for (const v of ["scene", "front"]) { const e = $("v-" + v); e.classList.toggle("main", v === main); e.classList.toggle("pip", v !== main); }
   const e = $("v-front"), img = e.querySelector("img");
-  const src = innerHeight > innerWidth ? "/both" : "/front";         // upright: both cameras as one tall picture
-  if (live && img.dataset.on !== src) { img.dataset.on = src; img.src = src + "?t=" + Date.now(); }
+  const src = innerHeight > innerWidth ? "/both?tall" : "/both?wide";         // both cameras as one picture, tall or wide
+  if (live && img.dataset.on !== src) { img.dataset.on = src; eye.map = null; img.src = src + "&t=" + Date.now(); }
   if (!live && img.dataset.on) { delete img.dataset.on; img.src = "data:,"; e.classList.remove("none"); }
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.v === main));
-  stage();
+  $("fit").hidden = main !== "front"; stage(); place();
 }
+// The camera picture: fills the screen, or shows its full width. A finger moves it, two fingers make it bigger.
+const eye = { full: store("full") === "1", x: .5, y: .35, z: 1, map: null, busy: false, r: null };
+function place() {
+  const e = $("v-front"), img = e.querySelector("img"), w = e.clientWidth, h = e.clientHeight, a = img.naturalWidth, b = img.naturalHeight, big = main === "front";
+  text($("fit"), eye.full ? "Fill screen" : "Full width"); if (!w || !a || !img.dataset.on) return;
+  const s = (big && eye.full ? Math.min(w / a, h / b) : Math.max(w / a, h / b)) * (big ? eye.z : 1), iw = a * s, ih = b * s;
+  const at = (room, k) => room >= 0 ? room / 2 : room * k, l = at(w - iw, big ? eye.x : .5), t = at(h - ih, big ? eye.y : .5);
+  Object.assign(img.style, { width: iw + "px", height: ih + "px", left: l + "px", top: t + "px" }); eye.r = { l, t, w: iw, h: ih, mx: iw - w, my: ih - h };
+  if (eye.d) named(eye.d);
+}
+function spot(m, az, el) {                               // a direction -> where in the picture, 0..1
+  const v = (m.top - el) / (m.top - m.bottom); if (v > .99) return null;
+  const y = Math.max(.02, v), L = az < 0 ? m.left : m.right, half = L[Math.min(L.length - 1, Math.max(0, Math.round(y * (L.length - 1))))], a = Math.abs(az); if (a > half) return null;
+  let lo = 0, hi = 1; for (let i = 0; i < 14; i++) { const u = (lo + hi) / 2; m.middle * u + (half - m.middle) * u * u * u < a ? lo = u : hi = u; }
+  return [.5 + (az < 0 ? -lo : lo) / 2, y];
+}
+const CALL = { person: "Person", robot: "Robot", table: "Table", chair: "Chair", sofa: "Sofa", plant: "Plant", screen: "Screen", bag: "Bag", fridge: "Fridge", animal: "Animal", car: "Car" };
+async function named(d) {                                // names in the picture: the same list as in the map
+  const box = $("names"), img = $("v-front").querySelector("img"); eye.d = d; const on = main === "front" && page() === "control" && img.dataset.on && img.naturalWidth && !$("v-front").classList.contains("none");
+  if (on && !eye.map && !eye.busy) { eye.busy = true; const src = img.dataset.on; const m = await call("/api/view.json?" + src.split("?")[1], undefined, 1500); if (m && m.left && img.dataset.on === src) eye.map = m; setTimeout(() => eye.busy = false, 1000); }
+  const put = [], L = on ? ["seg", "fit", "v-scene", "move", "turn", "stop"].map(i => $(i).getBoundingClientRect()) : [];     // not under a button
+  if (on && eye.map && eye.r) for (const [k, n, az, el] of [...(d.names || [])].sort((a, b) => (b[0] === "person") - (a[0] === "person"))) {
+    const p = spot(eye.map, az, el); if (!p || put.length > 7 || !CALL[k]) continue; const x = eye.r.l + p[0] * eye.r.w; let y = Math.max(eye.r.t + p[1] * eye.r.h, 30);
+    const under = L.find(q => x > q.left - 34 && x < q.right + 34 && y > q.top && y < q.bottom + 28); if (under) { if (k !== "person" || under.top > innerHeight / 2) continue; y = under.bottom + 32; }
+    if (x < 30 || x > innerWidth - 30 || y > innerHeight - 20 || put.some(q => Math.abs(q[1] - x) < 74 && Math.abs(q[2] - y) < 28)) continue; put.push([n || CALL[k], x, y, k]); }
+  while (box.childElementCount < put.length) box.append(document.createElement("span"));
+  [...box.children].forEach((e, i) => { const q = put[i]; e.hidden = !q; if (q) { text(e, q[0]); e.className = q[3] === "person" ? "p" : ""; e.style.transform = `translate(${q[1].toFixed(1)}px,${q[2].toFixed(1)}px) translate(-50%,-100%)`; } });
+}
+$("fit").onclick = () => { eye.full = !eye.full; eye.x = .5; eye.y = .35; eye.z = 1; store("full", eye.full ? "1" : "0"); place(); };
+{ const e = $("v-front"), P = new Map(), in01 = v => Math.max(0, Math.min(1, v)), gap = () => { const [a, b] = [...P.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+  e.addEventListener("pointerdown", q => { if (main !== "front") return; P.set(q.pointerId, [q.clientX, q.clientY]); try { e.setPointerCapture(q.pointerId); } catch (_) { } });
+  e.addEventListener("pointermove", q => { const o = P.get(q.pointerId); if (!o || !eye.r) return; const was = P.size === 2 ? gap() : 0; P.set(q.pointerId, [q.clientX, q.clientY]);
+    if (P.size === 2) eye.z = Math.max(1, Math.min(4, eye.z * gap() / Math.max(was, 1)));
+    else { if (eye.r.mx > 0) eye.x = in01(eye.x - (q.clientX - o[0]) / eye.r.mx); if (eye.r.my > 0) eye.y = in01(eye.y - (q.clientY - o[1]) / eye.r.my); } place(); });
+  for (const n of ["pointerup", "pointercancel"]) e.addEventListener(n, q => P.delete(q.pointerId));
+  e.addEventListener("wheel", q => { if (main !== "front") return; eye.z = Math.max(1, Math.min(4, eye.z * (q.deltaY < 0 ? 1.12 : 1 / 1.12))); place(); }, { passive: true }); }
 function pick(v) { if (v === main) return; main = v; store("view", main); views(); if (st) render(st); }
 { const e = $("v-front"), img = e.querySelector("img");
-  img.onload = () => { if (img.dataset.on) e.classList.remove("none"); };
+  img.onload = () => { if (img.dataset.on) { e.classList.remove("none"); place(); } };
   img.onerror = () => { if (!img.dataset.on) return; e.classList.add("none"); delete img.dataset.on; setTimeout(views, 3000); }; }
 document.querySelectorAll("#seg button").forEach(b => b.onclick = () => pick(b.dataset.v));
 document.querySelectorAll(".view").forEach(e => e.onclick = () => { if (e.classList.contains("pip")) pick(e.id.slice(2)); });
@@ -209,11 +245,11 @@ addEventListener("twin", () => { stage(); if (st) render(st); around(); });
 async function around() {
   const t = window.twin, p = page(), all = p === "map" || p === "control";
   if ((all || p === "home") && !document.hidden) {
-    const d = await call("/api/scene.json?" + (all ? "have=" + t.key : "me=1"), undefined, 1500);
-    if (d && all) t.set(d); else if (d) t.d = { ...t.d, q: d.q, state: d.state }, t.v = st ? Math.hypot(st.cmd[0], st.cmd[1]) : 0, t.w = st ? Math.abs(st.cmd[2]) : 0;
+    const d = await call("/api/scene.json?" + (all ? "have=" + (t ? t.key : 0) : "me=1"), undefined, 1500);
+    if (d && all) { if (t) t.set(d); named(d); } else if (d && t) t.d = { ...t.d, q: d.q, state: d.state }, t.v = st ? Math.hypot(st.cmd[0], st.cmd[1]) : 0, t.w = st ? Math.abs(st.cmd[2]) : 0;
     if (d && p === "map" && page() === "map") {
-      $("nomap").hidden = !!t.key; const c = d.charger, n = (d.people || []).filter(p => !p.robot).length, m = c && d.pose ? Math.hypot(c[0] - d.pose[0], c[1] - d.pose[1]) : null;
-      text($("mSub"), n ? n === 1 ? "He sees 1 person" : "He sees " + n + " people" : m == null ? t.key ? "He has not found his charger yet" : "" : st && st.charging || m < .5 ? "At his charger" : m < 1.5 ? "About 1 metre from his charger" : Math.round(m) + " metres from his charger");
+      $("nomap").hidden = !!(t && t.key); const c = d.charger, n = (d.people || []).filter(p => !p.robot).length, m = c && d.pose ? Math.hypot(c[0] - d.pose[0], c[1] - d.pose[1]) : null;
+      text($("mSub"), n ? n === 1 ? "He sees 1 person" : "He sees " + n + " people" : m == null ? t && t.key ? "He has not found his charger yet" : "" : st && st.charging || m < .5 ? "At his charger" : m < 1.5 ? "About 1 metre from his charger" : Math.round(m) + " metres from his charger");
     }
   }
   setTimeout(around, all ? 130 : 200);

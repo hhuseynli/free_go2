@@ -1,4 +1,5 @@
 """One picture out of two cameras (both.py)."""
+import math
 import threading
 import time
 import unittest
@@ -28,15 +29,15 @@ class BothTest(unittest.TestCase):
     def scene(self, b, near=0.):
         """A room with a pattern, as both cameras see it. near: px the upper picture is off, because things are close."""
         import dock_vision as dv
-        yy, xx = np.mgrid[0:both.H, 0:both.W]
+        yy, xx = np.mgrid[0:b.shape[1], 0:b.shape[0]]
         rnd = np.random.RandomState(3)
-        world = cv2.resize(rnd.randint(60, 200, (38, 28, 3)).astype(np.uint8), (both.W, both.H), interpolation=cv2.INTER_CUBIC)
+        world = cv2.resize(rnd.randint(60, 200, (38, 28, 3)).astype(np.uint8), (b.shape[0], b.shape[1]), interpolation=cv2.INTER_CUBIC)
         bins = np.radians(np.arange(-60, 60, .1))
-        inv = np.stack([np.interp(bins, r, np.arange(both.W)) for r in b.az]).astype(np.float32)
+        inv = np.stack([np.interp(bins, r, np.arange(b.shape[0])) for r in b.az]).astype(np.float32)
 
         def look(ray):                                              # direction -> picture point
             e = np.arctan2(-ray[..., 1], np.hypot(ray[..., 0], ray[..., 2]))
-            v = np.interp(e, b.el[::-1], np.arange(both.H)[::-1])
+            v = np.interp(e, b.el[::-1], np.arange(b.shape[1])[::-1])
             a = (np.degrees(np.arctan2(ray[..., 0], ray[..., 2])) + 60) * 10
             return cv2.remap(inv, a.astype(np.float32), v.astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), v
         y, x = np.mgrid[0:1080, 0:1920]
@@ -75,6 +76,28 @@ class BothTest(unittest.TestCase):
         self.assertGreater(wide.min(), 50)
         self.assertGreater(np.diff(b.az, axis=1).min(), 0)                      # nothing is mirrored
 
+    def test_wide_for_a_phone_held_sideways(self):
+        for near in (0., -12.):
+            b = both.Both((1920, 1080), (640, 480), 615., 615., 320., 240., both.WIDE)
+            self.assertLess((~(b.low | b.high)).mean(), .002)
+            self.assertGreater(np.diff(b.az, axis=1).min(), 0)
+            world, front, top = self.scene(b, near)
+            for _ in range(24):
+                img = b.picture(front, top)
+            self.assertEqual(img.shape, (480, 576, 3))
+            self.assertLess(np.abs(img[b.r0 - 10:b.r1 - 5].astype(float) - world[b.r0 - 10:b.r1 - 5]).mean(), 10., near)
+        self.assertEqual(len(b.layout["left"]), 60)
+
+    def test_names(self):
+        man, robot = dict(id=1, x=2.3, y=0., name="Vusal"), dict(id=2, x=1.3, y=1., robot=True)
+        chair = dict(k="chair", x=0., y=2.3, a=0., l=.5, w=.5)
+        see = lambda yaw, **k: both.names((0., 0., yaw), [man, robot], [chair, dict(chair, k="object")], **k)  # noqa: E731
+        self.assertEqual([q[:3] for q in see(0.)], [["person", "Vusal", 0.], ["robot", None, -45.]])      # to the left: minus
+        self.assertAlmostEqual(see(0.)[0][3], math.degrees(math.atan(1.37 / 2)), 1)
+        self.assertEqual([q[0] for q in see(math.pi / 2)][-1], "chair")
+        self.assertNotIn("chair", [q[0] for q in see(math.pi / 2, free=lambda a: [1.])])               # a wall in between
+        self.assertEqual(see(math.pi), [])
+
     def test_a_plain_wall_moves_nothing(self):
         b = both.Both((1920, 1080), (640, 480), 615., 615., 320., 240.)
         for _ in range(6):
@@ -90,7 +113,7 @@ class BothTest(unittest.TestCase):
     def test_picture(self):
         s, c = sensors(), cam()
         img = cv2.imdecode(np.frombuffer(both.BothStream(s, c).latest()[0], np.uint8), 1)
-        self.assertEqual(img.shape, (both.H, both.W, 3))
+        self.assertEqual(img.shape, (608, 448, 3))
         self.assertGreater(img[560, 224].min(), 80)                                    # legs
         self.assertGreater(img[160, 224].min(), 70)                                    # face
 

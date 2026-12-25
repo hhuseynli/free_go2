@@ -48,7 +48,7 @@ class WebTest(unittest.TestCase):
         d = json.loads(data)
         return d["ok"] and self.cookie.split(";")[0].partition("=")[2], d.get("error")
 
-    PRIVATE = ("/api/status?app=1", "/api/status", "/api/people", "/api/people/new", "/api/wifi", "/api/map.png", "/api/scene.json", "/front", "/both", "/stream", "/nothing")
+    PRIVATE = ("/api/status?app=1", "/api/status", "/api/people", "/api/people/new", "/api/wifi", "/api/map.png", "/api/scene.json", "/api/view.json", "/front", "/both", "/stream", "/nothing")
 
     def closed(self, key=None):
         self.ctl.api.reset_mock()

@@ -16,9 +16,9 @@ import numpy as np
 import dock_vision
 
 UP, SIDE, ROLL = 42.5, -3.0, -2.0        # deg, the upper camera as the front camera sees it
-W, H = 448, 608                          # picture
-TOP, BOTTOM = 60.0, -25.0                # deg above and below straight ahead
-MIDDLE = 33.0                            # deg from the middle to the side if the scale of the middle went on to there
+# For an upright phone and for one held sideways: width, height, deg above and below straight ahead, and
+# deg from the middle to the side if the scale of the middle went on to there
+TALL, WIDE = (448, 608, 60.0, -25.0, 33.0), (576, 480, 47.0, -25.0, 40.0)
 SIDE_MAX = 46.0                          # deg, the most to each side
 SOFT = 9.0                               # px, width of the seam
 FAR = (-3.0, -5.0)                       # px, shift of the upper picture for things a few metres away
@@ -69,9 +69,10 @@ def _sides(el, *cams):
 
 
 class Both:
-    def __init__(self, front, top, fx, fy, cx, cy):
+    def __init__(self, front, top, fx, fy, cx, cy, shape=TALL):
         """front, top: (width, height) of the pictures; fx.. of the upper camera."""
         self.key = (front, top)
+        self.shape = W, H, TOP, BOTTOM, MIDDLE = shape
         cams = front, top, fx, fy, cx, cy
         el = np.radians(TOP - (np.arange(H) + .5) * (TOP - BOTTOM) / H)
         left, right = _sides(el, *cams)
@@ -81,6 +82,7 @@ class Both:
         m = math.radians(MIDDLE)
         self.az = m * u + (np.where(u < 0, left[:, None], right[:, None]) - m) * u ** 3
         self.el = el
+        self.layout = {"top": TOP, "bottom": BOTTOM, "middle": MIDDLE, "left": np.round(np.degrees(left[::8]), 1).tolist(), "right": np.round(np.degrees(right[::8]), 1).tolist()}
         low, high = _sees(_ray(self.az, el[:, None]), *cams)
         self.low, self.high = ok, up = low[2], high[2]
         self.front = _maps(*low)
@@ -141,9 +143,12 @@ class Both:
         elif self.gain is None:
             self.gain = np.ones(3, np.float32)
         w = (ok & (b.min(2) > 25) & (a.min(2) > 25)).astype(np.float32)[..., None]
-        s = lambda i: cv2.GaussianBlur((i * w).sum(0)[None], (0, 0), 25, borderType=cv2.BORDER_REPLICATE)  # noqa: E731
-        n = 60. * float(s(np.ones_like(a)).max()) * .1 + 1.
-        want = np.clip((s(a) + n) / (s(b * self.gain) + n), .85, 1.18) - 1
+        if self.seam is not None:                                          # just there, not where they no longer touch: his own light is
+            w = w * np.exp(-((np.arange(len(a))[:, None] - self.seam[None]) / 7.) ** 2)[..., None].astype(np.float32)      # stronger further up
+        w = w * (np.abs(a - b * self.gain).max(2) < .14 * a.max(2))[..., None]       # the edge of something, a little beside itself in the other picture, tells no colour
+        s = lambda i: cv2.GaussianBlur((i * w).sum(0)[None], (0, 0), 32, borderType=cv2.BORDER_REPLICATE)  # noqa: E731
+        n = 2. * float(s(np.ones_like(a)).max()) + 1.
+        want = np.clip((s(a) + n) / (s(b * self.gain) + n), .75, 1.3) - 1
         self.rest = want if self.rest is None else self.rest + .2 * (want - self.rest)
 
     def _path(self, a, b, ok):
@@ -153,6 +158,7 @@ class Both:
         if self.seam is not None and self.k:                               # and stays where it was, unless another way is clearly better
             c += np.minimum(np.abs(np.arange(len(c))[:, None] - self.seam[None]), 12) * 1.5
         n, d = len(c), c.copy()
+        W = c.shape[1]
         for x in range(1, W):
             p = np.pad(d[:, x - 1], 1, mode="constant", constant_values=1e9)
             d[:, x] += np.minimum(np.minimum(p[:-2] + 4, p[2:] + 4), p[1:-1])
@@ -174,7 +180,7 @@ class Both:
             self._fit(out, b)
         dx, dy = self.shift
         my = self.yy - self.fade * np.float32(dy)
-        turn = self.az[:r1] - self.fade * (dx / (W / 2.) * math.radians(MIDDLE))        # as an angle: a px is not the same everywhere
+        turn = self.az[:r1] - self.fade * (dx / (self.shape[0] / 2.) * math.radians(self.shape[4]))        # as an angle: a px is not the same everywhere
         mx = cv2.remap(self.col, ((turn - self.bins[0]) / (self.bins[1] - self.bins[0])).astype(np.float32), my.astype(np.float32),
                        cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         b = cv2.remap(b, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
@@ -202,7 +208,8 @@ class BothStream:
     """JPEGs for the app. Made once per front picture, however many phones watch."""
     GAP_S = 0.12
 
-    def __init__(self, sensors, cam):
+    def __init__(self, sensors, cam, shape=TALL):
+        self.shape = shape
         self.sensors, self.cam = sensors, cam            # dock.DockSensors, perception.Camera
         self.lock, self.both = threading.Lock(), None
         self.jpeg, self.n, self.t = None, -1, -1e9
@@ -218,7 +225,7 @@ class BothStream:
             c = self.cam
             key = (front.shape[1::-1], (c.W, c.H))
             if self.both is None or self.both.key != key:
-                self.both = Both(key[0], key[1], c.fx, c.fy, c.cx, c.cy)
+                self.both = Both(key[0], key[1], c.fx, c.fy, c.cx, c.cy, self.shape)
             ok, buf = cv2.imencode(".jpg", self.both.picture(front, top), [cv2.IMWRITE_JPEG_QUALITY, 70])
             if ok:
                 self.jpeg, self.n, self.t = buf.tobytes(), n, time.monotonic()
@@ -236,3 +243,26 @@ class BothStream:
                 time.sleep(.03)
         finally:
             self.sensors.watch(-1)
+
+
+HIGH = {"person": 1.72, "robot": 1.4, "table": .8, "chair": .95, "sofa": .9, "plant": 1.2, "screen": 1.4, "bag": .5, "fridge": 1.7, "animal": .5}
+
+
+def names(pose, people, things, free=None, height=.35, ahead=.3, far=4.5):
+    """What stands where in the picture, out of the same list as the map (scene.py): [[kind, name or None, deg to the right, deg up]].
+    free(angles): how far it is clear from the middle of the robot in these map directions: what is behind a wall has no name."""
+    out = []
+    for q in [dict(p, k="robot" if p.get("robot") else "person") for p in people] + list(things):
+        if q["k"] not in HIGH:
+            continue
+        dx, dy = q["x"] - pose[0], q["y"] - pose[1]
+        d, a = math.hypot(dx, dy), math.atan2(dy, dx)
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        x, y = c * dx + s * dy - ahead, c * dy - s * dx
+        r = math.hypot(x, y)
+        if x < .1 or r > far:
+            continue
+        if free is not None and q["k"] not in ("person", "robot") and float(free([a])[0]) < d - max(q.get("l", .5), q.get("w", .5)) / 2 - .35:
+            continue
+        out.append([q["k"], q.get("name"), round(-math.degrees(math.atan2(y, x)), 1), round(math.degrees(math.atan2(HIGH[q["k"]] - height, r)), 1)])
+    return out
