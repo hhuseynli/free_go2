@@ -299,6 +299,8 @@ class RestartTest(unittest.TestCase):
         c._lost(10., before)
         self.assertIs(c.finder.grid, before)
         self.assertEqual((c.finder.pad, c.pad.pose, len(c.walls.old)), ((1., 3., 0.), None, 1))
+        self.assertFalse(os.path.exists(wander.MAP_FILE))                     # a restart must not take it for the map of this place
+        self.assertEqual(self.controller().finder.pad, (1., 3., 0.))          # but goes on looking for the place on it
 
     def test_carried_before_the_join_was_proved(self):
         """Not the join was wrong: the same old map again, with its lines, and the place on it is not ruled out."""
@@ -310,6 +312,7 @@ class RestartTest(unittest.TestCase):
         c._find_map(mapfind.apply(T, (4., 1., 1.)) + ("lidar",), 100.)
         lines = list(c.walls.lines)
         self.assertEqual(len(lines), 1)
+        self.assertGreater(self.controller().grid.known.sum(), 0.9 * c.grid.known.sum())      # the joined map is on the disk at once, like its charger
         c._lost(200., world())
         self.assertIsNone(c.joined)
         self.assertIs(c.finder.grid, f.grid)
