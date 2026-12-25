@@ -413,7 +413,7 @@ class RobotIO:
             return self._code(name, -1)
         if name in ("crossstep", "crossstep_off"):
             self.crossing = True                             # "off" counts only when he took it: until then every stop() asks again
-        code = self._code(name, nowait.call(fn, refused=lambda c: self._code(name, c)) if name in TRICKS else fn())
+        code = self._code(name, nowait.call(fn, refused=lambda c: self._code(name, c)) if name in TRICKS + ("balancestand",) else fn())
         if name == "crossstep_off" and code in (0, None):
             self.crossing = False
         return code

@@ -111,6 +111,8 @@ ACTIONS = {
 TRICKS = ("hello", "stretch", "heart", "dance", "dance2", "content", "scrape")       # the body leaves its normal pose
 ROOMY = ("dance", "dance2", "content", "scrape")      # ready moves of the Go2 of which nobody has measured how far he goes: moods.READY_ROOM
 DANCE_ROOM = 0.8       # m, robot centre to the nearest obstacle
+WALK_READY, BALANCE_S = 100, 1.0      # state (error_code) after every stop and walk: here the Go2 says yes to a body pose and does not move.
+                                      # In 1013, the balancing stand, he leans: his recordings of 2026-12-24 to 26. s to wait for it
 TRICKING = "He is doing a trick. Press STOP first"
 SITTING = "He is sitting. Stand him up first"
 CROSS_ROOM, CROSS_AWAY = 0.6, 0.35      # m: the cross step ends when something is this close, or when he has wandered this far off
@@ -238,6 +240,7 @@ class Controller:
         self.show = None                   # moods.Show: party mode or an idle habit
         self.show_gen = 0
         self.body_t, self.body_on, self.body_want = 0.0, False, None
+        self.poised_t = -9.0            # when the balancing stand was asked for
         self.leaned = False              # a body pose was sent, and no stop since
         self.deaf_t = self.deaf_at = None
         self.deaf_last = -1e9
@@ -2402,6 +2405,13 @@ class Controller:
             self.body_want = lean
         if self.body_want is None or self.moving or self.args.dry_run or now - self.body_t < 0.25:
             return
+        if self.body_want != (0.0, 0.0, 0.0) and getattr(self.robot.state, "error_code", None) == WALK_READY:
+            if now - self.poised_t > 2 * BALANCE_S:
+                self.poised_t = now
+                self.robot.action("balancestand")
+                return
+            if now - self.poised_t < BALANCE_S:
+                return                                           # the pose waits for it
         lean, self.body_want = self.body_want, None
         self.body_t, self.body_on = now, lean != (0.0, 0.0, 0.0)
         self.robot.body(*lean)

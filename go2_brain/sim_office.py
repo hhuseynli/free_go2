@@ -175,7 +175,7 @@ class Office(sim_robot.SimRobot):
         self.spots = spots
         self.ring = np.stack([.18 * np.cos(np.arange(0, 6.28, .2)), .18 * np.sin(np.arange(0, 6.28, .2))], 1)
         self._add_people()
-        self.state = SimpleNamespace(body_height=.08, mode=0, velocity=(0., 0., 0.), yaw_speed=0.,
+        self.state = SimpleNamespace(body_height=.08, mode=0, error_code=100, velocity=(0., 0., 0.), yaw_speed=0.,
                                      imu_state=SimpleNamespace(rpy=(0., 0., 0.)))
         self.state_t = self.lidar_pose_t = self._cloud_t = time.monotonic()
         self._scan()
@@ -402,6 +402,7 @@ class Office(sim_robot.SimRobot):
     def action(self, name):
         self.actions.append(name)
         now = time.monotonic()
+        self.state.error_code = 1013 if name in ("balancestand", "hello", "stretch") else 100
         if name == "standdown":
             self.pos = "down"
             self._shift(self.rng.normal(0, self.p["lie_slide"]), self.rng.normal(0, self.p["lie_slide"]))
@@ -413,7 +414,17 @@ class Office(sim_robot.SimRobot):
         return 0
 
     def body(self, roll, pitch, yaw):
+        """The real one says yes as well, but leans only in the balancing stand (1013)."""
+        self.poses_lost = getattr(self, "poses_lost", 0) + (self.state.error_code != 1013 and any((roll, pitch, yaw)))
         return 0
+
+    def move(self, *a):
+        self.state.error_code = 100
+        return super().move(*a)
+
+    def stop(self):
+        self.state.error_code = 100
+        return super().stop()
 
     def lidar(self, on):
         self.lidar_on = on

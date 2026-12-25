@@ -140,6 +140,52 @@ class ShowTest(Base):
             self.assertLessEqual(max(max(map(abs, p)) for p, _ in poses), .6, name)
             self.assertLessEqual(max(p[1] for p, _ in poses), .45, name)              # nose down: weight on the front legs
 
+    def real(self, r, answers=True):
+        """Like the Go2: after a stop or a walk it is in state 100 and ignores poses; the balancing stand takes a moment."""
+        r.state.error_code, r.got, r.lost, ready = 100, [], [], []
+        act, stop = r.action, r.stop
+
+        def action(name):
+            if name == "balancestand" and answers:
+                ready.append(self.clock.t + .3)
+            return act(name)
+
+        def halt():
+            r.state.error_code = 100
+            return stop()
+
+        def body(*q):
+            if ready and self.clock.t >= ready[-1]:
+                r.state.error_code = 1013
+            (r.got if r.state.error_code == 1013 else r.lost).append(q)
+            return 0
+
+        def tick():
+            if ready and self.clock.t >= ready[-1]:
+                r.state.error_code = 1013
+                ready.clear()
+        r.action, r.stop, r.body = action, halt, Mock(side_effect=body)
+        return tick
+
+    def test_no_pose_is_lost(self):
+        """2026-12-26: he got every pose of every gesture in state 100 and did not move at all."""
+        for name in ("nod", "shake", "wiggle", "bow", "look", "tilt"):
+            ctl, r = self.start()
+            tick = self.real(r)
+            self.assertTrue(ctl.api("/api/gesture", {"name": name})["ok"])
+            self.go(ctl, 20, lambda: tick() or not ctl.show.active())
+            self.assertEqual([q for q in r.lost if any(q)], [], name)
+            self.assertGreaterEqual(len([q for q in r.got if any(q)]), 2, name)
+            self.assertEqual(r.actions.count("balancestand"), 1, name)
+
+    def test_he_does_not_get_into_the_balancing_stand(self):
+        ctl, r = self.start()
+        tick = self.real(r, answers=False)
+        ctl.api("/api/gesture", {"name": "look"})
+        self.go(ctl, 20, lambda: tick() or not ctl.show.active())
+        self.assertFalse(ctl.show.active())                                       # it ends all the same
+        self.assertLessEqual(r.actions.count("balancestand"), 4)
+
     def test_pressed_twice(self):
         ctl, r = self.start(demo_gestures=True)
         self.assertTrue(ctl.api("/api/gesture", {"name": "sitdog"})["ok"])
