@@ -141,50 +141,75 @@ class ShowTest(Base):
             self.assertLessEqual(max(p[1] for p, _ in poses), .45, name)              # nose down: weight on the front legs
 
     def real(self, r, answers=True):
-        """Like the Go2: after a stop or a walk it is in state 100 and ignores poses; the balancing stand takes a moment."""
-        r.state.error_code, r.got, r.lost, ready = 100, [], [], []
+        """Like the Go2: after a stop or a walk it is in state 100 and ignores poses, and the balancing stand is not taken right after a stop."""
+        r.state.error_code, r.got, r.lost, r.halts = 100, [], [], [-9.]
         act, stop = r.action, r.stop
 
         def action(name):
-            if name == "balancestand" and answers:
-                ready.append(self.clock.t + .3)
+            if name == "balancestand" and answers and self.clock.t - r.halts[-1] > .3 and r.state.error_code == 100:
+                r.state.error_code = 1013
             return act(name)
 
         def halt():
-            r.state.error_code = 100
+            if r.state.error_code != 1006:                        # a dance takes no stop
+                r.state.error_code = 100
+            r.halts.append(self.clock.t)
             return stop()
 
         def body(*q):
-            if ready and self.clock.t >= ready[-1]:
-                r.state.error_code = 1013
-            (r.got if r.state.error_code == 1013 else r.lost).append(q)
+            (r.got if r.state.error_code in (1013, 1091) else r.lost).append((self.clock.t,) + q)
+            if r.state.error_code == 1013:
+                r.state.error_code = 1091
             return 0
-
-        def tick():
-            if ready and self.clock.t >= ready[-1]:
-                r.state.error_code = 1013
-                ready.clear()
         r.action, r.stop, r.body = action, halt, Mock(side_effect=body)
-        return tick
 
     def test_no_pose_is_lost(self):
-        """2026-12-26: he got every pose of every gesture in state 100 and did not move at all."""
+        """2026-12-26: the first request for the balancing stand was lost every time, and short gestures were over before the second."""
         for name in ("nod", "shake", "wiggle", "bow", "look", "tilt"):
             ctl, r = self.start()
-            tick = self.real(r)
-            self.assertTrue(ctl.api("/api/gesture", {"name": name})["ok"])
-            self.go(ctl, 20, lambda: tick() or not ctl.show.active())
-            self.assertEqual([q for q in r.lost if any(q)], [], name)
-            self.assertGreaterEqual(len([q for q in r.got if any(q)]), 2, name)
-            self.assertEqual(r.actions.count("balancestand"), 1, name)
+            self.real(r)
+            for again in range(2):                                  # also right after another one
+                r.got.clear()
+                r.lost.clear()
+                self.assertTrue(ctl.api("/api/gesture", {"name": name})["ok"])
+                self.go(ctl, 20, lambda: not ctl.show.active())
+                want = [s for s in moods.GESTURES[name] if s[0] == "body"]
+                self.assertEqual([q[1:] for q in r.got], [s[1] for s in want], name)
+                for a, b, s in zip(r.got, r.got[1:], want):
+                    self.assertGreaterEqual(b[0] - a[0], s[2] - .25, name)          # and each had its full time
+                self.assertLess(len(r.lost), 5)
+
+    def test_stop_during_a_dance(self):
+        """It went on for 14 s after STOP (2026-12-26)."""
+        ctl, r = self.start()
+        self.real(r)
+        ctl._room = lambda: 3.
+        self.assertTrue(ctl.api("/api/action", {"name": "dance"})["ok"])
+        r.state.error_code = 1006
+        self.go(ctl, 2)
+        ctl.api("/api/stop", {})
+        n = len(r.halts)
+        self.go(ctl, 5)
+        self.assertGreaterEqual(len(r.halts) - n, 4)
+        self.assertGreaterEqual(r.actions.count("balancestand"), 4)
+        r.state.imu_state.rpy = [0., -1.2, 0.]                                      # up on two legs: only stops
+        b = r.actions.count("balancestand")
+        self.go(ctl, 3)
+        self.assertEqual(r.actions.count("balancestand"), b)
+        r.state.error_code = 100
+        self.go(ctl, .3)
+        self.assertIsNone(ctl.halt)
+        n = len(r.halts)
+        self.go(ctl, 3)
+        self.assertEqual(len(r.halts), n)
 
     def test_he_does_not_get_into_the_balancing_stand(self):
         ctl, r = self.start()
-        tick = self.real(r, answers=False)
+        self.real(r, answers=False)
         ctl.api("/api/gesture", {"name": "look"})
-        self.go(ctl, 20, lambda: tick() or not ctl.show.active())
+        self.go(ctl, 20, lambda: not ctl.show.active())
         self.assertFalse(ctl.show.active())                                       # it ends all the same
-        self.assertLessEqual(r.actions.count("balancestand"), 4)
+        self.assertLessEqual(r.actions.count("balancestand"), 16)
 
     def test_pressed_twice(self):
         ctl, r = self.start(demo_gestures=True)

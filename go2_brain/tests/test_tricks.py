@@ -160,10 +160,10 @@ class TryTest(TrickBase):
             self.go(ctl, 1.)
             how(ctl, r)
             self.go(ctl, 1.2)
-            ctl.api("/api/tricks", {"try": "rear"})
+            err = ctl.api("/api/tricks", {"try": "rear"}).get("error") or ""
             self.go(ctl, 8.)
             self.assertNotIn("upright", self.names(), name)
-            self.assertTrue(ctl.trick_note.startswith("Not done: "), (name, ctl.trick_note))
+            self.assertTrue("from his charger" in err if name == "charger" else ctl.trick_note.startswith("Not done: "), (name, err, ctl.trick_note))
             ctl, r = self.begin()
             t0 = self.clock.t
             how(ctl, r)

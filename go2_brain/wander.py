@@ -111,8 +111,10 @@ ACTIONS = {
 TRICKS = ("hello", "stretch", "heart", "dance", "dance2", "content", "scrape")       # the body leaves its normal pose
 ROOMY = ("dance", "dance2", "content", "scrape")      # ready moves of the Go2 of which nobody has measured how far he goes: moods.READY_ROOM
 DANCE_ROOM = 0.8       # m, robot centre to the nearest obstacle
-WALK_READY, BALANCE_S = 100, 1.0      # state (error_code) after every stop and walk: here the Go2 says yes to a body pose and does not move.
-                                      # In 1013, the balancing stand, he leans: his recordings of 2026-12-24 to 26. s to wait for it
+WALK_READY, READY_MOVE = 100, 1006    # state (error_code) after every stop and walk: here the Go2 says yes to a body pose and does not move / a dance, Hello...
+POISE_S, POISE_AGAIN = 3.0, 0.4       # He leans in 1013, the balancing stand, and 1091, a pose. Right after a stop he does not take the request for it (2026-12-26:
+                                      # ten gestures, the first one lost every time, the second one taken within 0.1 s): so it is sent until his state changes. s
+HALT_S = 20.0                         # a dance takes no stop: it went on for 14 s after STOP (2026-12-26). So long it is asked again
 TRICKING = "He is doing a trick. Press STOP first"
 SITTING = "He is sitting. Stand him up first"
 CROSS_ROOM, CROSS_AWAY = 0.6, 0.35      # m: the cross step ends when something is this close, or when he has wandered this far off
@@ -240,7 +242,8 @@ class Controller:
         self.show = None                   # moods.Show: party mode or an idle habit
         self.show_gen = 0
         self.body_t, self.body_on, self.body_want = 0.0, False, None
-        self.poised_t = -9.0            # when the balancing stand was asked for
+        self.poised_t = self.poise_at = self.poise_off = -99.0      # the balancing stand: first asked for, last asked for, not again before
+        self.halt = None                # (when, gen): STOP came during a dance
         self.leaned = False              # a body pose was sent, and no stop since
         self.deaf_t = self.deaf_at = None
         self.deaf_last = -1e9
@@ -468,6 +471,8 @@ class Controller:
             ms.fail("remote" if remote else "joystick" if joy_on else "interrupted")
             self._measure_end()
 
+        if self.halt is not None:
+            self._halting(remote, now)
         self._trick_watch(cam_snap, cam_ok, obs, remote, joy_on, busy or lying and not self._tricking(began=True), now)
 
         cmd = None          # None -> send nothing, "stop" -> StopMove, tuple -> Move
@@ -1714,6 +1719,8 @@ class Controller:
             return "He is lying down. Stand him up first"
         if self.args.dry_run:
             return "DRY-RUN: nothing is sent to the robot"
+        if self._by_charger(tricks.CHARGER_M):
+            return self._by_charger(tricks.CHARGER_M)
         with self.cmd_lock:
             with self.lock:
                 self.gen += 1
@@ -1722,6 +1729,11 @@ class Controller:
             self._level()
             self.trick, self.trick_note = tricks.Trick(now, k, asked=True), ""
         return None
+
+    def _by_charger(self, least):
+        p, pad = self.pose, self.pad.pose
+        d = math.hypot(p[0] - pad[0], p[1] - pad[1]) if pad is not None and p is not None and p[3:4] == (self.pad.src,) else 9.0
+        return "He is %.1f m from his charger and needs %.1f m. Drive him further away first" % (d, least) if d < least else None
 
     def _no_trick(self, name, cam_snap, cam_ok, obs, now, during=False, asked=False, stroll=False):
         """Why he does not do one of tricks.KINDS now, or has to end it. None: nothing against it. stroll: he walks about in this gait.
@@ -1758,8 +1770,8 @@ class Controller:
             at = self.trick_at
             away = math.hypot(p[0] - at[0], p[1] - at[1]) if at is not None and at[3:4] == p[3:4] else 9.0
             return "he moved %.2f m" % away if away > k.away else "not enough room" if self._room() < tricks.CROSS_ROOM else None
-        if pad is not None and p[3:4] == (self.pad.src,) and math.hypot(p[0] - pad[0], p[1] - pad[1]) < tricks.CHARGER_M:
-            return "beside the charger"
+        if self._by_charger(tricks.CHARGER_M):
+            return self._by_charger(tricks.CHARGER_M)
         if stroll:                                               # a little more to begin than to go on: no switching back and forth
             v, sent = self.robot.velocity(), self.gw.sent
             if during and (v is None or math.hypot(*v[:2]) > max(math.hypot(*sent[:2]), 0.3) + 0.4):
@@ -2028,6 +2040,10 @@ class Controller:
         colour = sh.light(now)
         if colour is not None and self.lights is not None:
             self.lights.show(*colour)
+        if self.body_want is not None and self._poising(now):
+            sh.until = now + sh.secs                             # the pose has its full time once he can take it
+            if max(map(abs, self.body_want)) > 0.25:
+                self.trick_until = max(self.trick_until, sh.until + 0.5)
         for kind, what in sh.step(now):
             with self.cmd_lock:
                 self._cross_off()                        # whatever comes next
@@ -2406,16 +2422,45 @@ class Controller:
         if self.body_want is None or self.moving or self.args.dry_run or now - self.body_t < 0.25:
             return
         if self.body_want != (0.0, 0.0, 0.0) and getattr(self.robot.state, "error_code", None) == WALK_READY:
-            if now - self.poised_t > 2 * BALANCE_S:
-                self.poised_t = now
-                self.robot.action("balancestand")
-                return
-            if now - self.poised_t < BALANCE_S:
-                return                                           # the pose waits for it
+            if now >= self.poise_off:
+                if now - self.poise_at > 1.0:
+                    self.poised_t, self.poise_at = now, -99.0    # a new try: while one is on, he is asked all the time
+                if now - self.poised_t < POISE_S:                # the pose waits for it
+                    if now - self.poise_at >= POISE_AGAIN:
+                        self.poise_at = now
+                        self.robot.action("balancestand")
+                    elif now - self.poise_at >= POISE_AGAIN / 2:
+                        self.body_t = now
+                        self.robot.body(*self.body_want)         # it may be the pose that he needs first
+                        self.leaned = self.body_on = True
+                    return
+                self.poise_off = now + 2 * POISE_S
+                self.log("He does not get into the balancing stand: poses are lost")
         lean, self.body_want = self.body_want, None
         self.body_t, self.body_on = now, lean != (0.0, 0.0, 0.0)
         self.robot.body(*lean)
         self.leaned = True
+
+    def _poising(self, now):
+        """Does a pose wait for the balancing stand?"""
+        return getattr(self.robot.state, "error_code", None) == WALK_READY and now >= self.poise_off and self.body_want != (0.0, 0.0, 0.0)
+
+    def _halting(self, remote, now):
+        """STOP came during a dance: the Go2 lets it run on. Asked again and again, and the log says how long it took."""
+        t0, gen = self.halt[:2]
+        code = getattr(self.robot.state, "error_code", None)
+        if code != READY_MOVE or remote or self.gen != gen or now - t0 > HALT_S:
+            self.log("After STOP the move went on for %.1f s%s" % (now - t0, " (the remote took over)" if remote else ""))
+            self.halt = None
+        elif now - self.halt[2] >= 0.5:
+            n = self.halt[3] + 1
+            self.halt = t0, gen, now, n
+            rpy = getattr(getattr(self.robot.state, "imu_state", None), "rpy", None) or (9.0, 9.0)
+            with self.cmd_lock:
+                if n % 2 or max(abs(float(rpy[0])), abs(float(rpy[1]))) > 0.4:       # not while he is up on two legs
+                    self.robot.stop()
+                else:
+                    self.robot.action("balancestand")
 
     def _level(self, remote=False):
         """Before it walks again."""
@@ -2476,8 +2521,8 @@ class Controller:
         free = self._beside()
         if free < room:
             return "not enough room (%.2f m free beside his body, %.2f needed)" % (max(free, 0.0), room)
-        if pad is not None and p is not None and p[3:4] == (self.pad.src,) and math.hypot(p[0] - pad[0], p[1] - pad[1]) < play.CHARGER_M:
-            return "beside the charger"
+        if self._by_charger(play.CHARGER_M):
+            return self._by_charger(play.CHARGER_M)
         return None
 
     def _waves(self, cam_snap, now):
@@ -3053,6 +3098,10 @@ class Controller:
                 self.gen += 1
             with self.cmd_lock:
                 self._send_stop(force=True)
+            if getattr(self.robot.state, "error_code", None) == READY_MOVE and self.halt is None:
+                self.halt = now, self.gen, now, 0
+            elif self.halt is not None:
+                self.halt = (self.halt[0], self.gen) + self.halt[2:]
             self._home_cancel("STOP")
             self._dock_abort("STOP")
             if self.audio is not None:

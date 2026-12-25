@@ -402,7 +402,7 @@ class Office(sim_robot.SimRobot):
     def action(self, name):
         self.actions.append(name)
         now = time.monotonic()
-        self.state.error_code = 1013 if name in ("balancestand", "hello", "stretch") else 100
+        self.state.error_code = 1013 if name in ("hello", "stretch") or name == "balancestand" and now - getattr(self, "halt_t", 0.) > .3 else 100      # right after a stop he does not take it
         if name == "standdown":
             self.pos = "down"
             self._shift(self.rng.normal(0, self.p["lie_slide"]), self.rng.normal(0, self.p["lie_slide"]))
@@ -423,7 +423,7 @@ class Office(sim_robot.SimRobot):
         return super().move(*a)
 
     def stop(self):
-        self.state.error_code = 100
+        self.state.error_code, self.halt_t = 100, time.monotonic()
         return super().stop()
 
     def lidar(self, on):

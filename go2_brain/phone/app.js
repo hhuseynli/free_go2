@@ -309,7 +309,7 @@ $("stop").onclick = e => { if (e.detail === 0) stop(); };          // keyboard a
 const busyNow = () => st && (st.home && st.home.active || st.dock && st.dock.run && st.dock.run.active);
 const act = n => () => post("/api/action", { name: n });
 const ges = n => () => { if (!lies()) post("/api/gesture", { name: n }); };
-const untried = (n, q) => () => { if (!lies()) ask(q + " Nobody has tried this one on Neo. Stand beside him with the remote. He needs 0.8 m of free space, measured from his middle.", "Start", act(n)); };
+const untried = (n, q) => () => { if (!lies()) ask(q + " Nobody has tried this one on Neo. Stand beside him with the remote. He needs 0.8 m of free space, measured from his middle. STOP may not end it at once: it can run on for up to 17 seconds.", "Start", act(n)); };      // STOP: see HALT_S in wander.py
 const TRY = {                                            // moves he has never made: once, with the owner beside him, before he may do them by himself
   rear: ["Rear legs", "He stands up on his rear legs for 4 seconds. The dispenser pulls him backwards, and if he falls he reaches 1.1 m from where his middle was: clear what can break. He starts with 0.8 m free, and everybody 3 m away."],
   front: ["Front legs", "He stands on his front legs for 3 seconds, upside down: cards can fall out, and he can fall on the dispenser. It is hard work for his front right leg. Try this one last. If he falls he reaches about 1.1 m: clear what can break. He starts with 0.8 m free, and everybody 3 m away."],
@@ -318,7 +318,10 @@ const TRY = {                                            // moves he has never m
   bound: ["Bound", "He bounds forward for 4 seconds. 2 m free, you beside him, not in front."],
   jump: ["Jump", "He jumps forward for 4 seconds, hard on his front legs. 2 m free, you beside him, not in front."] };
 const attempt = (k, t) => () => { if (!lies()) ask(t[1] + " Soft floor that does not slip. Press STOP first, and keep the remote in your hand.", "Start", () => post("/api/tricks", { try: k })); };
+let noted;
 function bigMoves(t) {
+  if (noted !== undefined && t.note && t.note !== noted) toast(t.note);      // why he did not do it, or how it went
+  noted = t.note || "";
   for (const [i, [n, ...need]] of Object.entries(SWITCH)) { const e = $(i), ok = !need.length || need.some(k => (t.tried || []).includes(k)); e.checked = !!t[n]; e.disabled = !ok && !t[n];
     const m = e.parentElement.querySelector("small"); if (!m.dataset.t) m.dataset.t = m.textContent; text(m, ok ? m.dataset.t : "First try it: Drive, the paw button, Big moves"); }
 }

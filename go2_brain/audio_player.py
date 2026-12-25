@@ -413,7 +413,10 @@ class AudioPlayer:
                     took, dur = self._say(arg)
                     self.log("[audio] said %s (%.1f s audio, %.1f s total)" % (os.path.basename(arg), dur, took))
                 elif kind == "stop":
-                    self._call(API_PAUSE)
+                    try:
+                        self._call(API_PAUSE)
+                    except RuntimeError as e:                    # he often does not answer when nothing plays: no fault, the next sound comes all the same
+                        self.log("[audio] stop: %s" % e)
                 elif kind == "volume":
                     self._volume_once(arg)
                 if kind in ("play", "say"):

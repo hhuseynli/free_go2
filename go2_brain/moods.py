@@ -117,9 +117,9 @@ def party_steps(mode, dance=False):
 # Asked for in the app: big, and each pose long enough to get there. 14 deg for 0.45 s looked like nothing (the owner, 2026-12-25).
 # rad; the Go2 takes up to 0.75. Nose down no more than 0.45: that is weight on the front legs.
 GESTURES = {
-    "nod": [("sound", "yes")] + [("body", (0.0, p, 0.0), 0.6) for p in (0.42, -0.35) * 3] + [LEVEL],
+    "nod": [("sound", "yes")] + [("body", (0.0, p, 0.0), 0.7) for p in (0.42, -0.35) * 3] + [LEVEL],
     "shake": [("sound", "no")] + [("body", (r, 0.0, y), 0.6) for r, y in ((0.12, 0.5), (-0.12, -0.5)) * 3] + [LEVEL],
-    "wiggle": [("sound", "happy")] + [("body", (r, 0.0, y), 0.42) for r, y in ((0.42, 0.25), (-0.42, -0.25)) * 5] + [LEVEL],
+    "wiggle": [("sound", "happy")] + [("body", (r, 0.0, y), 0.55) for r, y in ((0.42, 0.25), (-0.42, -0.25)) * 4] + [LEVEL],
     "bow": [("sound", "hi_2"), ("body", (0.0, -0.25, 0.0), 0.7), ("body", (0.0, 0.45, 0.0), 2.4), LEVEL],
     "look": [("sound", "curious"), ("body", (0.0, -0.25, 0.5), 1.7), ("body", (0.0, -0.25, -0.5), 2.2), ("body", (0.0, -0.4, 0.0), 1.2), LEVEL],
     "tilt": [("sound", "curious"), ("body", (0.45, -0.2, 0.15), 1.6), ("body", (-0.45, -0.2, -0.15), 1.9), LEVEL],
@@ -159,7 +159,7 @@ class Show:
 
     def __init__(self, now, name, steps):
         self.name, self.steps, self.i, self.until = name, steps, 0, now
-        self.sitting = False
+        self.sitting, self.secs = False, 0.0                      # secs: of the step he is at
         self.asked_lean, self.lean, self.yaw0 = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], None      # rad, most he should and did: for the log
         self.mode, self.light_t, self.light_n = None, now, 0      # a party: one of MODES
         self.asked = name == "party"          # somebody pressed a button: people in front of him do not end it
@@ -203,6 +203,7 @@ class Show:
             if s[0] == "do":
                 self.sitting = s[1] == "sitdown"
             if s[0] != "sound":
+                self.secs = s[2]
                 late = now - self.until              # the loop runs at 10 Hz: without this it falls behind the beat
                 self.until = now + s[2] - (late if s[0] == "body" and 0 <= late < 0.15 else 0.0)
                 break
