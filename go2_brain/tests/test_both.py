@@ -31,13 +31,14 @@ class BothTest(unittest.TestCase):
         yy, xx = np.mgrid[0:both.H, 0:both.W]
         rnd = np.random.RandomState(3)
         world = cv2.resize(rnd.randint(60, 200, (38, 28, 3)).astype(np.uint8), (both.W, both.H), interpolation=cv2.INTER_CUBIC)
-        half, el = both._shape()
+        bins = np.radians(np.arange(-60, 60, .1))
+        inv = np.stack([np.interp(bins, r, np.arange(both.W)) for r in b.az]).astype(np.float32)
 
         def look(ray):                                              # direction -> picture point
             e = np.arctan2(-ray[..., 1], np.hypot(ray[..., 0], ray[..., 2]))
-            v = np.interp(e, el[::-1], np.arange(both.H)[::-1])
-            a = np.arctan2(ray[..., 0], ray[..., 2]) - np.radians(both.MIDDLE)
-            return (a / np.interp(v, np.arange(both.H), half) * both.W / 2 + both.W / 2 - .5), v
+            v = np.interp(e, b.el[::-1], np.arange(both.H)[::-1])
+            a = (np.degrees(np.arctan2(ray[..., 0], ray[..., 2])) + 60) * 10
+            return cv2.remap(inv, a.astype(np.float32), v.astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), v
         y, x = np.mgrid[0:1080, 0:1920]
         x, y = (x - 960) / dv.LENS_F, (y - 540) / dv.LENS_F
         u, w = x, y
@@ -66,6 +67,13 @@ class BothTest(unittest.TestCase):
     def test_no_corner_stays_empty(self):
         b = both.Both((1920, 1080), (640, 480), 615., 615., 320., 240.)
         self.assertLess((~(b.low | b.high)).mean(), .001)
+
+    def test_the_sides_stay_in_the_picture(self):
+        b = both.Both((1920, 1080), (640, 480), 615., 615., 320., 240.)
+        wide = np.degrees(b.az[:, -1] - b.az[:, 0])
+        self.assertGreater(wide[(np.degrees(b.el) < 5)].min(), 80)              # down where he walks
+        self.assertGreater(wide.min(), 50)
+        self.assertGreater(np.diff(b.az, axis=1).min(), 0)                      # nothing is mirrored
 
     def test_a_plain_wall_moves_nothing(self):
         b = both.Both((1920, 1080), (640, 480), 615., 615., 320., 240.)

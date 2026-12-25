@@ -17,10 +17,9 @@ import dock_vision
 
 UP, SIDE, ROLL = 42.5, -3.0, -2.0        # deg, the upper camera as the front camera sees it
 W, H = 448, 608                          # picture
-WIDE_LOW, WIDE_UP = 80.0, 60.0           # deg across at the lower and at the upper edge
-TOP, BOTTOM = 62.0, -23.0                # deg above and below straight ahead
-MIDDLE = -2.5                            # deg, the middle of what both see
-TALL = 1.15                              # drawn a little higher than wide: phones are tall
+TOP, BOTTOM = 60.0, -25.0                # deg above and below straight ahead
+MIDDLE = 33.0                            # deg from the middle to the side if the scale of the middle went on to there
+SIDE_MAX = 46.0                          # deg, the most to each side
 SOFT = 9.0                               # px, width of the seam
 FAR = (-3.0, -5.0)                       # px, shift of the upper picture for things a few metres away
 SLOPE, FADE = .6, 130.0                  # near things move the upper picture by .6 px to the left for each px up; over this height (px) that fades out
@@ -37,46 +36,65 @@ def _maps(x, y, ok):
     return cv2.convertMaps(x, y, cv2.CV_16SC2)
 
 
-def _shape():
-    """Which direction every picture point shows: -> (half the width in rad, height above straight ahead in rad) per row.
-    Low down the front camera sees 89 deg across, where the upper one takes over the two see only WIDE_UP: the picture narrows
-    towards the top and magnifies by as much, so faces keep their shape and no corner stays empty."""
-    step = math.radians(.05)
-    el = np.arange(math.radians(BOTTOM), math.radians(TOP) + 1, step)
-    k = np.clip((el - math.radians(BOTTOM)) / math.radians(28. - BOTTOM), 0, 1)       # 28 deg: there both see the least to the sides
-    half = np.radians(WIDE_LOW + (WIDE_UP - WIDE_LOW) * k * (1.5 - .5 * k * k)) / 2       # evenly, without a bend at the end
-    v = np.concatenate([[0.], np.cumsum(W / (2 * half) * TALL * step)[:-1]])          # rows above the lower edge
-    rows = np.arange(H)[::-1] + .5
-    return np.interp(rows, v, half), np.interp(rows, v, el)
+def _sees(ray, front, top, fx, fy, cx, cy):
+    """Where the directions `ray` are in the front and in the upper picture: -> (x, y, inside), (x, y, inside)."""
+    # front: lens as measured for docking. Far outside of the picture its formula folds back: leave that out
+    f, k = dock_vision.LENS_F * front[0] / 1920., dock_vision.LENS_K1
+    x, y = ray[..., 0] / ray[..., 2], ray[..., 1] / ray[..., 2]
+    r2 = x * x + y * y
+    x, y = x * (1 + k * r2) * f + front[0] / 2., y * (1 + k * r2) * f + front[1] / 2.
+    low = x, y, (r2 < 1 / (-3 * k)) & (x > 1) & (x < front[0] - 2) & (y > 1) & (y < front[1] - 2)
+    q = ray.dot(_rot(UP, SIDE, ROLL))
+    z = np.maximum(q[..., 2], .05)
+    x, y = q[..., 0] / z * fx + cx, q[..., 1] / z * fy + cy
+    return low, (x, y, (q[..., 2] > .1) & (x > 1) & (x < top[0] - 2) & (y > 1) & (y < top[1] - 2))
+
+
+def _ray(az, el):
+    az, el = np.broadcast_arrays(az, el)
+    return np.stack([np.sin(az) * np.cos(el), -np.sin(el), np.cos(az) * np.cos(el)], -1)
+
+
+def _sides(el, *cams):
+    """How far to the left and to the right (rad) the two cameras see, per row. They see least where they meet."""
+    az = np.radians(np.arange(0., SIDE_MAX + .1, .25))
+    out = []
+    for s in (-1, 1):
+        low, up = _sees(_ray(s * az[None], el[:, None]), *cams)
+        n = np.logical_and.accumulate(low[2] | up[2], 1).sum(1)
+        a = az[np.clip(n - 1, 0, None)].astype(np.float32)[:, None]
+        a = cv2.erode(a, np.ones((121, 1), np.uint8))                       # smooth along the height, and never more than they see
+        out.append(cv2.GaussianBlur(a, (1, 181), 38, borderType=cv2.BORDER_REPLICATE)[:, 0])
+    return out
 
 
 class Both:
     def __init__(self, front, top, fx, fy, cx, cy):
         """front, top: (width, height) of the pictures; fx.. of the upper camera."""
         self.key = (front, top)
-        half, el = _shape()
-        az = (np.arange(W) + .5 - W / 2.)[None] / (W / 2.) * half[:, None] + math.radians(MIDDLE)
-        el = np.repeat(el[:, None], W, 1)
-        ray = np.stack([np.sin(az) * np.cos(el), -np.sin(el), np.cos(az) * np.cos(el)], -1)
-        # front: lens as measured for docking. Far outside of the picture its formula folds back: leave that out
-        f, k = dock_vision.LENS_F * front[0] / 1920., dock_vision.LENS_K1
-        x, y = ray[..., 0] / ray[..., 2], ray[..., 1] / ray[..., 2]
-        r2 = x * x + y * y
-        x, y = x * (1 + k * r2) * f + front[0] / 2., y * (1 + k * r2) * f + front[1] / 2.
-        self.low = ok = (r2 < 1 / (-3 * k)) & (x > 1) & (x < front[0] - 2) & (y > 1) & (y < front[1] - 2)
-        self.front = _maps(x, y, ok)
-        q = ray.dot(_rot(UP, SIDE, ROLL))
-        z = np.maximum(q[..., 2], .05)
-        x, y = q[..., 0] / z * fx + cx, q[..., 1] / z * fy + cy
-        self.high = up = (q[..., 2] > .1) & (x > 1) & (x < top[0] - 2) & (y > 1) & (y < top[1] - 2)
-        self.top = _maps(np.clip(x, 1, top[0] - 2), np.clip(y, 1, top[1] - 2), q[..., 2] > .1)
+        cams = front, top, fx, fy, cx, cy
+        el = np.radians(TOP - (np.arange(H) + .5) * (TOP - BOTTOM) / H)
+        left, right = _sides(el, *cams)
+        # the middle has the same scale everywhere, so a face stays a face; only the outer parts are drawn wider or
+        # narrower, so that each row shows all there is to the sides and no corner is empty
+        u = ((np.arange(W) + .5) / W * 2 - 1)[None]
+        m = math.radians(MIDDLE)
+        self.az = m * u + (np.where(u < 0, left[:, None], right[:, None]) - m) * u ** 3
+        self.el = el
+        low, high = _sees(_ray(self.az, el[:, None]), *cams)
+        self.low, self.high = ok, up = low[2], high[2]
+        self.front = _maps(*low)
+        self.top = _maps(np.clip(high[0], 1, top[0] - 2), np.clip(high[1], 1, top[1] - 2), np.ones_like(up))
         rows = np.nonzero((ok & up)[:, W // 4:-W // 4].all(1))[0]          # what both cameras see
         self.r0, self.r1 = (int(rows[0]), int(rows[-1]) + 1) if len(rows) else (0, 0)
         self.t0 = max(0, self.r0 - 40)
         self.r1 = min(H, int(np.nonzero(up.any(1))[0][-1]) + 1)
         half_size = lambda m: m[self.t0:self.r1][:(self.r1 - self.t0) // 2 * 2:2, ::2]  # noqa: E731
         self.r1 -= (self.r1 - self.t0) % 2
-        self.masks = [half_size(ok), half_size(up)]
+        mid = np.abs(u) < .7                                                   # there the scale is the same in every row
+        self.masks = [half_size(ok & mid), half_size(up & mid)]
+        self.bins = np.radians(np.arange(-70., 70., .25))                      # direction -> column, for every row
+        self.col = np.stack([np.interp(self.bins, a, np.arange(W), -40, W + 40) for a in self.az[:self.r1]]).astype(np.float32)
         self.shift, self.gain, self.rest, self.seam, self.k = np.array(FAR), None, None, None, 0
         self.yy, self.xx = np.mgrid[0:self.r1, 0:W].astype(np.float32)
         d = np.clip((self.r0 - self.yy) / FADE, 0, 1)
@@ -155,7 +173,10 @@ class Both:
         if self.k % 3 == 0:                              # not everything in the same picture: he has little to spare
             self._fit(out, b)
         dx, dy = self.shift
-        mx, my = self.xx - self.fade * np.float32(dx), self.yy - self.fade * np.float32(dy)
+        my = self.yy - self.fade * np.float32(dy)
+        turn = self.az[:r1] - self.fade * (dx / (W / 2.) * math.radians(MIDDLE))        # as an angle: a px is not the same everywhere
+        mx = cv2.remap(self.col, ((turn - self.bins[0]) / (self.bins[1] - self.bins[0])).astype(np.float32), my.astype(np.float32),
+                       cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         b = cv2.remap(b, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         high = cv2.remap(self.high[:r1].astype(np.uint8), mx[t0:], my[t0:], cv2.INTER_NEAREST) > 0
         both = high & self.low[t0:r1]
