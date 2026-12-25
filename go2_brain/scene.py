@@ -248,8 +248,25 @@ def legs(posts, tol=0.13, seen=lambda x, y: True):
 class People:
     """The camera says who is a person and where. When Neo turns away, the LiDAR keeps the place for a while."""
 
+    NAME_S, APART, JUMP = 2.0, 1.2, 0.7      # a name lasts this long without a picture of its owner; nobody else this close, m; a step from one picture to the next, m
+
     def __init__(self):
         self.t, self.n, self.list = None, 0, []
+
+    def _beside(self, p, people):
+        """Is somebody else so close that the two could be mixed up?"""
+        return any(q is not p and q["hits"] >= 2 and math.hypot(q["fx"] - p["fx"], q["fy"] - p["fy"]) < self.APART for q in people)
+
+    def name(self, now, name, x, y):
+        """The face of name was recognised just now, on somebody at x, y. Only when it can be nobody else. -> True: he has the name now"""
+        near = [p for p in self.list if p["hits"] >= 3 and now - p["seen"] < .5 and not p.get("robot") and math.hypot(p["fx"] - x, p["fy"] - y) < .8]
+        if len(near) != 1 or self._beside(near[0], self.list):
+            return False
+        for p in self.list:
+            if p.get("name") == name:
+                del p["name"]
+        near[0]["name"] = name
+        return True
 
     def update(self, now, pose, seen, seen_new, pts):
         """seen: [(x, y, hand raised or None when the arms are not in the picture, robot or not or None)] in map metres from this camera picture; pts: (N,2) LiDAR points now, map metres."""
@@ -261,6 +278,8 @@ class People:
                 p = min(left, key=lambda q: math.hypot(q["fx"] - x, q["fy"] - y), default=None)
                 if p is not None and math.hypot(p["fx"] - x, p["fy"] - y) < 0.9:
                     left.remove(p)
+                    if math.hypot(p["fx"] - x, p["fy"] - y) > self.JUMP:             # is that still the same one?
+                        p.pop("name", None)
                     self._measure(p, x, y, now)
                     p["hits"] += 1
                 else:
@@ -300,6 +319,9 @@ class People:
             wait = 1.2 if p["hits"] < 3 or not there else (30.0 if looks else 60.0) * (10 if p.get("robot") else 1)      # a robot on its chair stays there
             if now - p["seen"] <= max(wait, 1.2):
                 keep.append(p)
+        for p in keep:                                                     # he leaves the picture, or somebody comes so close that the two could be mixed up: no name any more
+            if "name" in p and (now - p["seen"] > self.NAME_S or p.get("robot") or self._beside(p, keep)):
+                del p["name"]
         keep.sort(key=lambda p: p["id"])
         self.list = []
         for p in keep:                                                     # nobody stands in somebody
@@ -344,7 +366,7 @@ class People:
             p["v"] = 0.0
 
     def show(self):
-        return [dict(id=p["id"], x=round(p["x"], 2), y=round(p["y"], 2), a=round(p["a"], 2), v=round(p["v"], 2), hand=p["up"] > .5, **({"robot": True} if p.get("robot") else {})) for p in self.list if p["hits"] >= 3]
+        return [dict(id=p["id"], x=round(p["x"], 2), y=round(p["y"], 2), a=round(p["a"], 2), v=round(p["v"], 2), hand=p["up"] > .5, **({"robot": True} if p.get("robot") else {}), **({"name": p["name"]} if "name" in p else {})) for p in self.list if p["hits"] >= 3]
 
 
 def inside(p, t, more=.05):
@@ -440,6 +462,7 @@ def _nearest(walls, x, y, least=0.0):
 
 # ------------------------------------------------------------ everything together
 class Scene:
+    CALL_S = 1.0                # s: so long a recognised face waits for its person in the picture
     EVERY = 1.0                 # s between two looks at the map: walls do not run
 
     def __init__(self, memory=None):
@@ -447,6 +470,7 @@ class Scene:
         self.version = -1
         self.memory = memory or Memory()                                  # what he knows of also when he does not see it now
         self.people, self.names, self.tables, self.known, self.empty, self.solid, self.stays = People(), Names(), [], [], set(), [], []
+        self.called = None                                                # (when, name, x, y): recognised, but not found among the people yet
         self.room, self.key, self.t, self.cam_t, self.front_t, self.spot_t, self.made = None, 0, -1e9, None, None, None, None
 
     def clear(self):
@@ -455,7 +479,29 @@ class Scene:
 
     def _clear(self):
         self.people, self.names, self.room, self.t, self.tables, self.known, self.empty, self.solid, self.stays = People(), Names(), None, -1e9, [], [], set(), [], []
-        self.version = -1
+        self.version, self.called = -1, None
+
+    def call(self, now, name, x, y):
+        """A face was recognised just now, on the person at x, y (map metres), the only one in the picture."""
+        with self.lock:
+            self.called = now, name, x, y
+
+    def named(self):
+        """Has somebody a name now, or gets one? In memory only, and gone when that person leaves the picture."""
+        with self.lock:
+            return self.called is not None or any("name" in p for p in self.people.list)
+
+    def rename(self, name, new=None):
+        """new None: this person was deleted."""
+        with self.lock:
+            if self.called is not None and self.called[1] == name:
+                self.called = None
+            for p in self.people.list:
+                if p.get("name") == name:
+                    if new:
+                        p["name"] = new
+                    else:
+                        del p["name"]
 
     @staticmethod
     def at(pose, fwd, left):
@@ -493,6 +539,8 @@ class Scene:
                 f = self.room["floor"].astype(np.float32).reshape(-1, 1, 2)
                 seen = [q for q in seen if cv2.pointPolygonTest(f, (float(q[0]), float(q[1])), True) > -.15]
             self.people.update(now, pose, seen, new, self._loose(w))
+            if self.called is not None and (self.people.name(now, *self.called[1:]) or not 0 <= now - self.called[0] < self.CALL_S):
+                self.called = None
             if spots is not None and spots["t"] != self.spot_t:
                 self.spot_t = spots["t"]
                 L = [(k, self.at(spots["pose"] or pose, cam_x + d + SIZE[k][1] / 2, d * math.tan(a)), wide) for k, a, d, wide in spots["list"]]

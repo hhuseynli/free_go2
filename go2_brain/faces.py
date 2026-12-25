@@ -23,6 +23,8 @@ import urllib.request
 
 import numpy as np
 
+import figures
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS = os.path.join(HERE, "models")
 BOOK = os.path.join(HERE, "faces", "people.json")
@@ -201,6 +203,7 @@ class Book:
         with self.lock:
             found = name in self.people
             if found:
+                figures.Figures.beside(self.path).forget(name)
                 self.people = {n: p for n, p in self.people.items() if n != name}
                 self._save()
         return found
@@ -214,6 +217,7 @@ class Book:
                 return "There is a %s already" % new
             p = self.people[name]
             p = dict(p, note=note, call=p.get("call", "") if call is None else call)
+            figures.Figures.beside(self.path).rename(name, new)
             self.people = {(new if n == name else n): (p if n == name else q) for n, q in self.people.items()}
             self._save()
 
