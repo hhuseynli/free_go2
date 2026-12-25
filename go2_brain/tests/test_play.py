@@ -127,7 +127,7 @@ class PlayBase(Base):
             return dict(near=me if self.there else None, persons=[me + (up,)] if self.there else [], pts=None, obs_xy=np.zeros((0, 2)), people=int(self.there), search=None,
                         ang=None, dist=None, msg="", hands=gestures.read(body(a, b, noise=.03, rnd=self.rnd, swing=swing), t) if self.there and not blind else None), 0.
         cam.latest = latest
-        ctl._room = lambda: 1.5
+        ctl._room, ctl._beside = lambda: 1.5, lambda: 1.2
         ctl.auto = True
         return ctl, r
 
@@ -412,7 +412,7 @@ class EndTest(PlayBase):
             elif how == "battery":
                 r.battery = play.MIN_SOC - 1
             elif how == "room":
-                ctl._room = lambda: .5
+                ctl._beside = lambda: .1
             elif how == "name":
                 ctl.api("/api/voice", {"text": "Neo"})
             elif how == "blind":
@@ -438,6 +438,21 @@ class EndTest(PlayBase):
             self.assertNotEqual(ctl.state, "PLAY")
             self.assertEqual(self.poses(r)[-1], (0., 0., 0.))
 
+    def test_room_is_measured_from_his_body(self):
+        """A visitor's legs 0.6 m in front of his middle, or a chair 0.45 m beside it, refused every game; his feet do not move in one."""
+        import gridnav
+        ctl, r = self.visitor()
+        del ctl._beside
+        for dx, dy, ok in ((.62, 0., True), (0., .45, True), (-.70, 0., True), (.45, 0., False), (0., .30, False), (.2, -.30, False), (-.48, 0., False)):
+            for turned in (0., 1.):
+                occ = np.zeros((120, 120), bool)
+                x, y = dx * math.cos(turned) - dy * math.sin(turned), dx * math.sin(turned) + dy * math.cos(turned)
+                occ[int((x + 3.) / gridnav.RES), int((y + 3.) / gridnav.RES)] = True
+                ctl.view, ctl.pose = gridnav.LocalView(-3., -3., occ, ~occ), (0., 0., turned) + tuple(ctl.pose[3:])
+                self.assertEqual(ctl._beside() >= play.START_ROOM, ok, (dx, dy, turned, ctl._beside()))
+        ctl.view = None
+        self.assertEqual(ctl._beside(), 0.)
+
     def test_when_he_does_not_begin(self):
         ctl, r = self.visitor()
         self.go(ctl, .5)
@@ -448,9 +463,9 @@ class EndTest(PlayBase):
         ctl.pad.pose = (ctl.pose[0] + 1., ctl.pose[1], 0.)
         self.assertFalse(ok())
         ctl.pad.pose = pad
-        ctl._room = lambda: .62
+        ctl._beside = lambda: .18
         self.assertFalse(ok())
-        ctl._room = lambda: 1.5
+        ctl._beside = lambda: 1.2
         r.temps = lambda: [40, 50] + [40] * 10                       # the front right thigh is nearly warm
         self.go(ctl, .1)
         self.assertFalse(ok())

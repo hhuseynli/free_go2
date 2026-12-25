@@ -1,5 +1,5 @@
 {
- "next_seed": 6002800,
+ "next_seed": 6003000,
  "cases": [
   {
    "seed": 50084,
@@ -368,6 +368,31 @@
   },
   {
    "seed": 6002722,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002919,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002994,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002934,
+   "kind": "nasty",
+   "note": "Tag 0 not found"
+  },
+  {
+   "seed": 6002832,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002874,
    "kind": "nasty",
    "note": "timeout in go/-"
   }
