@@ -25,21 +25,59 @@ def sensors():
 
 
 class BothTest(unittest.TestCase):
-    def test_a_point_is_in_the_same_place_in_both(self):
-        b = both.Both((1920, 1080), (640, 480), 615., 615., 320., 240.)
-        ray = np.array([0., -np.sin(np.radians(23.5)), np.cos(np.radians(23.5))])     # in the strip both cameras see
+    def scene(self, b, near=0.):
+        """A room with a pattern, as both cameras see it. near: px the upper picture is off, because things are close."""
         import dock_vision as dv
-        y = ray[1] / ray[2]
-        front = np.zeros((1080, 1920, 3), np.uint8)
-        cv2.circle(front, (960, int(540 + y * (1 + dv.LENS_K1 * y * y) * dv.LENS_F)), 14, (255, 255, 255), -1)
-        q = ray.dot(both._rot(both.UP, both.SIDE, both.ROLL))
-        top = np.zeros((480, 640, 3), np.uint8)
-        cv2.circle(top, (int(q[0] / q[2] * 615 + 320), int(q[1] / q[2] * 615 + 240)), 7, (255, 255, 255), -1)
+        yy, xx = np.mgrid[0:both.H, 0:both.W]
+        rnd = np.random.RandomState(3)
+        world = cv2.resize(rnd.randint(60, 200, (38, 28, 3)).astype(np.uint8), (both.W, both.H), interpolation=cv2.INTER_CUBIC)
+        half, el = both._shape()
 
-        def middle(maps, img):
-            m = cv2.moments(cv2.remap(img, maps[0], maps[1], cv2.INTER_LINEAR)[..., 0])
-            return np.array([m["m10"], m["m01"]]) / m["m00"]
-        self.assertLess(np.abs(middle(b.front, front) - middle(b.top, top)).max(), 2.5)
+        def look(ray):                                              # direction -> picture point
+            e = np.arctan2(-ray[..., 1], np.hypot(ray[..., 0], ray[..., 2]))
+            v = np.interp(e, el[::-1], np.arange(both.H)[::-1])
+            a = np.arctan2(ray[..., 0], ray[..., 2]) - np.radians(both.MIDDLE)
+            return (a / np.interp(v, np.arange(both.H), half) * both.W / 2 + both.W / 2 - .5), v
+        y, x = np.mgrid[0:1080, 0:1920]
+        x, y = (x - 960) / dv.LENS_F, (y - 540) / dv.LENS_F
+        u, w = x, y
+        for _ in range(12):
+            k = 1 + dv.LENS_K1 * (u * u + w * w)
+            u, w = x / k, y / k
+        p, q = look(np.stack([u, w, np.ones_like(u)], -1))
+        front = cv2.remap(world, p.astype(np.float32), q.astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        y, x = np.mgrid[0:480, 0:640]
+        ray = np.stack([(x - 320) / 615., (y - 240) / 615., np.ones(x.shape)], -1).dot(both._rot(both.UP, both.SIDE, both.ROLL).T)
+        p, q = look(ray)
+        top = cv2.remap(world, (p + near * both.SLOPE).astype(np.float32), (q + near).astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        return world, front, top
+
+    def test_both_go_on_in_each_other_near_and_far(self):
+        for near in (0., -12., -26.):
+            b = both.Both((1920, 1080), (640, 480), 615., 615., 320., 240.)
+            world, front, top = self.scene(b, near)
+            top = (top * .7).astype(np.uint8)                                   # and the upper one is darker
+            for _ in range(24):
+                img = b.picture(front, top)
+            self.assertLess(abs(b.shift[1] + near * -1.), 3., (near, b.shift))
+            strip = slice(b.r0 - 10, b.r1 - 5)
+            self.assertLess(np.abs(img[strip].astype(float) - world[strip]).mean(), 9., near)
+
+    def test_no_corner_stays_empty(self):
+        b = both.Both((1920, 1080), (640, 480), 615., 615., 320., 240.)
+        self.assertLess((~(b.low | b.high)).mean(), .001)
+
+    def test_a_plain_wall_moves_nothing(self):
+        b = both.Both((1920, 1080), (640, 480), 615., 615., 320., 240.)
+        for _ in range(6):
+            img = b.picture(np.full((1080, 1920, 3), 120, np.uint8), np.full((480, 640, 3), 90, np.uint8))
+        self.assertEqual(list(b.shift), list(both.FAR))
+        self.assertLess(np.ptp(img), 6)
+
+    def test_dark_pictures(self):
+        b = both.Both((1920, 1080), (640, 480), 615., 615., 320., 240.)
+        for _ in range(6):
+            self.assertLess(b.picture(np.zeros((1080, 1920, 3), np.uint8), np.zeros((480, 640, 3), np.uint8)).max(), 30)
 
     def test_picture(self):
         s, c = sensors(), cam()

@@ -1,7 +1,9 @@
 """One upright picture out of two cameras, for the app: the front camera (floor, legs) and the camera that looks up (body, face).
 
-Both are bolted to the same body, so the angle between them stays. It was fitted on 2026-12-23 with 15 pairs of pictures:
+Both are bolted to the same body, so the angle between them stays. The two are some cm apart: what is near does not
+fit by the angle alone, so the upper part is moved a little in every picture (_fit). The angle was fitted on 2026-12-23 with 15 pairs of pictures:
 up 42.5 deg in every half of them; side and roll are only good to 2-3 deg. After the upper camera was moved: fit again.
+Green or blue on a wall is his own head light, not the lens: do not correct it.
 Only a picture to look at. Nothing that moves the robot reads it.
 """
 import math
@@ -14,9 +16,14 @@ import numpy as np
 import dock_vision
 
 UP, SIDE, ROLL = 42.5, -3.0, -2.0        # deg, the upper camera as the front camera sees it
-W, H, PX = 448, 608, 288.0               # picture; PX = pixels per radian
-TOP, BOTTOM = 66.0, -26.0                # deg above and below straight ahead
-SOFT = 11.0                              # px, width of the seam
+W, H = 448, 608                          # picture
+WIDE_LOW, WIDE_UP = 80.0, 60.0           # deg across at the lower and at the upper edge
+TOP, BOTTOM = 62.0, -23.0                # deg above and below straight ahead
+MIDDLE = -2.5                            # deg, the middle of what both see
+TALL = 1.15                              # drawn a little higher than wide: phones are tall
+SOFT = 9.0                               # px, width of the seam
+FAR = (-3.0, -5.0)                       # px, shift of the upper picture for things a few metres away
+SLOPE, FADE = .6, 130.0                  # near things move the upper picture by .6 px to the left for each px up; over this height (px) that fades out
 BACK = (26, 24, 23)                      # the app's background
 
 
@@ -30,53 +37,143 @@ def _maps(x, y, ok):
     return cv2.convertMaps(x, y, cv2.CV_16SC2)
 
 
+def _shape():
+    """Which direction every picture point shows: -> (half the width in rad, height above straight ahead in rad) per row.
+    Low down the front camera sees 89 deg across, where the upper one takes over the two see only WIDE_UP: the picture narrows
+    towards the top and magnifies by as much, so faces keep their shape and no corner stays empty."""
+    step = math.radians(.05)
+    el = np.arange(math.radians(BOTTOM), math.radians(TOP) + 1, step)
+    k = np.clip((el - math.radians(BOTTOM)) / math.radians(28. - BOTTOM), 0, 1)       # 28 deg: there both see the least to the sides
+    half = np.radians(WIDE_LOW + (WIDE_UP - WIDE_LOW) * k * (1.5 - .5 * k * k)) / 2       # evenly, without a bend at the end
+    v = np.concatenate([[0.], np.cumsum(W / (2 * half) * TALL * step)[:-1]])          # rows above the lower edge
+    rows = np.arange(H)[::-1] + .5
+    return np.interp(rows, v, half), np.interp(rows, v, el)
+
+
 class Both:
     def __init__(self, front, top, fx, fy, cx, cy):
         """front, top: (width, height) of the pictures; fx.. of the upper camera."""
         self.key = (front, top)
-        u, v = np.meshgrid(np.arange(W), np.arange(H))
-        az, el = (u - W / 2.) / PX, np.radians(TOP - v * (TOP - BOTTOM) / H)
+        half, el = _shape()
+        az = (np.arange(W) + .5 - W / 2.)[None] / (W / 2.) * half[:, None] + math.radians(MIDDLE)
+        el = np.repeat(el[:, None], W, 1)
         ray = np.stack([np.sin(az) * np.cos(el), -np.sin(el), np.cos(az) * np.cos(el)], -1)
         # front: lens as measured for docking. Far outside of the picture its formula folds back: leave that out
         f, k = dock_vision.LENS_F * front[0] / 1920., dock_vision.LENS_K1
         x, y = ray[..., 0] / ray[..., 2], ray[..., 1] / ray[..., 2]
         r2 = x * x + y * y
         x, y = x * (1 + k * r2) * f + front[0] / 2., y * (1 + k * r2) * f + front[1] / 2.
-        ok = (r2 < 1 / (-3 * k)) & (x > 1) & (x < front[0] - 2) & (y > 1) & (y < front[1] - 2)
+        self.low = ok = (r2 < 1 / (-3 * k)) & (x > 1) & (x < front[0] - 2) & (y > 1) & (y < front[1] - 2)
         self.front = _maps(x, y, ok)
         q = ray.dot(_rot(UP, SIDE, ROLL))
         z = np.maximum(q[..., 2], .05)
         x, y = q[..., 0] / z * fx + cx, q[..., 1] / z * fy + cy
-        up = (q[..., 2] > .1) & (x > 1) & (x < top[0] - 2) & (y > 1) & (y < top[1] - 2)
-        self.top = _maps(x, y, up)
-        inside = cv2.distanceTransform(np.pad(up, 1, mode="constant").astype(np.uint8), cv2.DIST_L2, 3)[1:-1, 1:-1]
-        a = np.where(ok, np.clip(inside / SOFT, 0, 1), up.astype(np.float32))
-        seam = np.nonzero(((a > 0) & (a < 1)).any(1))[0]
-        self.rows = slice(int(seam[0]), int(seam[-1]) + 1) if len(seam) else slice(0, 0)      # blending is slow: only there
-        self.a = np.repeat((a[self.rows] * 256).astype(np.uint16)[..., None], 3, 2)
-        self.b = 256 - self.a
-        self.upper = (a >= 1).astype(np.uint8) * 255
-        yy, xx = np.nonzero(ok & up)
-        self.strip = yy[::23], xx[::23]                  # some points both cameras see
-        self.gain, self.k = np.ones(3), 0
+        self.high = up = (q[..., 2] > .1) & (x > 1) & (x < top[0] - 2) & (y > 1) & (y < top[1] - 2)
+        self.top = _maps(np.clip(x, 1, top[0] - 2), np.clip(y, 1, top[1] - 2), q[..., 2] > .1)
+        rows = np.nonzero((ok & up)[:, W // 4:-W // 4].all(1))[0]          # what both cameras see
+        self.r0, self.r1 = (int(rows[0]), int(rows[-1]) + 1) if len(rows) else (0, 0)
+        self.t0 = max(0, self.r0 - 40)
+        self.r1 = min(H, int(np.nonzero(up.any(1))[0][-1]) + 1)
+        half_size = lambda m: m[self.t0:self.r1][:(self.r1 - self.t0) // 2 * 2:2, ::2]  # noqa: E731
+        self.r1 -= (self.r1 - self.t0) % 2
+        self.masks = [half_size(ok), half_size(up)]
+        self.shift, self.gain, self.rest, self.seam, self.k = np.array(FAR), None, None, None, 0
+        self.yy, self.xx = np.mgrid[0:self.r1, 0:W].astype(np.float32)
+        d = np.clip((self.r0 - self.yy) / FADE, 0, 1)
+        self.fade = 1 - d * d * (3 - 2 * d)                                # further up nothing has to fit: the shift fades out
+
+    def _match(self, dx, dy):
+        """How alike both pictures are where they overlap (-1..1) with the upper one moved by dx, dy (half-size pixels)."""
+        a, b, la, lb = self.small
+        h = a.shape[0]
+        y0, y1, x0, x1 = max(0, dy), min(h, h + dy), max(0, dx), min(a.shape[1], a.shape[1] + dx)
+        m = la[y0:y1, x0:x1] & lb[y0 - dy:y1 - dy, x0 - dx:x1 - dx]
+        n = int(np.count_nonzero(m))
+        if n < 600:
+            return -1.
+        p, q = a[y0:y1, x0:x1][m], b[y0 - dy:y1 - dy, x0 - dx:x1 - dx][m]
+        p, q = p - p.mean(), q - q.mean()
+        sp, sq = float(p.dot(p)) / n, float(q.dot(q)) / n
+        return float(p.dot(q)) / n / math.sqrt(sp * sq) if min(sp, sq) > 20. else -1.           # a plain wall fits everywhere
+
+    def _fit(self, a, b):
+        """How far the upper picture has to move so that it goes on where the lower one ends: the cameras are a few cm apart, so that
+        depends on how far away things are. A plain wall tells nothing: then it goes back to what fits a few metres away."""
+        s = slice(self.t0, self.r1)
+        g = lambda i: cv2.resize(cv2.cvtColor(i[s], cv2.COLOR_BGR2GRAY), None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA).astype(np.float32)  # noqa: E731
+        self.small = [g(a), g(b)] + self.masks
+        x, y = [int(round(v / 2)) for v in self.shift]
+        near = [(i, j) for i in range(x - 2, x + 3) for j in range(y - 2, y + 3)]
+        wide = [(int(round(j * SLOPE)) + i, j) for j in range(-22, 4) for i in range(-4, 5, 2)] if self.k % 12 == 0 else []
+        best, at = max((self._match(i, j), (i, j)) for i, j in near + wide)
+        if best > .6 and -24 < at[1] < 5:
+            fine, near = np.array(at, float) * 2, .4
+        else:
+            fine, near = np.array(FAR), .08
+        self.shift = fine if self.k == 0 else self.shift + near * (fine - self.shift)
+
+    def _colours(self, a, b, ok):
+        """The two cameras expose differently: b as bright and as coloured as a where they meet. One value for the whole picture,
+        and what is left column by column, but that only near the seam: further up it left coloured clouds. All of it changes slowly."""
+        p, q = a[ok][::5], b[ok][::5]
+        k = (q.min(1) > 25) & (q.max(1) < 235) & (p.max(1) < 235)              # not what is too dark or too bright to tell
+        if k.sum() > 100:
+            want = np.clip(np.median(p[k] / q[k], 0), .6, 1.7).astype(np.float32)
+            self.gain = want if self.gain is None else self.gain + .2 * (want - self.gain)
+        elif self.gain is None:
+            self.gain = np.ones(3, np.float32)
+        w = (ok & (b.min(2) > 25) & (a.min(2) > 25)).astype(np.float32)[..., None]
+        s = lambda i: cv2.GaussianBlur((i * w).sum(0)[None], (0, 0), 25, borderType=cv2.BORDER_REPLICATE)  # noqa: E731
+        n = 60. * float(s(np.ones_like(a)).max()) * .1 + 1.
+        want = np.clip((s(a) + n) / (s(b * self.gain) + n), .85, 1.18) - 1
+        self.rest = want if self.rest is None else self.rest + .2 * (want - self.rest)
+
+    def _path(self, a, b, ok):
+        """The seam runs where the two pictures differ least, not straight through a face."""
+        c = np.abs(a - b).sum(2) + np.where(ok, 0, 3000.)
+        c = cv2.blur(c.astype(np.float32), (3, 3))
+        if self.seam is not None and self.k:                               # and stays where it was, unless another way is clearly better
+            c += np.minimum(np.abs(np.arange(len(c))[:, None] - self.seam[None]), 12) * 1.5
+        n, d = len(c), c.copy()
+        for x in range(1, W):
+            p = np.pad(d[:, x - 1], 1, mode="constant", constant_values=1e9)
+            d[:, x] += np.minimum(np.minimum(p[:-2] + 4, p[2:] + 4), p[1:-1])
+        y = np.empty(W, int)
+        y[-1] = int(d[:, -1].argmin())
+        for x in range(W - 1, 0, -1):
+            o = [i for i in (y[x], y[x] - 1, y[x] + 1) if 0 <= i < n]
+            y[x - 1] = min(o, key=lambda i: d[i, x - 1] + (0 if i == y[x] else 4))
+        self.seam = cv2.blur(y[None].astype(np.float32), (9, 1))[0]
 
     def picture(self, front, top):
         """top None: no fresh picture from the upper camera, its part stays empty."""
         out = cv2.remap(front, self.front[0], self.front[1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=BACK)
-        if top is None:
+        if top is None or self.r1 - self.r0 < 8:
             return out
-        b = cv2.remap(top, self.top[0], self.top[1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=BACK)
-        if len(self.strip[0]) > 20:                      # the two cameras expose differently: bring the upper one closer, slowly
-            if self.k % 5 == 0:
-                want = np.clip((out[self.strip].mean(0) + 8) / (b[self.strip].mean(0) + 8), .8, 1.3)
-                self.gain += (.3 if self.k else 1.) * (want - self.gain)
-                self.lut = np.clip(np.arange(256)[:, None] * self.gain, 0, 255).astype(np.uint8)[:, None, :]
-            self.k += 1
-            b = cv2.LUT(b, self.lut)
-        r = self.rows
-        mix = ((out[r] * self.b + b[r] * self.a) >> 8).astype(np.uint8)
-        cv2.copyTo(b, self.upper, out)
-        out[r] = mix
+        t0, r1 = self.t0, self.r1
+        b = cv2.remap(top, self.top[0][:r1], self.top[1][:r1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if self.k % 3 == 0:                              # not everything in the same picture: he has little to spare
+            self._fit(out, b)
+        dx, dy = self.shift
+        mx, my = self.xx - self.fade * np.float32(dx), self.yy - self.fade * np.float32(dy)
+        b = cv2.remap(b, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        high = cv2.remap(self.high[:r1].astype(np.uint8), mx[t0:], my[t0:], cv2.INTER_NEAREST) > 0
+        both = high & self.low[t0:r1]
+        a, c = out[t0:r1].astype(np.float32), b[t0:].astype(np.float32)
+        if self.k % 6 == 1 or self.gain is None:
+            self._colours(a, c, both)
+        f0 = max(0, self.r0 - int(FADE))                 # above it one value for all: a table is quick
+        lut = np.clip(np.arange(256)[:, None] * self.gain, 0, 255).astype(np.uint8)[:, None, :]
+        out[:f0] = cv2.LUT(b[:f0], lut)
+        b = b[f0:].astype(np.float32) * (self.gain * (1 + self.rest * self.fade[f0:, :, None])).astype(np.float32)
+        c = b[t0 - f0:]
+        if self.k % 6 == 2 or self.seam is None:
+            self._path(a, c, both)
+        self.k += 1
+        mix = np.clip((self.seam[None] + SOFT / 2. - np.arange(r1 - t0)[:, None]) / SOFT, 0, 1)       # 1: the upper camera
+        mix = np.where(self.low[t0:r1], np.where(high, mix, 0), 1.)[..., None].astype(np.float32)
+        out[t0:r1] = np.clip(a * (1 - mix) + c * mix, 0, 255).astype(np.uint8)
+        out[f0:t0] = np.clip(b[:t0 - f0], 0, 255).astype(np.uint8)
         return out
 
 
