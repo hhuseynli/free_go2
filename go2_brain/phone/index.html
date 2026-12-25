@@ -121,8 +121,9 @@
 <main id="control">
   <div id="stage">
     <div class="view" id="v-scene"><p>No 3D on this phone</p></div>
-    <div class="view" id="v-front"><img alt="Front camera"><p>No camera picture</p></div>
+    <div class="view" id="v-front"><img alt="What Neo sees" draggable="false"><div id="names" aria-hidden="true"></div><p>No camera picture</p></div>
   </div>
+  <button id="fit" hidden></button>
   <div class="bar"><button class="ib back" aria-label="Back"><svg class="i" width="26" height="26" aria-hidden="true"><use href="#i-caret-left"/></svg></button><div><b id="cState" aria-live="polite"></b><small id="cInfo"></small></div></div>
   <nav id="seg"><button data-v="scene">Around him</button><button data-v="front">Camera</button></nav>
   <div id="chip" hidden><span></span><button>Stay stopped</button></div>

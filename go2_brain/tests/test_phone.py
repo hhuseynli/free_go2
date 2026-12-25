@@ -67,6 +67,8 @@ class ServerTest(Base):
         self.assertLessEqual({"key", "people", "pose", "q", "path", "lines", "charger", "state"}, set(d))
         self.assertEqual(set(json.loads(self.ask("GET", "/api/scene.json?me=1")[2])), {"q", "state", "pose"})
         self.assertEqual(self.ask("GET", "/api/scene.json?have=x%22&&=")[0], 200)
+        self.assertEqual(json.loads(self.ask("GET", "/api/view.json?wide")[2]), None)                # no picture yet
+        self.assertIsInstance(json.loads(self.ask("GET", "/api/scene.json?have=0")[2]).get("names", []), list)
 
     def test_the_app_keeps_every_file_it_needs(self):
         here = os.path.join(wander.HERE, "phone")

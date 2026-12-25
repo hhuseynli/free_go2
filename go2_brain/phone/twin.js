@@ -232,4 +232,4 @@ class Twin {
   }
   shift = 0;
 }
-try { const [n] = await Promise.all([Neo.load(), Person.load()]), t = new Twin(n); window.twin = t; dispatchEvent(new Event("twin")); } catch (e) { console.warn("No 3D here:", e); }
+try { const [n] = await Promise.all([Neo.load(), Person.load()]), t = new Twin(n); window.twin = t; dispatchEvent(new Event("twin")); } catch (e) { console.warn("No 3D here:", e); dispatchEvent(new Event("twin")); }      // the rest of the app goes on without it
