@@ -154,6 +154,8 @@ function renderMore(s, busy) {
   renderAlerts(s); renderWork(s); $("sLive").checked = !!(s.auto || s.roam && !s.stay);
   if (performance.now() - sliding > 1500) for (const [r, v, k] of [["sAuto", "vAuto", "auto_speed"], ["sMan", "vMan", "manual_speed"]]) { $(r).max = s.max_speed; $(r).value = s[k]; text($(v), s[k].toFixed(2) + " m/s"); }
   $("guard").checked = s.guard; $("sPlay").checked = !!s.play; $("camobs").checked = s.cam_obs;
+  const k = s.cars || {}; $("cars").checked = !!k.on; $("carGo").hidden = !k.on || !(k.n || k.maybe);
+  text($("carInfo"), !k.on ? "Off: he does not look for cars" : k.why || (k.n ? k.n + (k.n > 1 ? " cars" : " car") : "No car") + " on the map" + (k.maybe ? ", " + k.maybe + " not sure" : "") + (k.near == null ? "" : ". The nearest is " + k.near + " m away"));
   const c = s.cam, run = s.dock && s.dock.run, docking = !!(run && run.active);
   $("track").disabled = !(c && c.detector); $("track").classList.toggle("on", s.track); line("track", s.track ? "Stop following" : "Follow a person", s.track ? "He walks after somebody now" : c && c.detector ? "Whoever raises a hand" : "His camera is off");
   $("undock").hidden = !(s.charging || run && run.phase === "docked");
@@ -326,6 +328,8 @@ $("wAdd").onclick = async () => { const r = await post("/api/wall", {}); if (r &
 $("wUndo").onclick = () => post("/api/wall", { undo: true });
 $("mClear").onclick = () => { ask("Clear the map? Neo has to learn the room and the charger again.", "Clear map", () => post("/api/map/reset")); };
 $("guard").onchange = e => { if (e.target.checked) return post("/api/guard", { on: true }); e.target.checked = true; ask("Switch the guard off? Then you can drive Neo into people and things.", "Switch off", () => post("/api/guard", { on: false })); };
+$("cars").onchange = e => { if (e.target.checked) return post("/api/cars", { on: true }); e.target.checked = true; ask("Are there really no cars here? Neo stops looking for them and may walk into one.", "No cars here", () => post("/api/cars", { on: false })); };
+$("carGo").onclick = () => ask("Forget the cars? Neo knows about none until he has seen them again. Stay next to him.", "Forget", () => post("/api/cars", { forget: true }));
 $("sPlay").onchange = e => post("/api/play", { on: e.target.checked });
 $("camobs").onchange = e => post("/api/camobs", { on: e.target.checked });
 for (const [r, v, k] of [["sAuto", "vAuto", "auto"], ["sMan", "vMan", "manual"]]) { $(r).oninput = e => { sliding = performance.now(); text($(v), (+e.target.value).toFixed(2) + " m/s"); }; $(r).onchange = e => post("/api/speed", { [k]: +e.target.value }); }
