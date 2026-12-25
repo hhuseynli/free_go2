@@ -1477,11 +1477,14 @@ class Controller:
             at = self.car_eye.car_look["pose"][2]
             if cmd[0] > .02 and abs(math.remainder(at - pose[2], 2 * math.pi)) > cars.TURNED:
                 cmd, note = (0., 0., cmd[2]), "looks for cars there first"
+            elif (cmd[0] < -.02 or abs(cmd[1]) > .04) and c.unseen(now, pose, cmd):
+                on = (max(cmd[0], 0.), 0., cmd[2])
+                cmd, note = on, "has not looked for cars there lately"
         if c.inside(pose, slack=-.10) is not None:                 # in a zone the map is full of obstacles and check_cmd() cannot tell a wall: once more without
             bare = self.grid.local(pose[0], pose[1], now, zones=False)
             cmd, more = check_cmd(bare, pose, cmd, obs.xy)
             note = more[0] if more else note
-        cmd, more = c.guard(pose, cmd)
+        cmd, more = c.guard(pose, cmd, back=self.leave is not None)
         return cmd if max(abs(v) for v in cmd) > 1e-3 else "stop", more or note
 
     def _cars_status(self):
