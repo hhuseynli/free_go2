@@ -420,15 +420,28 @@ class Cars:
         if not self.steps or math.hypot(p[0] - self.steps[-1][0], p[1] - self.steps[-1][1]) > .08:
             self.steps = (self.steps + [p])[-300:]
 
+    def look_at(self, now, pose):
+        """The turn that brings the car he is too close to in front of his camera, or "stop". Only where his corners swing over floor he knows."""
+        q = self.nearest(pose)
+        if q is None or q[0].best is None:
+            return "stop"
+        a = wrap(math.atan2(q[0].best[1] - pose[1], q[0].best[0] - pose[0]) - pose[2])
+        if abs(a) < .25 or self.unseen(now, pose, (0., 0., math.copysign(.4, a))):
+            return "stop"
+        return 0., 0., math.copysign(.4, a)
+
     def unseen(self, now, pose, cmd, ahead=.35):
         """Backwards and sideways he walks blind, and a car may have come. True: that way leads onto floor where he has neither walked nor looked lately."""
         v = math.hypot(cmd[0], cmd[1])
-        if v < .02:
+        if v < .02 and abs(cmd[2]) < .02:
             return False
         x, y, a = pose[:3]
         c, s = math.cos(a), math.sin(a)
-        dx, dy = (c * cmd[0] - s * cmd[1]) / v * ahead, (s * cmd[0] + c * cmd[1]) / v * ahead
-        B = body(np.array(x + dx), np.array(y + dy), np.array(a))
+        if v < .02:                                                # on the spot: his corners
+            B = body(np.full(2, x), np.full(2, y), a + np.array([.35, .7]) * math.copysign(1., cmd[2])).reshape(-1, 2)
+        else:
+            dx, dy = (c * cmd[0] - s * cmd[1]) / v * ahead, (s * cmd[0] + c * cmd[1]) / v * ahead
+            B = body(np.array(x + dx), np.array(y + dy), np.array(a))
         B = B[_depth(np.array([[x, y, a, LONG, WIDE]]), B)[0] > .03]
         ok = np.zeros(len(B), bool)
         P = np.array([(*p, LONG, WIDE) for t, p in self.trod if now - t < LATELY] + [(x, y, a, LONG, WIDE)])
@@ -515,6 +528,8 @@ class Cars:
             view = dict(d, at=pose, t=now)
             c = self._which(cars, d, pose, used)
             if c is None:
+                if d["hi"] > 1.8 and d["l"] - d["r"] < THIN and (d["cl"] or d["cr"]) and min(abs(d["l"]), abs(d["r"])) > VIEW - .02:
+                    continue                                       # at the very edge of the picture and not near: that way he goes only after he has turned there and looked
                 c = Car(d["kind"])
                 cars.append(c)
             used.add(id(c))
@@ -701,7 +716,8 @@ def _of_it(pts, v, most=70):
 
 class Leave:
     """A zone turned up around him: he stands, then goes back the way he came until he is out of it. Nothing else."""
-    STAND_S, STUCK_S, MAX_S, V = 2.0, 5.0, 40.0, .22
+    STAND_S, STUCK_S, MAX_S, V = 2.0, 12.0, 60.0, .22
+    LOOK_S = 1.5                               # no way back for so long: he turns to the car, a first look makes it larger than it is
 
     def __init__(self, now, steps):
         self.t, self.steps, self.at, self.moved, self.phase = now, list(steps), None, now, "stand"

@@ -1460,6 +1460,8 @@ class Controller:
             return cmd, "A car is too close: he stops", []
         if not obs.has_lidar:
             return "stop", "Waiting for LiDAR", []
+        if now - lv.moved > lv.LOOK_S:
+            return self.cars.look_at(now, pose), "No way back: he looks at the car again", []
         return cmd, "Going back the way he came, away from a car", []
 
     def _cars_gate(self, cmd, state, pose, now, obs):
