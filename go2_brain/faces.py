@@ -40,11 +40,13 @@ WORK = 1280              # pixels: bigger pictures are made smaller at once
 FORGET_S, STRANGERS = 1800.0, 12         # after he last saw them; at most so many, oldest out first
 SETS, SHOWN = 12, 3      # faces as numbers and small pictures of one of them
 OTHER = 0.35             # cosine to the mean: below it two pictures show different people. LFW, faces 22 pixels wide: 0.1 % of others pass, 0.5 % of the same do not
-JOIN = 0.50              # the same stranger again: stricter than SAME, because two people in one are worse than one person shown twice. LFW, 3 pictures against 3: 0 of 62250 pairs of different people, 0 of 250 split
+JOIN = 0.54              # cosine of the means: the same new face again. LFW small, 10 kinds of made-up light, 12 people met 3 times: shown too often
+                         # 0.15 times each, 4 wrong joins in 10800 looks; before (0.50 to the three best sets, every picture above OTHER) 0.37 and 2. The app can join the rest by hand
 # He gets better at people he knows, by himself
 LEARN, CLEAR = 0.60, 0.20                # so sure (0 of 48000 strangers in LFW), and so far above the second best
 LEARNED, AT_ONCE = 8, 2  # sets kept for one person besides those given at the start; new ones from one meeting
 TWIN = 0.85              # so much like a set he has: nothing new in it
+ALIKE = 0.30             # cosine: below it two uploaded pictures show different people
 SHARP = 40.0             # variance of the Laplacian: 95 of 100 small LFW faces have more, no blurred one has (up to 30)
 TELL_S = 3600.0          # at most one line in the log in this time about why he learned nothing
 PLACE = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366]])      # where SFace wants them
@@ -221,8 +223,16 @@ class Book:
             self.people = {(new if n == name else n): (p if n == name else q) for n, q in self.people.items()}
             self._save()
 
+    def views(self, p):
+        """How many clearly different sets he has of one person: the same photo twice, or mirrored, is one."""
+        got = []
+        for v in self.sets(p):
+            if all(float(q @ v) < TWIN for q in got):
+                got.append(v)
+        return len(got)
+
     def list(self):
-        return [dict(name=n, note=p.get("note", ""), consent=p["consent"], call=p.get("call", ""), photos=p.get("photos", []) + p.get("joined", []), learned=len(p.get("learned", ())) > 0 or bool(p.get("joined"))) for n, p in sorted(self.people.items())]
+        return [dict(name=n, views=self.views(p), note=p.get("note", ""), consent=p["consent"], call=p.get("call", ""), photos=p.get("photos", []) + p.get("joined", []), learned=len(p.get("learned", ())) > 0 or bool(p.get("joined"))) for n, p in sorted(self.people.items())]
 
     def match(self, v):
         """(name or None, likeness)"""
@@ -264,6 +274,22 @@ class Strangers:
         self.tidy()
         return next((c for c in self.all if c["id"] == cid), None)
 
+    def merge(self, cid, other):
+        """Two new faces are one person, somebody in the app says. -> error or None"""
+        with self.lock:
+            a, b = self.get(cid), self.get(other)
+            if a is None or b is None or a is b:
+                return "Neo has forgotten one of these faces by now"
+            self._changed([self._one(a, b)] + [q for q in self.all if q is not a and q is not b])
+
+    @staticmethod
+    def _one(a, b):
+        """Two candidates -> one, with the pictures of both in turn."""
+        a, b = sorted((a, b), key=lambda c: -c["t"])
+        n = SETS - min(len(b["v"]), SETS // 2)                   # room for both
+        return dict(a, id=max((b, a), key=lambda c: c["times"])["id"], v=np.concatenate([a["v"][:n], b["v"][:SETS - len(a["v"][:n])]]), times=a["times"] + b["times"],
+                    photos=sorted(a["photos"] + b["photos"], key=lambda q: -q[0])[:SHOWN])
+
     def list(self):
         """For the page. Never the numbers."""
         self.tidy()
@@ -289,13 +315,23 @@ class Strangers:
         photos = [(sharp(img), small_photos([img])[0]) for _, img in g]
         with self.lock:
             self.tidy()
-            c = max(self.all, key=lambda c: likeness(c["v"], m), default=None)
-            if c is not None and (likeness(c["v"], m) < JOIN or min(float(c["v"].mean(0) @ v) for v, _ in g) < OTHER):
+            c = max(self.all, key=lambda c: self._like(c, m), default=None)
+            if c is not None and self._like(c, m) < JOIN:
                 c = None
             old = c or dict(id=secrets.token_hex(4), v=np.zeros((0, len(m)), np.float32), photos=[], times=0)
             new = dict(old, v=np.concatenate([[v for v, _ in g], old["v"]])[:SETS].astype(np.float32), t=time.monotonic(), times=old["times"] + 1,
                        photos=sorted(photos + old["photos"], key=lambda q: -q[0])[:SHOWN])
-            self._changed([new] + sorted((q for q in self.all if q is not c), key=lambda q: -q["t"])[:STRANGERS - 1])
+            left = [q for q in self.all if q is not c]
+            while left:                          # with these pictures it may be somebody else on the list too, met in other light
+                q = max(left, key=lambda q: self._like(q, unit(new["v"].mean(0))))
+                if self._like(q, unit(new["v"].mean(0))) < JOIN:
+                    break
+                new, left = self._one(new, q), [r for r in left if r is not q]
+            self._changed([new] + sorted(left, key=lambda q: -q["t"])[:STRANGERS - 1])
+
+    @staticmethod
+    def _like(c, m):
+        return float(unit(c["v"].mean(0)) @ m)
 
     def known(self, book):
         """Somebody was stored: he is not shown as new any more."""
@@ -330,24 +366,31 @@ def jpeg_size(b):
     return None
 
 
+def _bad(which):
+    """(number, what is wrong) of pictures -> words for the app"""
+    return "; ".join("picture %d: %s" % q for q in which)
+
+
 def picture(text):
     """An uploaded picture (JPEG, base64) -> colour picture. ValueError with words for the app."""
     import cv2
     if not isinstance(text, str) or len(text) > BYTES * 4 // 3 + 4:
-        raise ValueError("The picture is too big")
+        raise ValueError("too big")
     try:
         b = base64.b64decode(text, validate=True)
     except ValueError:
-        raise ValueError("That is no picture")
+        raise ValueError("cannot be opened")
     size = jpeg_size(b)
-    if size is None or not 60 <= min(size) or max(size) > SIDE:
-        raise ValueError("The picture is not a JPEG, too small or too big")
+    if size is None:
+        raise ValueError("cannot be opened")
+    if min(size) < 60 or max(size) > SIDE:
+        raise ValueError("too small" if min(size) < 60 else "too big")
     try:
         img = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR)
     except cv2.error:
         img = None
     if img is None:
-        raise ValueError("The picture cannot be read")
+        raise ValueError("cannot be opened")
     k = WORK / max(img.shape[:2])
     return cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
 
@@ -355,16 +398,18 @@ def picture(text):
 def only_face(img, detector):
     """The face in an uploaded picture -> (112 x 112 picture, "") or (None, what is wrong with it)."""
     import cv2
+    tiny = False
     for edge in (0, .6):                         # a portrait that is all face: with some room around it the model sees a person
         q = img if not edge else cv2.copyMakeBorder(img, *[int(edge * n) for n in (img.shape[0], img.shape[0], img.shape[1], img.shape[1])], borderType=cv2.BORDER_CONSTANT, value=(114, 114, 114))
         people = detector(q)
         eyes = sorted((a[1] for p in people for a in [align(q, p["kp"])] if a is not None), reverse=True)
+        tiny = tiny or not eyes and any(np.asarray(p["kp"])[:3, 2].min() >= SURE for p in people)
         if len(eyes) > 1 and eyes[1] > .5 * eyes[0]:
             return None, "more than one person"
         face = find(q, people, detector) if eyes else None
         if face is not None:
             return face, ""
-    return None, "no clear face"
+    return None, "the face is too small, take it from nearer" if tiny else "no clear face from the front"
 
 
 def align(bgr, kp):
@@ -419,7 +464,7 @@ class Eyes:
     """Faces from camera_worker: it runs YOLO on both cameras anyway."""
 
     def __init__(self, worker):
-        self.worker, self.t = worker, {}         # camera -> time of the last picture used
+        self.worker, self.t, self.info = worker, {}, None        # camera -> time of the last picture used
 
     def study(self, img):
         """The face in an uploaded picture -> (face, "") or (None, why)."""
@@ -432,13 +477,19 @@ class Eyes:
         new = [(eyes, cam, t, face) for cam, (t, face, eyes) in list(self.worker.faces.items()) if t != self.t.get(cam) and now - t < .8]
         if not new:
             return None
-        _, cam, self.t[cam], face = max(new, key=lambda q: q[0])
+        eyes, cam, self.t[cam], face = max(new, key=lambda q: q[0])
+        self.info = cam, float(eyes)             # of the face just given, for look()
         return face
 
 
 class FaceID:
     """Own thread, works only after ask(). answer(): "wait", ("known", name), "new" or "unclear"."""
-    LOOKS, TIME_S = 3, 3.0
+    LOOKS, TIME_S = 3, 3.0   # so many pictures of one person: known at once
+    MANY = 5                 # not "new" before so many pictures without a match. One match: he looks on until TIME_S, then all pictures together decide
+    TOGETHER, TWO = 0.54, 0.48      # cosine of all pictures together: enough, and enough if two pictures alone say so too. Higher than SAME: a mean is above it more often, also of strangers.
+                             # LFW, looks of 6 pictures in 10 kinds of made-up light: strangers taken for somebody 1 of 8184, as before (at SAME: up to 28)
+    SETTLE_S = 0.4           # after a turn he leans back to look up: pictures until then are blurred. They can show somebody he knows, never somebody new
+    still_t = -1e9           # when he stands still again (monotonic)
     SHOTS, ENROLL_S, GAP_S = 12, 45.0, 0.35
     like = None              # how much the last face resembled somebody he knows, for the log
     job = None               # storing somebody new, started in the app: name, note, got, state (look, done, failed), text
@@ -462,16 +513,23 @@ class FaceID:
     def answer(self):
         return self.res
 
+    def moves(self):
+        """Called again and again while he turns towards somebody."""
+        self.still_t = time.monotonic() + self.SETTLE_S
+
+    odd, ODD_S = None, 120.0      # (job, sets, photos, time): looked at for somebody he knows, but not much like them. In memory, until somebody says yes
     imgs = (None, [])        # (job, uploaded pictures), waiting for the own thread
     changed = staticmethod(lambda: None)         # somebody was added: greetings by name
 
-    def enroll(self, name, note="", photo=False, call=""):
-        """Somebody who agreed in writing stands in front of him. -> error or None. The work is done in the own thread."""
+    def enroll(self, name, note="", photo=False, call="", more=False):
+        """Somebody who agreed in writing stands in front of him. more: somebody he knows, for more pictures from his own cameras.
+        -> error or None. The work is done in the own thread."""
         if self.job is not None and self.job["state"] == "look":
             return "He is still looking at %s" % self.job["name"]
-        if name in self.book.people:
-            return "There is a %s already" % name
-        self.job = dict(name=name, note=note, photo=photo, call=call, of=self.SHOTS, got=0, state="look", text="")
+        if more != (name in self.book.people):
+            return ("He does not know %s" if more else "There is a %s already") % name
+        self.odd = None
+        self.job = dict(name=name, note=note, photo=photo, call=call, more=more, of=self.SHOTS, got=0, state="look", text="")
         self.wake.set()
 
     def upload(self, name, note, call, texts, photo=False, more=False):
@@ -483,10 +541,14 @@ class FaceID:
             return ("He does not know %s" if more else "There is a %s already") % name
         if not isinstance(texts, list) or not 1 <= len(texts) <= UPLOAD:
             return "1 to %d pictures at a time" % UPLOAD
-        try:
-            imgs = [picture(t) for t in texts]
-        except ValueError as e:
-            return str(e)
+        imgs = []
+        for t in texts:                          # one that cannot be used does not stop the others: words instead of a picture. None: the phone could not open it
+            try:
+                imgs.append(picture(t) if t is not None else "this phone cannot open it, save it as JPEG first")
+            except ValueError as e:
+                imgs.append(str(e))
+        if all(isinstance(q, str) for q in imgs):
+            return "Nothing was stored. " + _bad(enumerate(imgs, 1))
         j = dict(name=name, note=note, call=call, photo=photo, more=more, got=0, state="look", text="", of=len(imgs), upload=True)
         self.imgs = (j, imgs)
         self.job = j
@@ -576,39 +638,50 @@ class FaceID:
             self._learn(res[1], seen)
         self._tell()
 
+    @staticmethod
+    def _same_person(got, own):
+        """Which of the uploaded faces are one person. own: what he has of this person, or None for somebody new: then more than half have to agree. -> places in got"""
+        got = np.array(got)
+        like = got @ got.T >= ALIKE
+        if own is None:
+            fit = set(np.flatnonzero(like[int(like.sum(1).argmax())]).tolist())
+            return sorted(fit) if 2 * len(fit) > len(got) else []
+        fit = set(np.flatnonzero((got @ own.T).max(1) >= ALIKE).tolist())
+        return sorted(fit | {i for i in range(len(got)) if fit and like[i, sorted(fit)].any()})
+
     def _upload(self, j):
         (owner, imgs), self.imgs = self.imgs, (None, [])
         if owner is not j:                       # stopped, and others were uploaded in the meantime
             return j.update(state="failed", text="Stopped, nothing was stored")
-        got, faces, bad = [], [], []
+        got, faces, bad, p = [], [], {}, self.book.people.get(j["name"])        # got: (number of the picture, numbers)
         for k, img in enumerate(imgs, 1):
             if j["state"] != "look":
                 break
             try:
-                face, why = self.camera.study(img)
-            except RuntimeError as e:
-                return j.update(state="failed", text="%s. Nothing was stored" % e)
+                face, why = (None, img) if isinstance(img, str) else self.camera.study(img)
+            except RuntimeError as e:            # the good ones are still used
+                face, why = None, str(e)
             v = self.reader(face) if face is not None else None
             if v is None:
-                bad.append("picture %d: %s" % (k, why or "no clear face"))
+                bad[k] = why or "no clear face"
             else:
-                v = v / max(float(np.linalg.norm(v)), 1e-9)
-                if got and float(np.mean(got, 0) @ v) < 0.30:
-                    return j.update(state="failed", text="Picture %d shows somebody else. Nothing was stored" % k)
-                got.append(v)
+                got.append((k, unit(v)))
                 faces.append(face)
             j["got"] = k
         if j["state"] != "look":
             return
-        note = " (%s)" % "; ".join(bad) if bad else ""
         if not got:
-            return j.update(state="failed", text="No face he can use" + note)
+            return j.update(state="failed", text="Nothing was stored. " + _bad(bad.items()))
+        fit = self._same_person([v for _, v in got], p["v"] if p is not None else None)
+        if not fit:
+            return j.update(state="failed", text="Nothing was stored. " + ("This does not look like %s. If it is, remove %s and add the photos again as a new person" % (j["name"], j["name"]) if p is not None
+                                                                           else "The photos show different people") + (". " + _bad(bad.items()) if bad else ""))
+        bad.update({k: "shows somebody else" for i, (k, _) in enumerate(got) if i not in fit})
+        got, faces = [got[i][1] for i in fit], [faces[i] for i in fit]
+        note = ". Not used: " + _bad(sorted(bad.items())) if bad else ""
         who = self.book.match(np.mean(got, 0))[0]
         if who is not None and who != j["name"]:
-            return j.update(state="failed", text="He knows this face already: %s" % who)
-        p = self.book.people.get(j["name"])
-        if p is not None and who is None and float((p["v"] @ np.mean(got, 0)).max()) < 0.30:
-            return j.update(state="failed", text="This does not look like %s. Nothing was stored" % j["name"])
+            return j.update(state="failed", text="He knows this face already: %s. Nothing was stored" % who)
         small = small_photos(faces, PHOTOS) if j["photo"] or p is not None and p.get("photos") else []
         if j["more"]:
             if not self.book.more(j["name"], got, small):
@@ -625,6 +698,23 @@ class FaceID:
         if j is not None and j["state"] == "look":
             j.update(state="failed", text="Stopped, nothing was stored")
             self.imgs = (None, [])
+        elif j is not None and j["state"] == "ask":
+            self.odd = None
+            j.update(state="failed", text="Nothing was stored")
+
+    def sure(self, name):
+        """The owner says: this is that person, although it does not look like it. -> error or None"""
+        odd, self.odd = self.odd, None
+        if odd is None or odd[0] is not self.job or odd[0]["name"] != name or time.monotonic() - odd[3] > self.ODD_S:
+            return "Let him look at %s again" % name
+        if not self.book.more(name, odd[1], odd[2]):
+            return "He does not know %s any more" % name
+        self._more_done(odd[0])
+
+    def _more_done(self, j):
+        j.update(state="done", text="He knows %s better now" % j["name"])
+        self.log("Faces: more pictures of somebody he knows")
+        self.new.known(self.book)
 
     def _enroll(self, j):
         got, shots, other, t0 = [], [], 0, time.monotonic()
@@ -645,14 +735,25 @@ class FaceID:
                     return j.update(state="failed", text="He sees two different people. One at a time, please")
                 continue
             got.append(v)
-            if j["photo"]:
+            if j["photo"] or j["more"]:
                 shots.append(img)
             j["got"] = len(got)
             time.sleep(self.GAP_S)
         who = self.book.match(np.mean(got, 0))[0]
-        if who is not None:
+        if who is not None and not (j["more"] and who == j["name"]):
             return j.update(state="failed", text="He knows this face already: %s" % who)
-        if j["state"] == "look":
+        if j["more"] and j["state"] == "look":
+            p = self.book.people.get(j["name"])
+            if p is None:
+                return j.update(state="failed", text="He does not know %s any more" % j["name"])
+            small = small_photos(shots) if j["photo"] or p["photos"] else []         # who agreed to photos in the app
+            like = likeness(p["v"], unit(np.mean(got, 0)))
+            if like < OTHER:
+                self.odd = j, got, small, time.monotonic()
+                return j.update(state="ask", text="This face does not look much like the photos of %s (%.2f, %.2f is needed)" % (j["name"], like, OTHER))
+            self.book.more(j["name"], got, small)
+            self._more_done(j)
+        elif j["state"] == "look":
             self.book.add(j["name"], got, True, j["note"], small_photos(shots), j["call"])
             j.update(state="done", text="He knows %s now" % j["name"])
             self.log("Faces: somebody new was stored")
@@ -661,8 +762,10 @@ class FaceID:
 
     def look(self):
         """One question: several pictures must agree."""
-        votes, t0, self.like, self.seen = [], time.monotonic(), None, []
-        while time.monotonic() - t0 < self.TIME_S:
+        votes, t0, self.like, self.seen, n = [], time.monotonic(), None, [], self.n
+        still, shots = [], []                    # the pictures (numbers, weight) since he stands; (camera, pixels between the eyes, sharpness) for the log
+        while time.monotonic() - max(t0, self.still_t) < self.TIME_S and n == self.n:
+            moving = time.monotonic() < self.still_t
             img = self.camera.grab()
             v = self.reader(img) if img is not None else None
             if v is None:
@@ -672,15 +775,61 @@ class FaceID:
             self.like = max(like, self.like or 0.0)
             votes.append(who)
             self.seen.append((unit(v), img, who))
-            for who in set(votes):
-                if votes.count(who) >= self.LOOKS:
-                    return ("known", who) if who is not None else "new"
-        return "unclear"
+            shots.append(self._shot(img))
+            if not moving:
+                still.append((unit(v), self._weight(*shots[-1][1:])))
+            if who is not None and votes.count(who) >= self.LOOKS:
+                return self._looked(("known", who), votes, still, shots, t0)
+            if len(still) >= self.MANY and not any(votes) and self._together(still)[0] is None:
+                break
+        names = {q for q in votes if q is not None}
+        who = self._together(still)[0] if len(still) >= self.LOOKS else None
+        if who is None and len(names) == 1 and votes.count(min(names)) > 1 and still:
+            p = self.book.people.get(min(names))             # two pictures of one person, and the others do not speak against it
+            if p is not None and self.book.like(p, unit(sum(w * v for v, w in still))) >= self.TWO:
+                who = min(names)
+        if who is not None and not names - {who}:
+            res = ("known", who)
+        else:
+            res = "new" if not names and len(still) >= self.LOOKS else "unclear"
+        return self._looked(res, votes, still, shots, t0)
+
+    def _shot(self, img):
+        info = getattr(self.camera, "info", None)
+        try:
+            s = sharp(img)
+        except Exception:  # noqa: BLE001  only for the weight and the log
+            s = SHARP
+        return (info if isinstance(info, tuple) else ("camera", 0.0)) + (s,)
+
+    @staticmethod
+    def _weight(eyes, s):
+        """A big and sharp face says more than a small and blurred one."""
+        return float(np.clip(s / SHARP, .3, 2.0) * np.clip(eyes / MIN_EYES, 1.0, 2.0))
+
+    def _together(self, still):
+        """(name or None, likeness) of all pictures as one"""
+        who, like = self.book.match(sum(w * v for v, w in still))
+        return (who if like >= self.TOGETHER else None), like
+
+    def _looked(self, res, votes, still, shots, t0):
+        """One line in the log, without names: was it the camera, or does he have too few photos?"""
+        if shots:
+            cams = [q[0] for q in shots]
+            self.log("Faces: %s after %.1f s: %d pictures (%s; %d while he turned), eyes %d px apart, sharpness %d, best likeness %.2f, together %s, %.2f needed, votes %s and %d for nobody"
+                     % (res if isinstance(res, str) else "known", time.monotonic() - t0, len(shots), ", ".join("%s %d" % (c, cams.count(c)) for c in sorted(set(cams))), len(shots) - len(still),
+                        np.median([q[1] for q in shots]), np.median([q[2] for q in shots]), self.like or 0.0, "%.2f" % self._together(still)[1] if still else "-", SAME,
+                        "+".join(str(votes.count(n)) for n in set(votes) - {None}) or "0", votes.count(None)))
+        else:
+            self.log("Faces: no picture of a face in %.1f s" % (time.monotonic() - t0))
+        return res
 
     def _run(self):
         while True:
             if not self.wake.wait(20.0):
                 self.new.tidy()                  # also while nobody looks at the page
+                if self.odd is not None and time.monotonic() - self.odd[3] > self.ODD_S:
+                    self.odd = None
                 self._tell()
                 continue
             self.wake.clear()

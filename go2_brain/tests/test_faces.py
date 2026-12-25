@@ -56,8 +56,52 @@ class BookTest(unittest.TestCase):
 
     def test_several_pictures_must_agree(self):
         self.assertEqual(self.ident([near(A), C, near(A), near(A)]), ("known", "Leyla"))
-        self.assertEqual(self.ident([C, C, near(A), C]), "new")
+        self.assertEqual(self.ident([C, C, C]), "new")
         self.assertEqual(self.ident([near(A), C]), "unclear")
+
+    def look(self, seq, moving=0, info=("front", 25.0)):
+        """-> (answer, pictures used, the line in the log). moving: he still turns during so many pictures"""
+        cam, it, used = Mock(info=info), iter(seq), []
+        with patch.object(threading.Thread, "start"):
+            f = faces.FaceID(Mock(), self.book, lambda v: v, cam)
+
+        def grab():
+            v = next(it, None)
+            f.still_t = 1e12 if len(used) < moving else -1e9
+            if v is not None:
+                used.append(v)
+            return v
+        cam.grab.side_effect = grab
+        f.TIME_S = .2
+        res = f.look()
+        return res, len(used), f.log.call_args[0][0]
+
+    def test_one_match_keeps_him_from_saying_new(self):
+        self.assertEqual(self.look([C] * 9)[:2], ("new", 5))                          # not after three any more
+        self.assertEqual(self.look([C, C, C, near(A), C, C, C])[:2], ("unclear", 7))  # he looked on, and does not call them new
+        self.assertEqual(self.look([C, near(A), C, near(A), C])[:2], (("known", "Leyla"), 5))
+        self.assertEqual(self.look([C, near(A), C, near(A), near(B)])[0], "unclear")  # a match of somebody else
+        self.assertEqual(self.look([near(A)] * 3 + [C])[:2], (("known", "Leyla"), 3))
+        self.assertEqual(self.look([near(A)])[0], "unclear")                          # one picture is never enough
+        self.assertEqual(self.look([])[0::2], ("unclear", "Faces: no picture of a face in 0.2 s"))
+
+    def test_pictures_too_poor_alone_are_enough_together(self):
+        a, noise = faces.unit(A), [faces.unit(q - (q @ faces.unit(A)) * faces.unit(A)) for q in rng.normal(size=(5, 128))]
+        poor = [.40 * a + (1 - .16) ** .5 * q for q in noise]
+        self.assertTrue(all(self.book.match(q)[0] is None for q in poor))
+        self.assertEqual(self.look(poor)[0], ("known", "Leyla"))
+        self.assertEqual(self.look(poor[:2])[0], "unclear")
+        self.assertEqual(self.look([poor[0]] * 5)[0], "new")                          # the same picture again adds nothing
+
+    def test_pictures_taken_while_he_turns(self):
+        self.assertEqual(self.look([C] * 9, moving=4)[:2], ("new", 9))                # they do not count for "new"
+        self.assertEqual(self.look([near(A)] * 9, moving=9)[:2], (("known", "Leyla"), 3))     # but he may know somebody by them
+
+    def test_a_look_in_the_log_without_names(self):
+        line = self.look([C, near(A), C, near(A), C])[2]
+        for q in ("known after", "5 pictures (front 5; 0 while he turned)", "eyes 25 px", "sharpness", "best likeness 0.9", "0.46 needed", "votes 2 and 3 for nobody"):
+            self.assertIn(q, line)
+        self.assertNotIn("Leyla", line)
 
     def test_no_models_is_no_crash(self):
         f = faces.FaceID(Mock(), self.book, None, Mock())
@@ -97,6 +141,12 @@ class YoloFaceTest(unittest.TestCase):
         self.assertIsNone(faces.align(img, self.person(eyes=15)["kp"]))
         self.assertIsNone(faces.align(img, self.person(sure=.3)["kp"]))
         self.assertIsNone(faces.find(img, [], None))
+
+    def test_an_uploaded_picture_says_too_small_or_no_face(self):
+        img = np.zeros((480, 640, 3), np.uint8)
+        self.assertIn("too small", faces.only_face(img, lambda q: [self.person(eyes=12)])[1])
+        self.assertIn("no clear face", faces.only_face(img, lambda q: [self.person(sure=.2)])[1])
+        self.assertIn("no clear face", faces.only_face(img, lambda q: [])[1])
 
     def test_the_nearest_face_and_a_second_look_that_finds_nothing(self):
         img = np.zeros((480, 640, 3), np.uint8)
@@ -220,6 +270,70 @@ def jpeg(w=200, h=160, value=0):
     return base64.b64encode(cv2.imencode(".jpg", np.full((h, w, 3), value, np.uint8))[1].tobytes()).decode()
 
 
+class LookAtTest(PeopleInTheAppTest):
+    """More pictures of somebody he knows, from his own cameras."""
+
+    def start(self, v, **kw):
+        err = self.ask(do="add", name="Leyla", more=True, **kw)
+        self.assertIsNone(err)
+        self.shots = [(faces.unit(near(v, .05)), drawn(k)) for k in range(12)]
+        self.f.reader = lambda q: q[0]
+        with patch.object(faces, "small_photos", lambda s, most=1: ["new"][:most]):
+            self.f._enroll(self.f.job)
+        return self.f.job["state"], self.f.job["text"]
+
+    def setUp(self):
+        super().setUp()
+        a, b = faces.unit(A), faces.unit(B)
+        self.mix = lambda k: k * a + (1 - k * k) ** .5 * faces.unit(b - (b @ a) * a)
+        self.f.book.add("Leyla", [a, near(a, .02)], True, "", ["old"], "Leyla xanım")
+
+    def n(self):
+        return len(faces.Book(self.path).people["Leyla"]["v"])
+
+    def test_one_photo_and_its_mirror_are_too_little(self):
+        self.assertEqual(self.ctl.people()["people"][0]["views"], 1)
+        self.f.book.more("Leyla", [self.mix(.6), self.mix(-.1)])
+        self.assertEqual(self.ctl.people()["people"][0]["views"], 3)
+
+    def test_what_looks_like_her_is_added_and_the_rest_stays(self):
+        self.assertIsNone(self.f.book.match(self.mix(.42))[0])
+        self.assertEqual(self.start(self.mix(.42)), ("done", "He knows Leyla better now"))
+        p = faces.Book(self.path).people["Leyla"]
+        self.assertEqual((len(p["v"]), p["photos"], p["call"], self.f.book.match(self.mix(.42))[0]), (14, ["new", "old"], "Leyla xanım", "Leyla"))
+
+    def test_what_does_not_is_asked_first(self):
+        state, text = self.start(self.mix(.1))
+        self.assertEqual((state, self.n()), ("ask", 2))
+        self.assertIn("does not look much like the photos of Leyla", text)
+        json.dumps(self.ctl.people())
+        self.assertIn("again", self.ask(do="sure", name="Other"))
+        self.assertIn("again", self.ask(do="sure", name="Leyla"))                     # one wrong answer, and it is gone
+        self.start(self.mix(.1))
+        self.clock.t += self.f.ODD_S + 1
+        self.assertIn("again", self.ask(do="sure", name="Leyla"))
+        self.start(self.mix(.1))
+        self.ask(do="cancel")
+        self.assertIn("again", self.ask(do="sure", name="Leyla"))
+        self.assertEqual(self.n(), 2)
+        self.start(self.mix(.1))
+        self.assertIsNone(self.ask(do="sure", name="Leyla"))
+        self.assertEqual((self.n(), self.f.odd, self.f.job["state"]), (14, None, "done"))
+
+    def test_somebody_else_he_knows_is_never_added(self):
+        self.f.book.add("Farid", [self.mix(.1)] * 3, True)
+        state, text = self.start(self.mix(.1))
+        self.assertEqual((state, self.n()), ("failed", 2))
+        self.assertIn("already: Farid", text)
+        self.assertIn("does not know", self.ask(do="add", name="Nobody", more=True))
+        self.ctl.auto = True
+        self.assertIn("STOP", self.ask(do="add", name="Leyla", more=True))
+
+
+for _n in [n for n in dir(PeopleInTheAppTest) if n.startswith("test_")]:               # only its helpers: those tests ran already
+    setattr(LookAtTest, _n, None)
+
+
 class UploadTest(PeopleInTheAppTest):
     """Pictures from the phone. The camera thread is a stand-in: each picture has a grey value that says what is in it."""
     WHAT = {10: A, 50: B, 100: C}
@@ -238,7 +352,7 @@ class UploadTest(PeopleInTheAppTest):
         return err or self.f.job["text"]
 
     def test_somebody_new_from_pictures(self):
-        self.assertIn("He knows Kamran now, from 2 pictures (picture 2: more than one person)", self.up("Kamran", [10, 200, 10], consent=True, photo=True, call="Kamran  bəy", note="boss"))
+        self.assertIn("He knows Kamran now, from 2 pictures. Not used: picture 2: more than one person", self.up("Kamran", [10, 200, 10], consent=True, photo=True, call="Kamran  bəy", note="boss"))
         b = faces.Book(self.path)
         p, = b.list()
         self.assertEqual((p["name"], p["call"], p["note"], len(p["photos"]), b.match(near(A))[0]), ("Kamran", "Kamran bəy", "boss", 2, "Kamran"))
@@ -276,9 +390,27 @@ class UploadTest(PeopleInTheAppTest):
         self.assertIn("There is a Kamran already", self.up("Kamran", [50], consent=True))
         self.assertIn("does not look like Kamran", self.up("Kamran", [50], more=True))
         self.assertIn("already: Kamran", self.up("Other", [10], consent=True))
-        self.assertIn("Picture 2 shows somebody else", self.up("Other", [50, 100], consent=True))
-        self.assertIn("No face he can use", self.up("Other", [200], consent=True))
+        self.assertIn("different people", self.up("Other", [50, 100], consent=True))
+        self.assertIn("Nothing was stored. picture 1: more than one person", self.up("Other", [200], consent=True))
         self.assertEqual([len(p["v"]) for p in self.f.book.people.values()], [1])
+
+    def test_the_good_ones_are_stored_and_each_bad_one_has_its_reason(self):
+        text = self.up("Kamran", [50, 10, 10, 200, 10], consent=True)                  # the first one is the wrong person: more than half decide
+        self.assertIn("from 3 pictures. Not used: picture 1: shows somebody else; picture 4: more than one person", text)
+        with patch.object(self.ctl.faces, "upload", wraps=self.f.upload) as up, patch.object(self.f, "reader", lambda q: near(A)):
+            self.assertIsNone(self.ask(do="upload", name="Kamran", more=True, pictures=[None, jpeg(40, 40), jpeg(faces.SIDE + 8, 60), "@@", jpeg(value=10), jpeg(value=10)[:200]]))
+            self.f._upload(self.f.job)
+        up.assert_called_once()
+        text = self.f.job["text"]
+        for k, why in ((1, "this phone cannot open it"), (2, "too small"), (3, "too big"), (4, "cannot be opened"), (6, "cannot be opened")):
+            self.assertIn("picture %d: %s" % (k, why), text)
+        self.assertEqual((self.f.job["state"], len(self.f.book.people["Kamran"]["v"])), ("done", 4))
+        self.assertIn("from 1 picture. Not used: picture 1: shows somebody else", self.up("Kamran", [50, 10], more=True))
+        self.assertEqual(len(self.f.book.people["Kamran"]["v"]), 5)
+
+    def test_one_that_the_camera_did_not_search_does_not_lose_the_others(self):
+        self.f.camera.study.side_effect = [(10, ""), RuntimeError("The camera does not answer"), (10, "")]
+        self.assertIn("from 2 pictures. Not used: picture 2: The camera does not answer", self.up("Kamran", [10] * 3, consent=True))
 
     def test_removed_or_stopped_in_between(self):
         self.up("Kamran", [10], consent=True)
@@ -295,7 +427,7 @@ class UploadTest(PeopleInTheAppTest):
 
     def test_a_camera_that_does_not_answer(self):
         self.f.camera.study.side_effect = RuntimeError("The camera does not answer")
-        self.assertEqual(self.up("X", [10], consent=True), "The camera does not answer. Nothing was stored")
+        self.assertEqual(self.up("X", [10], consent=True), "Nothing was stored. picture 1: The camera does not answer")
 
     def test_the_own_thread_does_the_work(self):
         self.f.reader = lambda q: near(A)
@@ -398,6 +530,34 @@ class NewFacesTest(PeopleInTheAppTest):
         self.assertEqual(self.meet(*[near(A) for _ in range(3)]), ("known", "Leyla"))
         self.f.new.met(look_of(A), self.f.book)
         self.assertEqual(self.new(), [])
+
+    def test_one_person_in_other_light_is_one_face(self):
+        a, b, c = np.linalg.qr(np.array([A, B, C]).T)[0].T
+        lamp, window = .7 * a + .714 * b, .7 * a + .714 * c                           # alike 0.49: too little
+        for v in (lamp, window):
+            self.f.new.met(look_of(v, .005), self.f.book)
+        self.assertEqual(len(self.f.new.all), 2)
+        first = self.f.new.all[1]["id"]
+        self.f.new.met(look_of(lamp, .005), self.f.book)
+        self.f.new.met(look_of(faces.unit(a + .3 * b + .3 * c), .005), self.f.book)   # what is between them joins them
+        q, = self.f.new.all
+        self.assertEqual((q["id"], q["times"], len(q["v"])), (first, 4, 12))
+        self.f.new.clear()
+        self.f.new.met(look_of(a, .005)[:2] + look_of(.3 * a + .954 * b, .005)[:1] + look_of(a, .005), self.f.book)
+        self.f.new.met(look_of(a, .005) + [(faces.unit(.4 * a + .917 * b), drawn())], self.f.book)      # one bad picture in a look does not make a second person
+        self.assertEqual(len(self.f.new.all), 1)
+
+    def test_two_new_faces_become_one_by_hand(self):
+        for v in (A, B, C):
+            self.f.new.met(look_of(v), self.f.book)
+        c, b, a = [q["id"] for q in self.f.new.all]
+        self.assertIn("forgotten", self.ask(do="same", id=a, **{"with": "x"}))
+        self.assertIn("forgotten", self.ask(do="same", id=a, **{"with": a}))
+        self.assertIsNone(self.ask(do="same", id=a, **{"with": b}))
+        q = next(q for q in self.f.new.all if q["id"] != c)
+        self.assertEqual((len(self.new()), len(q["v"]), q["times"], len(q["photos"])), (2, 6, 2, faces.SHOWN))
+        self.assertIsNone(self.name(q["id"], "Leyla"))
+        self.assertEqual([self.f.book.match(near(v))[0] for v in (A, B, C)], ["Leyla", "Leyla", None])
 
     def test_forgotten_by_time_by_hand_and_when_there_are_too_many(self):
         self.meet(*[near(A) for _ in range(3)])
@@ -896,6 +1056,7 @@ class WhoGetsACardTest(Base):
             t0 = self.clock.t
             self.go(ctl, 40, lambda: ctl.state != "GREET")
             self.assertNotEqual(ctl.state, "GREET")
+            self.assertTrue(ctl.faces.moves.called)                    # while he turned
             self.assertEqual(sum(q in ("hi_1", LEYLA) for q in self.sounds(ctl)), hi, (up, who, ago))         # once, by name or the usual one
             if not hi:
                 self.assertEqual(self.sounds(ctl), [])

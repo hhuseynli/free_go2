@@ -2182,6 +2182,8 @@ class Controller:
         talking = self.audio is not None and gr.phase == "intro" and self.audio.status().get("playing") is True
         gr.paw = self._paw_free(self._partner(cam_snap), obs)
         was = gr.phase
+        if was == "turn" and self.faces is not None:             # those pictures are blurred: nobody is "new" because of them
+            self.faces.moves()
         raw, lean, event = gr.step(now, near, who=who, card=self.greet_card if now - self.card_said >= gr.LOOK_S else None, talking=talking)
         if event == "hello":
             self.hi = now, gr.name
@@ -2267,6 +2269,8 @@ class Controller:
         if do == "forget":
             f.new.forget(str(body.get("id")))
             return None
+        if do == "same":                                            # two new faces are one person: still nobody's name, nothing is stored
+            return f.new.merge(str(body.get("id")), str(body.get("with")))
         if do == "remove":
             if not f.book.delete(name):
                 return "He does not know %s" % name
@@ -2278,6 +2282,8 @@ class Controller:
             return f.join_new(str(body.get("id")), name)
         if do == "unlearn":
             return f.book.unlearn(name)
+        if do == "sure":
+            return f.sure(name)
         if do not in ("add", "edit", "upload", "name"):
             return "Unknown request"
         for q in (name, new) if do == "edit" else (name,):
@@ -2293,7 +2299,7 @@ class Controller:
                 self.scene.rename(name, new)
                 f.changed()
             return err
-        more = do == "upload" and body.get("more") is True           # of somebody he knows: that person agreed already
+        more = do in ("upload", "add") and body.get("more") is True           # of somebody he knows: that person agreed already
         if not more and body.get("consent") is not True:
             return "First this person has to agree in writing"
         if do == "name":                                            # he met this person already: no camera needed, he may walk on
@@ -2302,7 +2308,7 @@ class Controller:
             return "Press STOP first, so that he stands still"
         if do == "upload":
             return f.upload(name, note, call, body.get("pictures"), body.get("photo") is True, more)
-        return f.enroll(name, note, body.get("photo") is True, call)
+        return f.enroll(name, note, body.get("photo") is True, call, more)
 
     # ------------------------------------------------------------ Wi-Fi page (wifi.py, dispenser.py). No motion
     def _wifi_busy(self):

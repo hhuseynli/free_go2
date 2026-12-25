@@ -1,7 +1,7 @@
 "use strict";
 // The Faces page: who Neo knows. Pictures are made small on the phone, turned upright and lose their hidden data (place, time) before they are sent. Uses app.js.
 let fresh = null, guest = null;                          // people he met and does not know: on this phone only while the page is open. guest: the one in the form
-let folk = null, editing = null, folkT = 0, form = false, picking = false, mine = "", folkBusy = false;       // mine: "" nothing started here, "wait" under way, "send" still on this phone
+let folk = null, editing = null, folkT = 0, form = false, picking = false, mine = "", folkBusy = false, extra = "";       // mine: "" nothing started here, "wait" under way, "send" still on this phone
 const PICS = 6, LONGEST = 1280;
 
 async function people() {
@@ -41,14 +41,27 @@ function drawNew() {
     guest = null; form = picking = false; $("fPics").textContent = $("fWhoPics").textContent = ""; text($("fInfo"), "Neo does not keep this face any more");
   }
 }
-function drawWho() {                                     // the people he knows, to say who a new face is
-  const box = $("fWhoGrid"), key = String(folk.rev);
-  if (!picking || box.dataset.key === key) return;
+function drawWho() {                                     // to say who a new face is: the people he knows, or (picking "new") the other new faces
+  const box = $("fWhoGrid"), key = picking === "new" ? "new " + guest?.id + fresh?.rev : String(folk.rev);
+  if (!picking || !guest || box.dataset.key === key) return;
   box.dataset.key = key; box.textContent = "";
+  text($("fWhoHow"), picking === "new" ? "Choose the same person. Neo then keeps both as one new face." : "Choose the person. Neo adds this face, so that he recognises them better.");
+  if (picking === "new") {
+    for (const p of fresh ? fresh.new.filter(p => p.id !== guest.id) : []) {
+      const b = el("button"); b.type = "button"; b.setAttribute("aria-label", "The same person as the face seen " + ago(p)); b.onclick = () => same(p.id);
+      b.append(p.photos.length ? face(p.photos[0]) : el("i", "?"), el("b", ago(p)), el("small", "Seen " + often(p))); box.append(b);
+    }
+    return;
+  }
   for (const p of folk.people) {
     const b = el("button"), n = p.name; b.type = "button"; b.setAttribute("aria-label", "This is " + n); b.onclick = () => join(n);
     b.append(p.photos.length ? face(p.photos[0]) : el("i", [...n][0]), el("b", n), el("small", p.note)); box.append(b);
   }
+}
+async function same(id) {
+  const g = guest; if (!g) return;
+  picking = false; pageParts();
+  if (await send({ do: "same", id: g.id, with: id })) { guest = null; form = false; $("fPics").textContent = ""; text($("fInfo"), "Now one new face"); buzz(40); pageParts(); people(); }
 }
 function join(n) {
   const g = guest; if (!g) return;
@@ -67,6 +80,7 @@ const el = (tag, t, cls) => { const e = document.createElement(tag); if (t) e.te
 const face = p => { const i = el("img"); i.src = "data:image/jpeg;base64," + p; i.alt = ""; return i; };
 function problem(t) { text($("fErr"), t); if (t) $("fErr").scrollIntoView({ block: "center" }); }
 
+const few = p => p.views >= 3 ? "" : p.views === 1 ? "Only one photo" : "Only " + p.views + " different photos";      // the same photo twice, or mirrored, is one
 function drawPeople() {
   const job = folk.job, n = folk.people.length;
   line("toFaces", "Faces", !folk.on ? "Not set up on the robot" : n ? n === 1 ? "He greets 1 person by name" : "He greets " + n + " people by name" : "The people he greets by name");
@@ -75,7 +89,7 @@ function drawPeople() {
     box.dataset.key = key; box.textContent = "";
     for (const p of folk.people) {
       const b = el("button"); b.setAttribute("aria-label", "Edit " + p.name); b.onclick = () => personForm(p);
-      b.append(p.photos.length ? face(p.photos[0]) : el("i", [...p.name][0]), el("b", p.name), el("small", p.call || "Usual greeting")); box.append(b);
+      b.append(p.photos.length ? face(p.photos[0]) : el("i", [...p.name][0]), el("b", p.name), el("small", few(p) || p.call || "Usual greeting", few(p) ? "few" : "")); box.append(b);
     }
     if (folk.on) { const b = el("button", "", "add"); b.onclick = () => personForm(null); b.append(el("i", "+"), el("b", "Add")); box.append(b); }
   }
@@ -84,13 +98,18 @@ function drawPeople() {
   if (looking()) {
     if (!mine) mine = "wait";                                                       // started on another phone, or before the app was closed
     if (mine === "wait") busy(job.upload ? "Looking at the pictures of " + job.name : job.name + ", look at Neo", job.got / job.of,
-      job.upload ? job.got + " of " + job.of + " pictures" : "Turn your head a little. " + job.got + " of " + job.of);
+      job.upload ? job.got + " of " + job.of + " pictures" : "Turn your head a little to the left and to the right. " + job.got + " of " + job.of);
   } else if (mine === "wait") {
     mine = "";
-    if (job && job.state === "done") { form = false; text($("fInfo"), job.text); buzz(40); } else problem(job ? job.text : "Neo was restarted. Please try again");
-    if (job && job.state !== "done" && !form) text($("fInfo"), job.text);
+    if (job && job.state === "ask") { odd(job); }
+    else if (job && job.state === "done") { form = false; text($("fInfo"), job.text + extra); buzz(40); } else problem(job ? job.text : "Neo was restarted. Please try again");
+    if (job && job.state === "failed" && !form) text($("fInfo"), job.text);
   }
   pageParts();
+}
+function odd(job) {                                      // he looked at somebody he knows, but it does not look like them
+  problem(job.text + ". Nothing was stored yet.");
+  ask(job.text + ". Is it really " + job.name + "?", "Yes, it is", async () => { if (await send({ do: "sure", name: job.name })) { form = false; text($("fInfo"), "He knows " + job.name + " better now"); buzz(40); pageParts(); people(); } });
 }
 function pageParts() {
   $("fBusy").hidden = !mine; $("fForm").hidden = !!mine || !form || picking; $("fWho").hidden = !!mine || !picking; if (!picking) $("fWhoPics").textContent = ""; $("fList").hidden = !!mine || form;
@@ -102,9 +121,9 @@ function personForm(p, g = null) {                       // null: somebody new. 
   editing = p; guest = g; form = true; picking = false; problem(""); text($("fInfo"), "");
   $("fName").value = p ? p.name : ""; $("fCall").value = p ? p.call : ""; $("fNote").value = p ? p.note : ""; $("fOk").checked = $("fPhoto").checked = false;
   $("fPics").textContent = ""; if (p || g) $("fPics").append(...(p || g).photos.map(face));
-  $("fOkRow").hidden = !!p; $("fStand").hidden = !!(p || g); $("fPick").hidden = !!g; $("fSave").hidden = $("fRemove").hidden = !(p || g); text($("fRemove"), g ? "Forget" : "Remove"); $("fPhotoRow").hidden = !!(p && p.photos.length); $("fJoin").hidden = !g || !folk.people.length; $("fUnlearn").hidden = !(p && p.learned);
+  $("fOkRow").hidden = !!p; $("fStand").hidden = !!g; text($("fStand"), p ? "Let him look at " + p.name : "Stand in front of Neo"); $("fPick").hidden = !!g; $("fSave").hidden = $("fRemove").hidden = !(p || g); text($("fRemove"), g ? "Forget" : "Remove"); $("fPhotoRow").hidden = !!(p && p.photos.length); $("fJoin").hidden = !g || !folk.people.length; $("fSame").hidden = !g || !fresh || fresh.new.length < 2; $("fUnlearn").hidden = !(p && p.learned);
   $("fPick").classList.toggle("main", !p); text($("fPick"), p ? "Add photos" : "Choose photos");
-  text($("fHow"), g ? "Without a name and a yes in writing he forgets this face." : (p ? "Agreed " + p.consent + ". " : "") + "Best are 3 to " + PICS + " photos with only this person, the face from the front." + (p ? "" : " Or the person stands 1 to 1.5 m in front of Neo’s nose."));
+  text($("fHow"), g ? "Without a name and a yes in writing he forgets this face." : (p ? "Agreed " + p.consent + ". " + (few(p) ? few(p) + ". Add 3 to 5, or let him look at them. " : "") : "") + "Best are 3 to " + PICS + " photos from different days and in different light, with only this person, the face from the front. Or the person stands 1 to 1.5 m in front of Neo’s nose" + (p ? ": he sees faces from below, so this helps most." : "."));
   pageParts(); $("faces").scrollTop = 0;
 }
 function ready() {                                       // before pictures are chosen, Neo looks or somebody he met is stored
@@ -134,19 +153,19 @@ $("fPick").onclick = () => { if (ready()) { $("fFile").value = ""; $("fFile").cl
 $("fFile").onchange = async () => {
   const files = [...$("fFile").files], data = editing ? { ...fields(), name: editing.name, more: true } : fields(), pictures = [];
   if (!files.length) return;
-  if (files.length > PICS) return problem("Choose up to " + PICS + " photos at a time");
-  mine = "send"; problem("");
-  let bad = "";
+  const over = files.splice(PICS).length;                // the rest are sent, he says what became of each
+  mine = "send"; problem(""); extra = "";
   for (const f of files) {
     busy("Preparing the photos", pictures.length / files.length, pictures.length + " of " + files.length); pageParts();
-    try { pictures.push(await small(f)); } catch (_) { bad = "This phone cannot open " + (f.name || "one of the pictures") + ". Choose another one"; break; }
+    try { pictures.push(await small(f)); } catch (_) { pictures.push(null); }                    // null: he counts it, so that the numbers fit
   }
-  if (!bad) busy("Sending the photos", 1, "Keep the app open");
-  const ok = !bad && await send({ do: "upload", ...data, pictures }, 45000);
-  mine = ok ? "wait" : ""; pageParts(); if (bad) problem(bad);
+  if (over) extra = ". Only the first " + PICS + " photos were used: add the others after this";
+  busy("Sending the photos", 1, "Keep the app open. On a weak network this takes a few minutes");
+  const ok = await send({ do: "upload", ...data, pictures }, 240000);
+  mine = ok ? "wait" : ""; pageParts();
   if (ok) busy("Neo looks at the photos", 0, ""); people();
 };
-$("fStand").onclick = async () => { if (ready() && await send({ do: "add", ...fields() })) { mine = "wait"; people(); } };
+$("fStand").onclick = async () => { if (ready() && await send({ do: "add", ...fields(), ...(editing ? { name: editing.name, more: true } : {}) })) { mine = "wait"; people(); } };
 $("fStop").onclick = async () => { await send({ do: "cancel" }); people(); };
 $("fForm").onsubmit = async e => {
   e.preventDefault(); if (!editing && !guest) return;     // the return key in the form for somebody new
@@ -162,7 +181,8 @@ $("fRemove").onclick = async () => {
   const n = editing.name;
   ask("Remove " + n + "? Neo forgets the face, the photos and the greeting.", "Remove", async () => { if (await send({ do: "remove", name: n })) { form = false; text($("fInfo"), n + " was removed"); pageParts(); people(); } });
 };
-$("fJoin").onclick = () => { problem(""); picking = true; $("fWhoPics").textContent = ""; $("fWhoPics").append(...(guest.photos || []).map(face)); drawWho(); pageParts(); $("faces").scrollTop = 0; };
+const choose = what => { problem(""); picking = what; $("fWhoPics").textContent = ""; $("fWhoPics").append(...(guest.photos || []).map(face)); drawWho(); pageParts(); $("faces").scrollTop = 0; };
+$("fJoin").onclick = () => choose(true); $("fSame").onclick = () => choose("new");
 $("fUnlearn").onclick = () => {
   const n = editing.name;
   ask("Forget what Neo learned about " + n + "? What was given at the start stays. What he learned by himself and new faces added to " + n + " go.", "Forget", async () => { if (await send({ do: "unlearn", name: n })) { form = false; text($("fInfo"), "Neo knows " + n + " only from the start again"); pageParts(); people(); } });
