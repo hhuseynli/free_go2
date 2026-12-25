@@ -56,8 +56,52 @@ class BookTest(unittest.TestCase):
 
     def test_several_pictures_must_agree(self):
         self.assertEqual(self.ident([near(A), C, near(A), near(A)]), ("known", "Leyla"))
-        self.assertEqual(self.ident([C, C, near(A), C]), "new")
+        self.assertEqual(self.ident([C, C, C]), "new")
         self.assertEqual(self.ident([near(A), C]), "unclear")
+
+    def look(self, seq, moving=0, info=("front", 25.0)):
+        """-> (answer, pictures used, the line in the log). moving: he still turns during so many pictures"""
+        cam, it, used = Mock(info=info), iter(seq), []
+        with patch.object(threading.Thread, "start"):
+            f = faces.FaceID(Mock(), self.book, lambda v: v, cam)
+
+        def grab():
+            v = next(it, None)
+            f.still_t = 1e12 if len(used) < moving else -1e9
+            if v is not None:
+                used.append(v)
+            return v
+        cam.grab.side_effect = grab
+        f.TIME_S = .2
+        res = f.look()
+        return res, len(used), f.log.call_args[0][0]
+
+    def test_one_match_keeps_him_from_saying_new(self):
+        self.assertEqual(self.look([C] * 9)[:2], ("new", 5))                          # not after three any more
+        self.assertEqual(self.look([C, C, C, near(A), C, C, C])[:2], ("unclear", 7))  # he looked on, and does not call them new
+        self.assertEqual(self.look([C, near(A), C, near(A), C])[:2], (("known", "Leyla"), 5))
+        self.assertEqual(self.look([C, near(A), C, near(A), near(B)])[0], "unclear")  # a match of somebody else
+        self.assertEqual(self.look([near(A)] * 3 + [C])[:2], (("known", "Leyla"), 3))
+        self.assertEqual(self.look([near(A)])[0], "unclear")                          # one picture is never enough
+        self.assertEqual(self.look([])[0::2], ("unclear", "Faces: no picture of a face in 0.2 s"))
+
+    def test_pictures_too_poor_alone_are_enough_together(self):
+        a, noise = faces.unit(A), [faces.unit(q - (q @ faces.unit(A)) * faces.unit(A)) for q in rng.normal(size=(5, 128))]
+        poor = [.40 * a + (1 - .16) ** .5 * q for q in noise]
+        self.assertTrue(all(self.book.match(q)[0] is None for q in poor))
+        self.assertEqual(self.look(poor)[0], ("known", "Leyla"))
+        self.assertEqual(self.look(poor[:2])[0], "unclear")
+        self.assertEqual(self.look([poor[0]] * 5)[0], "new")                          # the same picture again adds nothing
+
+    def test_pictures_taken_while_he_turns(self):
+        self.assertEqual(self.look([C] * 9, moving=4)[:2], ("new", 9))                # they do not count for "new"
+        self.assertEqual(self.look([near(A)] * 9, moving=9)[:2], (("known", "Leyla"), 3))     # but he may know somebody by them
+
+    def test_a_look_in_the_log_without_names(self):
+        line = self.look([C, near(A), C, near(A), C])[2]
+        for q in ("known after", "5 pictures (front 5; 0 while he turned)", "eyes 25 px", "sharpness", "best likeness 0.9", "0.46 needed", "votes 2 and 3 for nobody"):
+            self.assertIn(q, line)
+        self.assertNotIn("Leyla", line)
 
     def test_no_models_is_no_crash(self):
         f = faces.FaceID(Mock(), self.book, None, Mock())

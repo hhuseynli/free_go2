@@ -1725,6 +1725,8 @@ class Controller:
         talking = self.audio is not None and gr.phase == "intro" and self.audio.status().get("playing") is True
         gr.paw = self._paw_free(self._partner(cam_snap), obs)
         was = gr.phase
+        if was == "turn" and self.faces is not None:             # those pictures are blurred: nobody is "new" because of them
+            self.faces.moves()
         raw, lean, event = gr.step(now, near, who=who, card=self.greet_card if now - self.card_said >= gr.LOOK_S else None, talking=talking)
         if event == "decide":
             self._decide(gr, who, now)

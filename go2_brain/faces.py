@@ -441,7 +441,7 @@ class Eyes:
     """Faces from camera_worker: it runs YOLO on both cameras anyway."""
 
     def __init__(self, worker):
-        self.worker, self.t = worker, {}         # camera -> time of the last picture used
+        self.worker, self.t, self.info = worker, {}, None        # camera -> time of the last picture used
 
     def study(self, img):
         """The face in an uploaded picture -> (face, "") or (None, why)."""
@@ -454,13 +454,17 @@ class Eyes:
         new = [(eyes, cam, t, face) for cam, (t, face, eyes) in list(self.worker.faces.items()) if t != self.t.get(cam) and now - t < .8]
         if not new:
             return None
-        _, cam, self.t[cam], face = max(new, key=lambda q: q[0])
+        eyes, cam, self.t[cam], face = max(new, key=lambda q: q[0])
+        self.info = cam, float(eyes)             # of the face just given, for look()
         return face
 
 
 class FaceID:
     """Own thread, works only after ask(). answer(): "wait", ("known", name), "new" or "unclear"."""
-    LOOKS, TIME_S = 3, 3.0
+    LOOKS, TIME_S = 3, 3.0   # so many pictures of one person: known at once
+    MANY = 5                 # not "new" before so many pictures without a match. One match: he looks on until TIME_S, then all pictures together decide
+    SETTLE_S = 0.4           # after a turn he leans back to look up: pictures until then are blurred. They can show somebody he knows, never somebody new
+    still_t = -1e9           # when he stands still again (monotonic)
     SHOTS, ENROLL_S, GAP_S = 12, 45.0, 0.35
     like = None              # how much the last face resembled somebody he knows, for the log
     job = None               # storing somebody new, started in the app: name, note, got, state (look, done, failed), text
@@ -483,6 +487,10 @@ class FaceID:
 
     def answer(self):
         return self.res
+
+    def moves(self):
+        """Called again and again while he turns towards somebody."""
+        self.still_t = time.monotonic() + self.SETTLE_S
 
     imgs = (None, [])        # (job, uploaded pictures), waiting for the own thread
     changed = staticmethod(lambda: None)         # somebody was added: greetings by name
@@ -698,8 +706,10 @@ class FaceID:
 
     def look(self):
         """One question: several pictures must agree."""
-        votes, t0, self.like, self.seen = [], time.monotonic(), None, []
-        while time.monotonic() - t0 < self.TIME_S:
+        votes, t0, self.like, self.seen, n = [], time.monotonic(), None, [], self.n
+        still, shots = [], []                    # the pictures (numbers, weight) since he stands; (camera, pixels between the eyes, sharpness) for the log
+        while time.monotonic() - max(t0, self.still_t) < self.TIME_S and n == self.n:
+            moving = time.monotonic() < self.still_t
             img = self.camera.grab()
             v = self.reader(img) if img is not None else None
             if v is None:
@@ -709,10 +719,51 @@ class FaceID:
             self.like = max(like, self.like or 0.0)
             votes.append(who)
             self.seen.append((unit(v), img, who))
-            for who in set(votes):
-                if votes.count(who) >= self.LOOKS:
-                    return ("known", who) if who is not None else "new"
-        return "unclear"
+            shots.append(self._shot(img))
+            if not moving:
+                still.append((unit(v), self._weight(*shots[-1][1:])))
+            if who is not None and votes.count(who) >= self.LOOKS:
+                return self._looked(("known", who), votes, still, shots, t0)
+            if len(still) >= self.MANY and not any(votes) and self._together(still)[0] is None:
+                break
+        names = {q for q in votes if q is not None}
+        who = self._together(still)[0] if len(still) >= self.LOOKS else None
+        if who is None and len(names) == 1 and votes.count(min(names)) > 1:
+            who = min(names)
+        if who is not None and not names - {who}:
+            res = ("known", who)
+        else:
+            res = "new" if not names and len(still) >= self.LOOKS else "unclear"
+        return self._looked(res, votes, still, shots, t0)
+
+    def _shot(self, img):
+        info = getattr(self.camera, "info", None)
+        try:
+            s = sharp(img)
+        except Exception:  # noqa: BLE001  only for the weight and the log
+            s = SHARP
+        return (info if isinstance(info, tuple) else ("camera", 0.0)) + (s,)
+
+    @staticmethod
+    def _weight(eyes, s):
+        """A big and sharp face says more than a small and blurred one."""
+        return float(np.clip(s / SHARP, .3, 2.0) * np.clip(eyes / MIN_EYES, 1.0, 2.0))
+
+    def _together(self, still):
+        """(name or None, likeness) of all pictures as one"""
+        return self.book.match(sum(w * v for v, w in still))
+
+    def _looked(self, res, votes, still, shots, t0):
+        """One line in the log, without names: was it the camera, or does he have too few photos?"""
+        if shots:
+            cams = [q[0] for q in shots]
+            self.log("Faces: %s after %.1f s: %d pictures (%s; %d while he turned), eyes %d px apart, sharpness %d, best likeness %.2f, together %s, %.2f needed, votes %s and %d for nobody"
+                     % (res if isinstance(res, str) else "known", time.monotonic() - t0, len(shots), ", ".join("%s %d" % (c, cams.count(c)) for c in sorted(set(cams))), len(shots) - len(still),
+                        np.median([q[1] for q in shots]), np.median([q[2] for q in shots]), self.like or 0.0, "%.2f" % self._together(still)[1] if still else "-", SAME,
+                        "+".join(str(votes.count(n)) for n in set(votes) - {None}) or "0", votes.count(None)))
+        else:
+            self.log("Faces: no picture of a face in %.1f s" % (time.monotonic() - t0))
+        return res
 
     def _run(self):
         while True:
