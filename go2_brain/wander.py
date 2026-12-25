@@ -57,6 +57,7 @@ import faults
 import heat
 import homing
 import life
+import figures
 import login
 import memory
 import mapfind
@@ -205,6 +206,8 @@ class Controller:
         self.greet = None                  # greet.Greet while meeting somebody
         self.greet_gen = 0
         self.faces = None                  # faces.FaceID, set in main() with --faces
+        self.who_t, self.alone, self.hi = None, True, None      # this greeting: since when he knows the face, nobody else was in the picture; greeted by name: (time, name)
+        self.look_out = threading.Event()  # he meets somebody: the picture for the app is kept up to date, so that a name finds its person
         self.cards = greet.Cards(self._like)
         self.met = greet.Met(self._like)   # who was greeted a while ago
         self.card_out, self.card_said = False, -1e9        # a card waits to be taken; when he said so
@@ -918,7 +921,10 @@ class Controller:
     def _keep_looking(self):
         """So that he also knows the things he walks past while nobody has the app open. No motion, and nothing that moves him reads it."""
         while True:
-            time.sleep(self.THINGS_S)
+            self.look_out.wait(self.THINGS_S)
+            self.look_out.clear()
+            while self._names_open():                        # so that a name stays with its person also while nobody looks at the app
+                time.sleep(0.25)
             try:
                 now = time.monotonic()
                 if now - self.scene_t > 3.0 and self._stands() and not self.map_pending and self.grid.pose is not None:
@@ -929,13 +935,56 @@ class Controller:
             except Exception as e:  # noqa: BLE001  a picture for the app: nothing else waits for it
                 self.log("Things: {!r}".format(e))
 
+    def _names_open(self):
+        """Somebody is being recognised, or has a name in the picture: then the picture is brought up to date here when no app asks for it."""
+        gr = self.greet
+        if self.faces is None or self.cam is None or not (gr is not None and gr.active() and gr.first or self.scene.named()):
+            return False
+        try:
+            now = time.monotonic()
+            if now - self.scene_t > 0.3:
+                self.cam.watch(1.0)
+                self._look_around(now)
+            return True
+        except Exception as e:  # noqa: BLE001  a picture for the app: nothing else waits for it
+            self.log("Names: {!r}".format(e))
+            return False
+
+    def _own(self, name):
+        """For the app, only somebody he still knows -> {"name"} and "fig", the key of the own figure, when there is one."""
+        if self.faces is None or name not in self.faces.book.people:
+            return {}
+        fig = figures.Figures.beside(self.faces.book.path).key(name)
+        return dict(name=name, **({"fig": fig} if fig is not None else {}))
+
+    def figure(self, key):
+        f = self.faces
+        return None if f is None else figures.Figures.beside(f.book.path).get(key, f.book.people)
+
+    def _who_is_there(self, gr, who, cam_snap, now):
+        """He knows this face: the person in the picture gets the name, when there is only one. For the app only."""
+        if cam_snap is not None and len(cam_snap.get("maybe", cam_snap.get("persons")) or []) > 1:
+            self.alone = False                       # whose face was it?
+        if not isinstance(who, tuple) or self.who_t is not None and now - self.who_t > 1.0:
+            return
+        self.who_t = now if self.who_t is None else self.who_t
+        near, pose = self._guest(cam_snap), self._stood(cam_snap["t"]) if cam_snap is not None and "t" in cam_snap else self.grid.pose
+        if not self.alone or near is None or near[1] is None or pose is None:
+            return
+        self.who_t = -1e9                            # once
+        self.scene.call(now, who[1], *self.scene.at(pose, getattr(self.args, "cam_x", 0.3) + near[1], near[1] * math.tan(near[0])))
+
+    HI_S = 7.0                # so long the app shows whom he greets by name
+
     def scene_json(self, have=0, me=False):
         """For the app: what is around Neo, Neo himself with his joints, his way. All in map metres. me: only himself, no camera work."""
         now = time.monotonic()
         q = self.robot.joints() if hasattr(self.robot, "joints") else None
+        hi = self._own(self.hi[1]) if self.hi is not None and now - self.hi[0] < self.HI_S else {}
+        hi = {"hi": hi} if hi else {}
         if me:
             p = self.grid.pose
-            return {"q": q, "state": self.state, "pose": None if p is None else [round(float(v), 3) for v in p[:3]]}
+            return dict({"q": q, "state": self.state, "pose": None if p is None else [round(float(v), 3) for v in p[:3]]}, **hi)
         if self.cam is not None:
             self.cam.watch()
         if self.spotter is not None:
@@ -943,6 +992,7 @@ class Controller:
         self.scene_t = now
         pose = self._look_around(now)
         out, h, g, pad = self.scene.json(have), self.home, self.gw, self.pad.pose
+        out.update(hi, people=[dict({k: v for k, v in p.items() if k != "name"}, **(self._own(p["name"]) if "name" in p else {})) for p in out["people"]])
         path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None and self.state in ("WANDER", "LIFE") else None      # an old way is no way
         out.update(pose=None if pose is None else [round(float(v), 3) for v in pose[:3]], q=q, state=self.state,
                    charger=None if pad is None else [round(float(v), 2) for v in pad[:3]],
@@ -1761,6 +1811,8 @@ class Controller:
         self.greet = greet.Greet(now, why, camera_up=up, recent=tuple(self.greeted) if why == "near" else (),
                                  first=self.faces is not None and bool(self.faces.book.people))
         self.look_again = True
+        self.who_t, self.alone = None, True
+        self.look_out.set()
         self.colours = None
         if self.faces is not None:
             self.faces.ask()
@@ -1781,6 +1833,7 @@ class Controller:
         if cam_snap is not None and cam_snap.get("wears") is not None and not gr.asked and not gr.quiet:       # who comes later has not heard it; quiet: nothing was said, _known_until counts
             gr.person = self.met.greeted(now, cam_snap["wears"], near) or gr.person
         who = self.faces.answer() if self.faces is not None else None
+        self._who_is_there(gr, who, cam_snap, now)
         if gr.phase == "check" and who == "unclear" and self.look_again:       # while he turned he saw no face well: once more, now that he stands
             self.look_again = False
             self.faces.ask()
@@ -1789,6 +1842,8 @@ class Controller:
         gr.paw = self._paw_free(self._partner(cam_snap), obs)
         was = gr.phase
         raw, lean, event = gr.step(now, near, who=who, card=self.greet_card if now - self.card_said >= gr.LOOK_S else None, talking=talking)
+        if event == "hello":
+            self.hi = now, gr.name
         if event == "decide":
             self._decide(gr, who, now)
         elif event == "intro":
@@ -1875,6 +1930,7 @@ class Controller:
             if not f.book.delete(name):
                 return "He does not know %s" % name
             self.greeted.pop(name, None)
+            self.scene.rename(name)
             f.changed()
             return None
         if do == "join":                                            # a new face is somebody he knows: that person agreed already
@@ -1893,6 +1949,7 @@ class Controller:
         if do == "edit":
             err = f.book.edit(name, new, note, call if "call" in body else None)
             if err is None:
+                self.scene.rename(name, new)
                 f.changed()
             return err
         more = do == "upload" and body.get("more") is True           # of somebody he knows: that person agreed already
@@ -2838,7 +2895,7 @@ PHONE = {              # the phone app: only these files are served
     "/app.css": ("phone/app.css", "text/css; charset=utf-8"), "/app.js": ("phone/app.js", "text/javascript; charset=utf-8"),
     "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("phone/manifest.webmanifest", "application/manifest+json"),
-    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three", "faces", "wifi")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"), "/human.bin": ("phone/human.bin", "application/octet-stream"),
+    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three", "faces", "wifi", "figure")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"), "/human.bin": ("phone/human.bin", "application/octet-stream"),
     **{"/%s.webp" % n: ("phone/%s.webp" % n, "image/webp") for n in ("logo", "scene", "neo-stand")},
     "/font-latin.woff2": ("phone/font-latin.woff2", "font/woff2"), "/font-latin-ext.woff2": ("phone/font-latin-ext.woff2", "font/woff2"),
     **{"/icon-%s.png" % n: ("phone/icon-%s.png" % n, "image/png") for n in ("180", "192", "512", "maskable")},
@@ -2913,6 +2970,16 @@ def serve(ctl, port, tls=None):
                 self._send(200, "application/json", json.dumps(ctl.wifi_json()).encode())
             elif self.path == "/api/people/new":
                 self._send(200, "application/json", json.dumps(ctl.new_faces()).encode())
+            elif self.path.startswith("/api/figure?"):              # the likeness of somebody he knows: like the photos, and only while that person is stored
+                data = ctl.figure(parse_qs(self.path.partition("?")[2]).get("of", [""])[0])
+                if data is None:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                for k, v in (("Content-Type", "application/octet-stream"), ("Content-Encoding", "gzip"), ("Content-Length", str(len(data))), ("Cache-Control", "no-store")):
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(data)
             elif self.path.startswith("/api/map.png"):
                 self._send(200, "image/png", ctl.map_png())
             elif self.path.startswith("/api/scene.json"):
