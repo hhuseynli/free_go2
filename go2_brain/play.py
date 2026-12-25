@@ -18,7 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(HERE, "play.json")
 
 NEAR_M, FAR_M, ASIDE = .7, 2.3, math.radians(32)     # where somebody has to stand: closer than that he keeps still
-START_ROOM, ROOM = .65, .6                           # m around his middle: to begin, and to go on. His feet stay; the paw wants more, as the other tricks
+START_ROOM, ROOM = .20, .15                          # m free around his body, not his middle: to begin, and to go on. His feet stay and he leans 8 cm to the side at most;
+                                                     # the paw wants more, as the other tricks. 0.65 m around his middle refused 13 of 16 games (2026-12-24 and 25): often the visitor himself was in it
 CHARGER_M, MIN_SOC, COOLER = 1.2, 30, 3.0            # not beside the charger, not with an empty battery, only this far (deg) below "hot"
 
 WAVE_REST_S = 10.0                                   # he answers a wave this often at most
@@ -80,6 +81,7 @@ class Play:
         self.seq, self.hits, self.length, self.rounds, self.misses, self.ready = [], 0, 1, 0, 0, False
         self.q, self.until, self.trick = [], now, False      # steps to come: (kind, what, seconds). trick: the Go2 does one now
         self.wave, self.paw, self.pawed, self.short = gestures.Wave(), paw, False, wave == "only"
+        self.pics, self.shoulders, self.ups, self.pic_t = 0, 0, 0, None      # pictures with this person / his shoulders in sight / a hand up: for the log
         self.met = False                               # waved at by somebody he greeted a moment ago
         if wave is None:
             self.q = [("say", "play_start", 0.)] + self.invite()
@@ -91,6 +93,11 @@ class Play:
 
     def active(self):
         return self.phase != "over"
+
+    def saw(self):
+        """What the camera gave him, in words: a game that ends with "nobody plays" may also be a camera that sees no arms."""
+        n = max(self.pics, 1)
+        return "arms could be read in %d %% of the pictures, a hand was up in %d %%" % (100 * self.shoulders // n, 100 * self.ups // n)
 
     def invite(self):
         """Without words: left, right."""
@@ -183,6 +190,9 @@ class Play:
         sign, waved = self.signs.look(now, hands), self.wave.look(now, hands)
         if person is not None:
             self.seen_t = now
+            if hands is None or hands["t"] != self.pic_t:
+                self.pics, self.shoulders, self.ups = self.pics + 1, self.shoulders + (hands is not None), self.ups + (gestures.sign(hands) is not None)
+                self.pic_t = hands["t"] if hands is not None else None
             if person[1] is not None:
                 self.person = person
         if self.trick and now < self.until:                          # his paw is up: let him finish, the camera shakes anyway

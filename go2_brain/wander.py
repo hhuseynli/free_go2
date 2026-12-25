@@ -77,7 +77,7 @@ import wifi
 from nav import ROBOT_HALF_LEN, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
 from scene import Scene
 from sight import FRONT_H
-from gridnav import FP_OUTLINE, GridMap, GridWanderer, MapLock, check_cmd
+from gridnav import FP_OUTLINE, HALF_W, GridMap, GridWanderer, MapLock, check_cmd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAP_DIR = os.path.join(HERE, "maps")
@@ -1547,6 +1547,14 @@ class Controller:
         v, p = self.view, self.pose
         return 0.0 if v is None or p is None else float(v.dist_at(np.array(p[0]), np.array(p[1])))
 
+    def _beside(self):
+        """m free around his body where he stands: for what he does with his feet on the spot. _room() counts from his middle, all around."""
+        v, p = self.view, self.pose
+        if v is None or p is None:
+            return 0.0
+        x = np.linspace(HALF_W - 0.39, 0.33 - HALF_W, 5)         # his middle line: body and legs reach from -0.39 to 0.33 (gridnav.FOOTPRINT)
+        return float(np.min(v.dist_at(p[0] + x * math.cos(p[2]), p[1] + x * math.sin(p[2])))) - HALF_W
+
     def _start_show(self, name, steps, now, gen=None):
         self.show = moods.Show(now, name, steps)
         self.show_gen = self.gen if gen is None else gen
@@ -2023,8 +2031,9 @@ class Controller:
             return "legs are warm, or their temperature is not known"
         if self.args.dry_run or not isinstance(soc, (int, float)) or soc < play.MIN_SOC or self.robot.charging() is not False:
             return "battery"
-        if self._room() < room:
-            return "not enough room"
+        free = self._beside()
+        if free < room:
+            return "not enough room (%.2f m free beside his body, %.2f needed)" % (max(free, 0.0), room)
         if pad is not None and p is not None and p[3:4] == (self.pad.src,) and math.hypot(p[0] - pad[0], p[1] - pad[1]) < play.CHARGER_M:
             return "beside the charger"
         return None
@@ -2151,7 +2160,7 @@ class Controller:
             self.trick_until = min(self.trick_until, now + 0.8)
         self.life.begin(life.LINGER, now, self.mood.name)
         self._level(remote)
-        self.log("Game over after %.0f s: %s%s" % (now - pl.began, why, ", front right thigh %s -> %s deg C" % (self.play_temp, t) if t is not None else ""))
+        self.log("Game over after %.0f s: %s (%s)%s" % (now - pl.began, why, pl.saw(), ", front right thigh %s -> %s deg C" % (self.play_temp, t) if t is not None else ""))
 
     # ------------------------------------------------------------ Neo: voice commands
     def _bark(self, kind):
