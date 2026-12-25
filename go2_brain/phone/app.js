@@ -243,7 +243,7 @@ function stage() {
 }
 addEventListener("twin", () => { stage(); if (st) render(st); around(); });
 function greeted(hi) {                                   // whom he greets by name, for the few seconds that he tells about it
-  const on = window.twin.meet(lastHi = hi); $("home").classList.toggle("meets", on); $("hi").hidden = !on; if (on || !hi) text($("hi"), on ? hi.name : "");
+  lastHi = hi; const on = window.twin ? window.twin.meet(hi) : false; $("home").classList.toggle("meets", on); $("hi").hidden = !on; if (on || !hi) text($("hi"), on ? hi.name : "");
 }
 let lastHi = null;
 async function around() {
