@@ -446,10 +446,14 @@ class Cars:
         ok = np.zeros(len(B), bool)
         P = np.array([(*p, LONG, WIDE) for t, p in self.trod if now - t < LATELY] + [(x, y, a, LONG, WIDE)])
         ok |= (_depth(P, B) < .12).any(0)
-        for t, p in self.looks[::-1]:
+        for t, p, found in self.looks[::-1]:
             if now - t < LATELY and not ok.all():
                 f, l = math.cos(p[2]) * (B[:, 0] - p[0]) + math.sin(p[2]) * (B[:, 1] - p[1]), math.cos(p[2]) * (B[:, 1] - p[1]) - math.sin(p[2]) * (B[:, 0] - p[0])
-                ok |= (f > .5) & (f < 3.5) & (np.abs(np.arctan2(l, f - FRONT_X)) < VIEW)
+                g = np.arctan2(l, f - FRONT_X)
+                free = (f > .5) & (f < 3.5) & (np.abs(g) < VIEW)
+                for r_, l_, lo in found:                           # where a car is, the floor is not free, wherever its outline is drawn
+                    free &= (g < r_) | (g > l_) | (f < lo)
+                ok |= free
         return not ok.all()
 
     def zones(self):
@@ -516,7 +520,7 @@ class Cars:
             if not self.on or q["t"] <= self.took or q["pose"] is None:
                 return
             self.took, gen, cars = q["t"], self.gen, list(self.list)
-            self.looks = [k for k in self.looks if q["t"] - k[0] < LATELY] + [(q["t"], tuple(q["pose"][:3]))]
+            self.looks = [k for k in self.looks if q["t"] - k[0] < LATELY] + [(q["t"], tuple(q["pose"][:3]), [(d["r"] - .08, d["l"] + .08, d["lo"] - .2) for d in q["list"]])]
             been = np.array([p[:2] for t, p in self.trod if q["t"] - t < JUST], float).reshape(-1, 2)
         pose, now = q["pose"], q["t"] if now is None else now
         occ = _cells(grid, pose)
@@ -557,6 +561,9 @@ class Cars:
                     b2, H2, _ = fit([view], _of_it(new, view), been, c.kind)
                     H2 = clear_of(H2, b2, here)
                     views, best, H, fits = [view], b2, hull(np.concatenate((H, H2))) if fits_not(H2, view, pose) else H2, False
+                if d["hi"] < 1.6 and ahead(H, d, pose) > d["hi"] - .1:      # so near its foot is below the picture: the outline comes at least that near
+                    g, f = max(-.5, min(.5, (d["l"] + d["r"]) / 2)), d["hi"] - .1
+                    H = hull(np.concatenate((H, [(pose[0] + f * (math.cos(pose[2]) - math.tan(g) * math.sin(pose[2])), pose[1] + f * (math.sin(pose[2]) + math.tan(g) * math.cos(pose[2])))])))
                 done.append((c, views, best, H, sure, fits))
             else:
                 done.append((c, c.views, c.best, None, sure, True))

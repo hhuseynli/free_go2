@@ -742,6 +742,23 @@ def play_cars(seed, p, plan, r, ctl, eye, clock, say, go, log):
             r.set_autos(was + [c])
             if .35 < gap() < .8:
                 say("STORY: a car turns up, %.2f m beside him" % gap())
+                x, y, way = c.x, c.y, []
+                for back in g.permutation([-1, 1]):                            # a way that does not begin on top of him
+                    c.x, c.y = x + back * 4. * math.cos(c.a), y + back * 4. * math.sin(c.a)
+                    if gap() > .8:
+                        way = np.arange(4., -.01, -.4)
+                        break
+                c.x, c.y = x, y
+                # it drives there in 5 s, at 0.8 m/s, and waits when he is in its way
+                for left in way:
+                    at = c.x, c.y
+                    c.x, c.y = x + back * left * math.cos(c.a), y + back * left * math.sin(c.a)
+                    r.set_autos(was + [c])
+                    if gap() < .35:
+                        c.x, c.y = at
+                        r.set_autos(was + [c])
+                        break
+                    go(.5, each=watch)
                 break
             r.set_autos(was)
         else:
@@ -837,6 +854,7 @@ def play(seed, kind="mission", verbose=False, over=None):
         log, eye = [], None
         if kind == "cars":
             r.set_autos(autos)
+            ctl._in_background = lambda f: f()                                # else how fast this PC is decides when he knows about a car (Eye.LATE does)
             eye = ctl.car_eye = sim_cars.Eye(r, lambda: ctl.grid.pose)
             ctl.cars.switch(True)
 
