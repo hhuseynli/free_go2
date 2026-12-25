@@ -324,6 +324,14 @@ class NamesTest(unittest.TestCase):
             n.add(k, "chair", 2.3, 1.2, .4, True, True)
         self.assertEqual(n.list, [dict(a, t=39)])
 
+    def test_two_chairs_in_one_picture_are_not_two_looks(self):
+        n, box = scene.Names(), [dict(k="object", x=2.0, y=1.0, a=0.0, l=.5, w=.5), dict(k="object", x=2.0, y=1.7, a=0.0, l=.5, w=.5)]
+        for k in range(3):
+            self.assertEqual([q["k"] for q in n.onto(box)], ["object"] * 2)
+            for y in (1.0, 1.1, 1.7):
+                n.add(k, "chair", 2.0, y, .5)
+        self.assertEqual([q["k"] for q in n.onto(box)], ["chair"] * 2)
+
     def test_the_whole_way_from_the_picture_to_the_app(self):
         """Both cameras: a sofa in view for some looks, then only a piece of the sofa, called a chair."""
         for front in (True, False):
