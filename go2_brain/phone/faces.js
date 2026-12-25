@@ -1,7 +1,7 @@
 "use strict";
 // The Faces page: who Neo knows. Pictures are made small on the phone, turned upright and lose their hidden data (place, time) before they are sent. Uses app.js.
 let fresh = null, guest = null;                          // people he met and does not know: on this phone only while the page is open. guest: the one in the form
-let folk = null, editing = null, folkT = 0, form = false, picking = false, mine = "", folkBusy = false;       // mine: "" nothing started here, "wait" under way, "send" still on this phone
+let folk = null, editing = null, folkT = 0, form = false, picking = false, mine = "", folkBusy = false, extra = "";       // mine: "" nothing started here, "wait" under way, "send" still on this phone
 const PICS = 6, LONGEST = 1280;
 
 async function people() {
@@ -87,7 +87,7 @@ function drawPeople() {
       job.upload ? job.got + " of " + job.of + " pictures" : "Turn your head a little. " + job.got + " of " + job.of);
   } else if (mine === "wait") {
     mine = "";
-    if (job && job.state === "done") { form = false; text($("fInfo"), job.text); buzz(40); } else problem(job ? job.text : "Neo was restarted. Please try again");
+    if (job && job.state === "done") { form = false; text($("fInfo"), job.text + extra); buzz(40); } else problem(job ? job.text : "Neo was restarted. Please try again");
     if (job && job.state !== "done" && !form) text($("fInfo"), job.text);
   }
   pageParts();
@@ -134,16 +134,16 @@ $("fPick").onclick = () => { if (ready()) { $("fFile").value = ""; $("fFile").cl
 $("fFile").onchange = async () => {
   const files = [...$("fFile").files], data = editing ? { ...fields(), name: editing.name, more: true } : fields(), pictures = [];
   if (!files.length) return;
-  if (files.length > PICS) return problem("Choose up to " + PICS + " photos at a time");
-  mine = "send"; problem("");
-  let bad = "";
+  const over = files.splice(PICS).length;                // the rest are sent, he says what became of each
+  mine = "send"; problem(""); extra = "";
   for (const f of files) {
     busy("Preparing the photos", pictures.length / files.length, pictures.length + " of " + files.length); pageParts();
-    try { pictures.push(await small(f)); } catch (_) { bad = "This phone cannot open " + (f.name || "one of the pictures") + ". Choose another one"; break; }
+    try { pictures.push(await small(f)); } catch (_) { pictures.push(null); }                    // null: he counts it, so that the numbers fit
   }
-  if (!bad) busy("Sending the photos", 1, "Keep the app open");
-  const ok = !bad && await send({ do: "upload", ...data, pictures }, 45000);
-  mine = ok ? "wait" : ""; pageParts(); if (bad) problem(bad);
+  if (over) extra = ". Only the first " + PICS + " photos were used: add the others after this";
+  busy("Sending the photos", 1, "Keep the app open. On a weak network this takes a few minutes");
+  const ok = await send({ do: "upload", ...data, pictures }, 240000);
+  mine = ok ? "wait" : ""; pageParts();
   if (ok) busy("Neo looks at the photos", 0, ""); people();
 };
 $("fStand").onclick = async () => { if (ready() && await send({ do: "add", ...fields() })) { mine = "wait"; people(); } };

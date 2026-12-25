@@ -43,6 +43,7 @@ JOIN = 0.50              # the same stranger again: stricter than SAME, because 
 LEARN, CLEAR = 0.60, 0.20                # so sure (0 of 48000 strangers in LFW), and so far above the second best
 LEARNED, AT_ONCE = 8, 2  # sets kept for one person besides those given at the start; new ones from one meeting
 TWIN = 0.85              # so much like a set he has: nothing new in it
+ALIKE = 0.30             # cosine: below it two uploaded pictures show different people
 SHARP = 40.0             # variance of the Laplacian: 95 of 100 small LFW faces have more, no blurred one has (up to 30)
 TELL_S = 3600.0          # at most one line in the log in this time about why he learned nothing
 PLACE = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366]])      # where SFace wants them
@@ -326,24 +327,31 @@ def jpeg_size(b):
     return None
 
 
+def _bad(which):
+    """(number, what is wrong) of pictures -> words for the app"""
+    return "; ".join("picture %d: %s" % q for q in which)
+
+
 def picture(text):
     """An uploaded picture (JPEG, base64) -> colour picture. ValueError with words for the app."""
     import cv2
     if not isinstance(text, str) or len(text) > BYTES * 4 // 3 + 4:
-        raise ValueError("The picture is too big")
+        raise ValueError("too big")
     try:
         b = base64.b64decode(text, validate=True)
     except ValueError:
-        raise ValueError("That is no picture")
+        raise ValueError("cannot be opened")
     size = jpeg_size(b)
-    if size is None or not 60 <= min(size) or max(size) > SIDE:
-        raise ValueError("The picture is not a JPEG, too small or too big")
+    if size is None:
+        raise ValueError("cannot be opened")
+    if min(size) < 60 or max(size) > SIDE:
+        raise ValueError("too small" if min(size) < 60 else "too big")
     try:
         img = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR)
     except cv2.error:
         img = None
     if img is None:
-        raise ValueError("The picture cannot be read")
+        raise ValueError("cannot be opened")
     k = WORK / max(img.shape[:2])
     return cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
 
@@ -351,16 +359,18 @@ def picture(text):
 def only_face(img, detector):
     """The face in an uploaded picture -> (112 x 112 picture, "") or (None, what is wrong with it)."""
     import cv2
+    tiny = False
     for edge in (0, .6):                         # a portrait that is all face: with some room around it the model sees a person
         q = img if not edge else cv2.copyMakeBorder(img, *[int(edge * n) for n in (img.shape[0], img.shape[0], img.shape[1], img.shape[1])], borderType=cv2.BORDER_CONSTANT, value=(114, 114, 114))
         people = detector(q)
         eyes = sorted((a[1] for p in people for a in [align(q, p["kp"])] if a is not None), reverse=True)
+        tiny = tiny or not eyes and any(np.asarray(p["kp"])[:3, 2].min() >= SURE for p in people)
         if len(eyes) > 1 and eyes[1] > .5 * eyes[0]:
             return None, "more than one person"
         face = find(q, people, detector) if eyes else None
         if face is not None:
             return face, ""
-    return None, "no clear face"
+    return None, "the face is too small, take it from nearer" if tiny else "no clear face from the front"
 
 
 def align(bgr, kp):
@@ -479,10 +489,14 @@ class FaceID:
             return ("He does not know %s" if more else "There is a %s already") % name
         if not isinstance(texts, list) or not 1 <= len(texts) <= UPLOAD:
             return "1 to %d pictures at a time" % UPLOAD
-        try:
-            imgs = [picture(t) for t in texts]
-        except ValueError as e:
-            return str(e)
+        imgs = []
+        for t in texts:                          # one that cannot be used does not stop the others: words instead of a picture. None: the phone could not open it
+            try:
+                imgs.append(picture(t) if t is not None else "this phone cannot open it")
+            except ValueError as e:
+                imgs.append(str(e))
+        if all(isinstance(q, str) for q in imgs):
+            return "Nothing was stored. " + _bad(enumerate(imgs, 1))
         j = dict(name=name, note=note, call=call, photo=photo, more=more, got=0, state="look", text="", of=len(imgs), upload=True)
         self.imgs = (j, imgs)
         self.job = j
@@ -572,39 +586,50 @@ class FaceID:
             self._learn(res[1], seen)
         self._tell()
 
+    @staticmethod
+    def _same_person(got, own):
+        """Which of the uploaded faces are one person. own: what he has of this person, or None for somebody new: then more than half have to agree. -> places in got"""
+        got = np.array(got)
+        like = got @ got.T >= ALIKE
+        if own is None:
+            fit = set(np.flatnonzero(like[int(like.sum(1).argmax())]).tolist())
+            return sorted(fit) if 2 * len(fit) > len(got) else []
+        fit = set(np.flatnonzero((got @ own.T).max(1) >= ALIKE).tolist())
+        return sorted(fit | {i for i in range(len(got)) if fit and like[i, sorted(fit)].any()})
+
     def _upload(self, j):
         (owner, imgs), self.imgs = self.imgs, (None, [])
         if owner is not j:                       # stopped, and others were uploaded in the meantime
             return j.update(state="failed", text="Stopped, nothing was stored")
-        got, faces, bad = [], [], []
+        got, faces, bad, p = [], [], {}, self.book.people.get(j["name"])        # got: (number of the picture, numbers)
         for k, img in enumerate(imgs, 1):
             if j["state"] != "look":
                 break
             try:
-                face, why = self.camera.study(img)
-            except RuntimeError as e:
-                return j.update(state="failed", text="%s. Nothing was stored" % e)
+                face, why = (None, img) if isinstance(img, str) else self.camera.study(img)
+            except RuntimeError as e:            # the good ones are still used
+                face, why = None, str(e)
             v = self.reader(face) if face is not None else None
             if v is None:
-                bad.append("picture %d: %s" % (k, why or "no clear face"))
+                bad[k] = why or "no clear face"
             else:
-                v = v / max(float(np.linalg.norm(v)), 1e-9)
-                if got and float(np.mean(got, 0) @ v) < 0.30:
-                    return j.update(state="failed", text="Picture %d shows somebody else. Nothing was stored" % k)
-                got.append(v)
+                got.append((k, unit(v)))
                 faces.append(face)
             j["got"] = k
         if j["state"] != "look":
             return
-        note = " (%s)" % "; ".join(bad) if bad else ""
         if not got:
-            return j.update(state="failed", text="No face he can use" + note)
+            return j.update(state="failed", text="Nothing was stored. " + _bad(bad.items()))
+        fit = self._same_person([v for _, v in got], p["v"] if p is not None else None)
+        if not fit:
+            return j.update(state="failed", text="Nothing was stored. " + ("This does not look like %s. If it is, remove %s and add the photos again as a new person" % (j["name"], j["name"]) if p is not None
+                                                                           else "The photos show different people") + (". " + _bad(bad.items()) if bad else ""))
+        bad.update({k: "shows somebody else" for i, (k, _) in enumerate(got) if i not in fit})
+        got, faces = [got[i][1] for i in fit], [faces[i] for i in fit]
+        note = ". Not used: " + _bad(sorted(bad.items())) if bad else ""
         who = self.book.match(np.mean(got, 0))[0]
         if who is not None and who != j["name"]:
-            return j.update(state="failed", text="He knows this face already: %s" % who)
-        p = self.book.people.get(j["name"])
-        if p is not None and who is None and float((p["v"] @ np.mean(got, 0)).max()) < 0.30:
-            return j.update(state="failed", text="This does not look like %s. Nothing was stored" % j["name"])
+            return j.update(state="failed", text="He knows this face already: %s. Nothing was stored" % who)
         small = small_photos(faces, PHOTOS) if j["photo"] or p is not None and p.get("photos") else []
         if j["more"]:
             if not self.book.more(j["name"], got, small):

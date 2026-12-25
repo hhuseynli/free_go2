@@ -98,6 +98,12 @@ class YoloFaceTest(unittest.TestCase):
         self.assertIsNone(faces.align(img, self.person(sure=.3)["kp"]))
         self.assertIsNone(faces.find(img, [], None))
 
+    def test_an_uploaded_picture_says_too_small_or_no_face(self):
+        img = np.zeros((480, 640, 3), np.uint8)
+        self.assertIn("too small", faces.only_face(img, lambda q: [self.person(eyes=12)])[1])
+        self.assertIn("no clear face", faces.only_face(img, lambda q: [self.person(sure=.2)])[1])
+        self.assertIn("no clear face", faces.only_face(img, lambda q: [])[1])
+
     def test_the_nearest_face_and_a_second_look_that_finds_nothing(self):
         img = np.zeros((480, 640, 3), np.uint8)
         img[:, 320:] = 200
@@ -238,7 +244,7 @@ class UploadTest(PeopleInTheAppTest):
         return err or self.f.job["text"]
 
     def test_somebody_new_from_pictures(self):
-        self.assertIn("He knows Kamran now, from 2 pictures (picture 2: more than one person)", self.up("Kamran", [10, 200, 10], consent=True, photo=True, call="Kamran  bəy", note="boss"))
+        self.assertIn("He knows Kamran now, from 2 pictures. Not used: picture 2: more than one person", self.up("Kamran", [10, 200, 10], consent=True, photo=True, call="Kamran  bəy", note="boss"))
         b = faces.Book(self.path)
         p, = b.list()
         self.assertEqual((p["name"], p["call"], p["note"], len(p["photos"]), b.match(near(A))[0]), ("Kamran", "Kamran bəy", "boss", 2, "Kamran"))
@@ -276,9 +282,27 @@ class UploadTest(PeopleInTheAppTest):
         self.assertIn("There is a Kamran already", self.up("Kamran", [50], consent=True))
         self.assertIn("does not look like Kamran", self.up("Kamran", [50], more=True))
         self.assertIn("already: Kamran", self.up("Other", [10], consent=True))
-        self.assertIn("Picture 2 shows somebody else", self.up("Other", [50, 100], consent=True))
-        self.assertIn("No face he can use", self.up("Other", [200], consent=True))
+        self.assertIn("different people", self.up("Other", [50, 100], consent=True))
+        self.assertIn("Nothing was stored. picture 1: more than one person", self.up("Other", [200], consent=True))
         self.assertEqual([len(p["v"]) for p in self.f.book.people.values()], [1])
+
+    def test_the_good_ones_are_stored_and_each_bad_one_has_its_reason(self):
+        text = self.up("Kamran", [50, 10, 10, 200, 10], consent=True)                  # the first one is the wrong person: more than half decide
+        self.assertIn("from 3 pictures. Not used: picture 1: shows somebody else; picture 4: more than one person", text)
+        with patch.object(self.ctl.faces, "upload", wraps=self.f.upload) as up, patch.object(self.f, "reader", lambda q: near(A)):
+            self.assertIsNone(self.ask(do="upload", name="Kamran", more=True, pictures=[None, jpeg(40, 40), jpeg(faces.SIDE + 8, 60), "@@", jpeg(value=10), jpeg(value=10)[:200]]))
+            self.f._upload(self.f.job)
+        up.assert_called_once()
+        text = self.f.job["text"]
+        for k, why in ((1, "this phone cannot open it"), (2, "too small"), (3, "too big"), (4, "cannot be opened"), (6, "cannot be opened")):
+            self.assertIn("picture %d: %s" % (k, why), text)
+        self.assertEqual((self.f.job["state"], len(self.f.book.people["Kamran"]["v"])), ("done", 4))
+        self.assertIn("from 1 picture. Not used: picture 1: shows somebody else", self.up("Kamran", [50, 10], more=True))
+        self.assertEqual(len(self.f.book.people["Kamran"]["v"]), 5)
+
+    def test_one_that_the_camera_did_not_search_does_not_lose_the_others(self):
+        self.f.camera.study.side_effect = [(10, ""), RuntimeError("The camera does not answer"), (10, "")]
+        self.assertIn("from 2 pictures. Not used: picture 2: The camera does not answer", self.up("Kamran", [10] * 3, consent=True))
 
     def test_removed_or_stopped_in_between(self):
         self.up("Kamran", [10], consent=True)
@@ -295,7 +319,7 @@ class UploadTest(PeopleInTheAppTest):
 
     def test_a_camera_that_does_not_answer(self):
         self.f.camera.study.side_effect = RuntimeError("The camera does not answer")
-        self.assertEqual(self.up("X", [10], consent=True), "The camera does not answer. Nothing was stored")
+        self.assertEqual(self.up("X", [10], consent=True), "Nothing was stored. picture 1: The camera does not answer")
 
     def test_the_own_thread_does_the_work(self):
         self.f.reader = lambda q: near(A)
