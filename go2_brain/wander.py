@@ -3103,7 +3103,7 @@ def main():
     ap.add_argument("--rate", type=float, default=10.0, help="control rate, Hz")
     ap.add_argument("--no-camera", action="store_true", help="do not open the RealSense camera (no following)")
     ap.add_argument("--no-cam-obstacles", action="store_true", help="do not use camera points as obstacles")
-    ap.add_argument("--objects", default=os.path.join(HERE, "models", "yolov8n.engine"), help="object model for the names in the app (.engine or .onnx); optional")
+    ap.add_argument("--objects", default=os.path.join(HERE, "models", "objects.engine"), help="object model for the names in the app, made by get_objects.sh; optional")
     ap.add_argument("--model", default=os.path.join(HERE, "models", "yolov8n-pose.engine"),
                     help="YOLOv8-pose model (.engine on the Jetson, .onnx on a PC)")
     ap.add_argument("--follow-dist", type=float, default=1.5, help="distance kept to the person while following, m")

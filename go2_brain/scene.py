@@ -377,23 +377,32 @@ def inside(p, t, more=.05):
 
 # ------------------------------------------------------------ names from the object model
 class Names:
-    """Remembers what the camera called the things at a place. The same name twice before it counts."""
+    """Remembers what the camera called the things at a place. Three looks before the name counts, or two when the model was very sure."""
+    LOOKS = 3
 
     def __init__(self):
         self.list = []
 
-    def add(self, now, kind, x, y, wide=0.0):
-        """wide: how wide it looked, m. Chairs and sofas are told apart by that: the model mixes them up."""
-        sofa = 1 if kind == "sofa" else 0
+    def add(self, now, kind, x, y, wide=0.0, strong=False, cut=False):
+        """strong: a look that counts twice. cut: only a part of it is in the picture. That keeps a name alive, but makes and changes none.
+        wide: how wide it looked, m. Chairs and sofas are told apart by that: the model mixes them up."""
+        k = 2 if strong else 1
+        sofa = k if kind == "sofa" else 0
         kind = "seat" if kind in ("chair", "sofa") else kind
         near = [s for s in self.list if s["k"] == kind and math.hypot(s["x"] - x, s["y"] - y) < (.9 if kind in ("seat", "table") else .6)]
         if near:
             s = min(near, key=lambda q: math.hypot(q["x"] - x, q["y"] - y))
+            if not cut and s["at"] == now and math.hypot(s["x"] - x, s["y"] - y) > .45:
+                near = []                                                  # two chairs side by side in one picture are two things, not two looks
+        if near:
+            if cut or s["at"] == now:
+                s["t"] = now
+                return
             g = 1.0 / min(s["n"] + 1, 8)
-            s.update(x=s["x"] + g * (x - s["x"]), y=s["y"] + g * (y - s["y"]), n=min(s["n"] + 1, 30), t=now, w=max(wide, s["w"] * .98), sofa=s["sofa"] + sofa)
-        else:
-            self.list = (self.list + [dict(k=kind, x=x, y=y, n=1, t=now, w=wide, sofa=sofa)])[-80:]
-        self.list = [s for s in self.list if s["n"] >= 2 or now - s["t"] < 30]
+            s.update(x=s["x"] + g * (x - s["x"]), y=s["y"] + g * (y - s["y"]), n=min(s["n"] + k, 30), t=now, at=now, w=max(wide, s["w"] * .98), sofa=s["sofa"] + sofa)
+        elif not cut:
+            self.list = (self.list + [dict(k=kind, x=x, y=y, n=k, t=now, at=now, w=wide, sofa=sofa)])[-80:]
+        self.list = [s for s in self.list if s["n"] >= self.LOOKS or now - s["t"] < 30]
 
     def fade(self, now, spots):
         """Where he sees something else now, the old name wears off. spots: [(kind, x, y)] of this look, already added."""
@@ -411,12 +420,12 @@ class Names:
 
         def near(t, s):
             return math.hypot(t["x"] - s["x"], t["y"] - s["y"]) < .35 + max(t["l"], t["w"]) / 2
-        for s in sorted((s for s in self.list if s["n"] >= 2), key=lambda q: -q["n"]):
+        for s in sorted((s for s in self.list if s["n"] >= self.LOOKS), key=lambda q: -q["n"]):
             if s["k"] == "animal" and time.monotonic() - s["t"] > 3:       # it walks about
                 continue
             t = min((t for t in things if not t.get("named")), key=lambda q: math.hypot(q["x"] - s["x"], q["y"] - s["y"]), default=None)
             if s["k"] == "seat":
-                s = dict(s, k="sofa" if (t is not None and near(t, s) and max(t["l"], t["w"]) > 1.15) or (t is None or not near(t, s)) and (s["w"] > 1.15 or s["w"] > .8 and s["sofa"] > s["n"] / 2) else "chair", sofa=s["sofa"])
+                s = dict(s, k="sofa" if (t is not None and near(t, s) and max(t["l"], t["w"]) > 1.15 and (s["w"] > 1.15 or s["sofa"] > s["n"] / 3)) or (t is None or not near(t, s)) and (s["w"] > 1.15 or s["w"] > .8 and s["sofa"] > s["n"] / 2) else "chair", sofa=s["sofa"])
             if t is not None and math.hypot(t["x"] - s["x"], t["y"] - s["y"]) < .35 + max(t["l"], t["w"]) / 2 and (t["k"] != "table" or s["k"] in ("table", "chair")):
                 t["named"] = True
                 if t["k"] == "table" and s["k"] == "chair":
@@ -543,10 +552,10 @@ class Scene:
                 self.called = None
             if spots is not None and spots["t"] != self.spot_t:
                 self.spot_t = spots["t"]
-                L = [(k, self.at(spots["pose"] or pose, cam_x + d + SIZE[k][1] / 2, d * math.tan(a)), wide) for k, a, d, wide in spots["list"]]
-                for k, at, wide in L:
-                    self.names.add(now, k, *at, wide)
-                self.names.fade(now, [(k,) + at for k, at, _ in L])
+                L = [(q[0], self.at(spots["pose"] or pose, cam_x + q[2] + SIZE[q[0]][1] / 2, q[2] * math.tan(q[1])), q[3:]) for q in spots["list"]]
+                for k, at, how in sorted(L, key=lambda q: q[2][2]):        # how: wide, strong, cut. The whole ones first
+                    self.names.add(now, k, *at, *how)
+                self.names.fade(now, [(k,) + at for k, at, how in L if not how[2]])
             if now - self.t >= self.EVERY:
                 self.t, r = now, room(grid, pose)
                 if r is not None:

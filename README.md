@@ -204,7 +204,7 @@ Claude labelled the pictures from contact sheets, so a few labels may be wrong. 
 
 Tables, chairs, sofas, plants, screens, bags and fridges stay in the app's map while he looks elsewhere, and after a restart if the map itself was found again
 (`maps/things.json`, 60 things at most). One goes when he saw its place clearly and empty 5 times. People and robots are never stored. The planner does not use it.
-Without an object model (`models/yolov8n.engine` or `.onnx`) only tables and chairs on four thin legs get a name, from the LiDAR.
+Without an object model (`models/objects.engine`) only tables and chairs on four thin legs get a name, from the LiDAR.
 "Clear map" clears the things too; `--fresh-map` puts the old ones into the archive.
 
 ## Speaking to Neo
@@ -246,9 +246,11 @@ Without an object model (`models/yolov8n.engine` or `.onnx`) only tables and cha
   rectangle = legs of a chair or table, people from the depth camera (the LiDAR keeps their place when he turns away), names from an object model. For the picture only: nothing here
   moves the robot, and the planner does not read it. Drag turns, two fingers zoom, the button at the top right shows the whole room. The LiDAR and depth pictures are still at `/classic`.
 - Neo in the app is Unitree's own Go2 model (`phone/go2.bin`, BSD-3) moved by his real joint angles (`rt/lf/lowstate`). 3D engine: three.js, served by the robot, no internet needed.
-- **Names for things** (optional): put `yolov8n.onnx` into `go2_brain/models/`. Faster, on the Jetson:
-  `/usr/src/tensorrt/bin/trtexec --onnx=models/yolov8n.onnx --saveEngine=models/yolov8n.engine --fp16`. It runs once a second, only while somebody looks at the scene.
-  A humanoid robot counts as a person for these models. YOLOv8 is AGPL-3.0: check that before selling this.
+- **Names for things** (optional): YOLO26m, 640 x 384, `spotter.py`. `./get_objects.sh pc` on a PC downloads it from Ultralytics' release page and prepares it, then copy the files it
+  names to `models/` on the Jetson and run `./get_objects.sh` there: it builds `models/objects.engine`, checks that it finds the same as on the PC and says how long a look takes.
+  It looks once a second while somebody has the app open, else every 5 s. Missing or broken file: shapes without names, nothing else changes; the log says so.
+  A name shows after 3 sure looks (2 when very sure). Furniture that the edge of the picture cuts off gives no new name and changes none. People and robots are left to the pose model and `robots.py`.
+  YOLO26 is AGPL-3.0: check that before selling this.
 - STOP repeats until the robot confirms it. Without an answer it says so: then use the remote.
 - **HTTPS** (hold to talk, push messages, full install on Android): `--tls-cert fullchain.pem --tls-key privkey.pem`, then `https://<name>:8443`.
   With Tailscale: `tailscale cert <machine>.<tailnet>.ts.net` makes both files. Keep them outside this folder.

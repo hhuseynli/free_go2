@@ -33,8 +33,8 @@ def main():
             say(False, m, (why + " · " if why else "") + str(e)[:80], need)
     p = lambda *q: os.path.join(HERE, *q)  # noqa: E731
     say(os.path.exists(p("models", "yolov8n-pose.engine")), "pose model", "without it Neo sees no people", True)
-    names = any(os.path.exists(p("models", "yolov8n" + e)) for e in (".engine", ".onnx"))
-    say(names, "object model", "" if names else "the app shows shapes without names: README, The phone app")
+    names = os.path.exists(p("models", "objects.engine"))
+    say(names, "object model", "" if names else "the app shows shapes without names: ./get_objects.sh")
     faces_ok = os.path.exists(p("models", "face_recognition_sface_2021dec.onnx"))
     say(faces_ok, "face models", "" if faces_ok else "python3 faces.py --get-models")
     try:
