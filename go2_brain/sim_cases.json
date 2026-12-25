@@ -385,6 +385,16 @@
    "seed": 6002934,
    "kind": "nasty",
    "note": "Tag 0 not found"
+  },
+  {
+   "seed": 6002832,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002874,
+   "kind": "nasty",
+   "note": "timeout in go/-"
   }
  ]
 }
