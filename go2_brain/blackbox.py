@@ -65,6 +65,9 @@ def frame(ctl, raw, pose, cmd, state, charging, remote):
     disp = ctl.disp.status() if getattr(ctl, "disp", None) is not None else None
     if isinstance(disp, dict):
         d["disp"] = [disp.get("online"), disp.get("phase"), (disp.get("device") or {}).get("uptime_s")]
+    trick = getattr(ctl, "trick", None)
+    if trick is not None and trick.active() and st is not None:
+        d["trick"] = [trick.name, trick.phase, r(getattr(getattr(st, "imu_state", None), "rpy", None))]
     if ctl.trust.fit is not None:
         d["fit"] = round(ctl.trust.fit, 2)
     if dr is not None:
