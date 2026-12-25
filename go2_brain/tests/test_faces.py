@@ -423,6 +423,18 @@ class NewFacesTest(PeopleInTheAppTest):
         self.f.new.met(look_of(A), self.f.book)
         self.assertEqual(self.new(), [])
 
+    def test_two_new_faces_become_one_by_hand(self):
+        for v in (A, B, C):
+            self.f.new.met(look_of(v), self.f.book)
+        c, b, a = [q["id"] for q in self.f.new.all]
+        self.assertIn("forgotten", self.ask(do="same", id=a, **{"with": "x"}))
+        self.assertIn("forgotten", self.ask(do="same", id=a, **{"with": a}))
+        self.assertIsNone(self.ask(do="same", id=a, **{"with": b}))
+        q = next(q for q in self.f.new.all if q["id"] != c)
+        self.assertEqual((len(self.new()), len(q["v"]), q["times"], len(q["photos"])), (2, 6, 2, faces.SHOWN))
+        self.assertIsNone(self.name(q["id"], "Leyla"))
+        self.assertEqual([self.f.book.match(near(v))[0] for v in (A, B, C)], ["Leyla", "Leyla", None])
+
     def test_forgotten_by_time_by_hand_and_when_there_are_too_many(self):
         self.meet(*[near(A) for _ in range(3)])
         self.clock.t += faces.FORGET_S - 60

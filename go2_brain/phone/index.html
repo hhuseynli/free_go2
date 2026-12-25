@@ -72,7 +72,7 @@
   <div id="fList"><p id="fInfo" role="status"></p>
     <section id="fNew" hidden><h2>New faces</h2><p class="mut">Neo forgets a new face after 30 minutes, unless somebody gives it a name.</p><div id="fNewGrid" class="faceg"></div></section>
     <h2>People he knows</h2><p class="mut">Neo greets these people by name. They get no card.</p><div id="fGrid" class="faceg"></div><p class="mut" id="fLearn" hidden></p></div>
-  <div id="fWho" hidden><div id="fWhoPics" class="fpics"></div><p class="mut">Choose the person. Neo adds this face, so that he recognises them better.</p><div id="fWhoGrid" class="faceg"></div></div>
+  <div id="fWho" hidden><div id="fWhoPics" class="fpics"></div><p class="mut" id="fWhoHow"></p><div id="fWhoGrid" class="faceg"></div></div>
   <div id="fBusy" hidden><p id="fWhat" role="status"></p><progress id="fBar" max="1" value="0" aria-label="Progress"></progress><p class="mut" id="fHint"></p><button type="button" class="wide" id="fStop">Cancel</button></div>
   <form id="fForm" hidden autocomplete="off" novalidate>
     <div id="fPics" class="fpics"></div>
@@ -87,6 +87,7 @@
     <button type="button" class="wide" id="fPick">Choose photos</button>
     <button type="button" class="wide" id="fStand">Stand in front of Neo</button>
     <button type="button" class="wide" id="fJoin">This is somebody he knows</button>
+    <button type="button" class="wide" id="fSame">Same person as another new face</button>
     <button type="button" class="wide" id="fUnlearn">Forget what he learned</button>
     <button type="button" class="wide warn" id="fRemove">Remove</button>
     <input id="fFile" type="file" accept="image/*" multiple hidden>

@@ -1808,6 +1808,8 @@ class Controller:
         if do == "forget":
             f.new.forget(str(body.get("id")))
             return None
+        if do == "same":                                            # two new faces are one person: still nobody's name, nothing is stored
+            return f.new.merge(str(body.get("id")), str(body.get("with")))
         if do == "remove":
             if not f.book.delete(name):
                 return "He does not know %s" % name

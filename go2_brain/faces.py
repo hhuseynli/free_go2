@@ -261,6 +261,22 @@ class Strangers:
         self.tidy()
         return next((c for c in self.all if c["id"] == cid), None)
 
+    def merge(self, cid, other):
+        """Two new faces are one person, somebody in the app says. -> error or None"""
+        with self.lock:
+            a, b = self.get(cid), self.get(other)
+            if a is None or b is None or a is b:
+                return "Neo has forgotten one of these faces by now"
+            self._changed([self._one(a, b)] + [q for q in self.all if q is not a and q is not b])
+
+    @staticmethod
+    def _one(a, b):
+        """Two candidates -> one, with the pictures of both in turn."""
+        a, b = sorted((a, b), key=lambda c: -c["t"])
+        n = SETS - min(len(b["v"]), SETS // 2)                   # room for both
+        return dict(a, v=np.concatenate([a["v"][:n], b["v"][:SETS - len(a["v"][:n])]]), times=a["times"] + b["times"],
+                    photos=sorted(a["photos"] + b["photos"], key=lambda q: -q[0])[:SHOWN])
+
     def list(self):
         """For the page. Never the numbers."""
         self.tidy()

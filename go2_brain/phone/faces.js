@@ -41,14 +41,27 @@ function drawNew() {
     guest = null; form = picking = false; $("fPics").textContent = $("fWhoPics").textContent = ""; text($("fInfo"), "Neo does not keep this face any more");
   }
 }
-function drawWho() {                                     // the people he knows, to say who a new face is
-  const box = $("fWhoGrid"), key = String(folk.rev);
-  if (!picking || box.dataset.key === key) return;
+function drawWho() {                                     // to say who a new face is: the people he knows, or (picking "new") the other new faces
+  const box = $("fWhoGrid"), key = picking === "new" ? "new " + guest?.id + fresh?.rev : String(folk.rev);
+  if (!picking || !guest || box.dataset.key === key) return;
   box.dataset.key = key; box.textContent = "";
+  text($("fWhoHow"), picking === "new" ? "Choose the same person. Neo then keeps both as one new face." : "Choose the person. Neo adds this face, so that he recognises them better.");
+  if (picking === "new") {
+    for (const p of fresh ? fresh.new.filter(p => p.id !== guest.id) : []) {
+      const b = el("button"); b.type = "button"; b.setAttribute("aria-label", "The same person as the face seen " + ago(p)); b.onclick = () => same(p.id);
+      b.append(p.photos.length ? face(p.photos[0]) : el("i", "?"), el("b", ago(p)), el("small", "Seen " + often(p))); box.append(b);
+    }
+    return;
+  }
   for (const p of folk.people) {
     const b = el("button"), n = p.name; b.type = "button"; b.setAttribute("aria-label", "This is " + n); b.onclick = () => join(n);
     b.append(p.photos.length ? face(p.photos[0]) : el("i", [...n][0]), el("b", n), el("small", p.note)); box.append(b);
   }
+}
+async function same(id) {
+  const g = guest; if (!g) return;
+  picking = false; pageParts();
+  if (await send({ do: "same", id: g.id, with: id })) { guest = null; form = false; $("fPics").textContent = ""; text($("fInfo"), "Now one new face"); buzz(40); pageParts(); people(); }
 }
 function join(n) {
   const g = guest; if (!g) return;
@@ -102,7 +115,7 @@ function personForm(p, g = null) {                       // null: somebody new. 
   editing = p; guest = g; form = true; picking = false; problem(""); text($("fInfo"), "");
   $("fName").value = p ? p.name : ""; $("fCall").value = p ? p.call : ""; $("fNote").value = p ? p.note : ""; $("fOk").checked = $("fPhoto").checked = false;
   $("fPics").textContent = ""; if (p || g) $("fPics").append(...(p || g).photos.map(face));
-  $("fOkRow").hidden = !!p; $("fStand").hidden = !!(p || g); $("fPick").hidden = !!g; $("fSave").hidden = $("fRemove").hidden = !(p || g); text($("fRemove"), g ? "Forget" : "Remove"); $("fPhotoRow").hidden = !!(p && p.photos.length); $("fJoin").hidden = !g || !folk.people.length; $("fUnlearn").hidden = !(p && p.learned);
+  $("fOkRow").hidden = !!p; $("fStand").hidden = !!(p || g); $("fPick").hidden = !!g; $("fSave").hidden = $("fRemove").hidden = !(p || g); text($("fRemove"), g ? "Forget" : "Remove"); $("fPhotoRow").hidden = !!(p && p.photos.length); $("fJoin").hidden = !g || !folk.people.length; $("fSame").hidden = !g || !fresh || fresh.new.length < 2; $("fUnlearn").hidden = !(p && p.learned);
   $("fPick").classList.toggle("main", !p); text($("fPick"), p ? "Add photos" : "Choose photos");
   text($("fHow"), g ? "Without a name and a yes in writing he forgets this face." : (p ? "Agreed " + p.consent + ". " : "") + "Best are 3 to " + PICS + " photos with only this person, the face from the front." + (p ? "" : " Or the person stands 1 to 1.5 m in front of Neo’s nose."));
   pageParts(); $("faces").scrollTop = 0;
@@ -162,7 +175,8 @@ $("fRemove").onclick = async () => {
   const n = editing.name;
   ask("Remove " + n + "? Neo forgets the face, the photos and the greeting.", "Remove", async () => { if (await send({ do: "remove", name: n })) { form = false; text($("fInfo"), n + " was removed"); pageParts(); people(); } });
 };
-$("fJoin").onclick = () => { problem(""); picking = true; $("fWhoPics").textContent = ""; $("fWhoPics").append(...(guest.photos || []).map(face)); drawWho(); pageParts(); $("faces").scrollTop = 0; };
+const choose = what => { problem(""); picking = what; $("fWhoPics").textContent = ""; $("fWhoPics").append(...(guest.photos || []).map(face)); drawWho(); pageParts(); $("faces").scrollTop = 0; };
+$("fJoin").onclick = () => choose(true); $("fSame").onclick = () => choose("new");
 $("fUnlearn").onclick = () => {
   const n = editing.name;
   ask("Forget what Neo learned about " + n + "? What was given at the start stays. What he learned by himself and new faces added to " + n + " go.", "Forget", async () => { if (await send({ do: "unlearn", name: n })) { form = false; text($("fInfo"), "Neo knows " + n + " only from the start again"); pageParts(); people(); } });
