@@ -203,27 +203,6 @@ class Homing:
         return [p for p in (self.pad.spot(*q) for q in c)
                 if all(math.hypot(p[0] - t[0], p[1] - t[1]) > 0.4 for t in self.tried)]
 
-    def _near(self):
-        """No place in front of the pad is free on the map (it was drawn crooked, or somebody left something there): as near
-        to it as it gets, on the side where the tag can be seen and not behind a wall. From there he sees what is really there."""
-        g = self.grid
-        i, j = g.cell(*self.pad.pose[:2])
-        n = int(3.5 / RES)
-        a, b = max(i - n, 0), max(j - n, 0)
-        w = slice(a, i + n), slice(b, j + n)
-        free = np.pad((~g.occupied()[w]).astype(np.uint8), 1, "constant")
-        open_ = (cv2.distanceTransform(free, cv2.DIST_L2, 5)[1:-1, 1:-1] * RES >= HALF_W) & g.known[w]
-        room = cv2.connectedComponents(open_.astype(np.uint8), connectivity=4)[1]
-        k = int(0.4 / RES)
-        pad = set(np.unique(room[max(i - a - k, 0):i - a + k + 1, max(j - b - k, 0):j - b + k + 1])) - {0}
-
-        def same(p):
-            u, v = g.cell(*p)
-            return 0 <= u - a < room.shape[0] and 0 <= v - b < room.shape[1] and room[u - a, v - b] in pad
-        c = sorted(((d * math.cos(t), d * math.sin(t)) for d in np.arange(1.0, 3.1, .25) for t in np.radians(np.arange(-60, 61, 12))),
-                   key=lambda p: abs(p[0] - self.BACK[0]) + abs(p[1]))
-        return [p for p in (self.pad.spot(*q) for q in c) if same(p) and all(math.hypot(p[0] - t[0], p[1] - t[1]) > 0.4 for t in self.tried)]
-
     def _explore(self, why, now):
         if self.explores >= self.EXPLORES:
             return self._wait(why, now)
@@ -319,9 +298,6 @@ class Homing:
             if now - self.plan_t >= self.REPLAN_S:
                 self.plan_t = now
                 self.path = route(self.grid, pose, self._spots(), now, self.shut)
-                if not self.path:
-                    near = self._near()
-                    self.path = route(self.grid, pose, near, now, self.shut) if near else []
             if self._in_front(view, pose):
                 self.gw.reset()
                 self._enter("face", now)
