@@ -13,7 +13,9 @@ from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 
+import gestures
 import tricks
+import wander
 from tests.test_neo import Base
 
 ON = {"upright": -1.35, "handstand": 1.3}            # how far he leans on two legs, rad
@@ -402,7 +404,7 @@ class StrollTest(TrickBase):
             self.go(ctl, 1.)
             ctl.auto = True
             ctl.tricks.seen_t = ctl.tricks.cross_t = 0.
-            self.go(ctl, 10., lambda: "crossstep" in self.names())
+            self.go(ctl, 20., lambda: "crossstep" in self.names())
             self.assertIn("crossstep", self.names())
             self.go(ctl, 1.)
             self.assertEqual(ctl.trick.phase, "on")
@@ -427,6 +429,260 @@ class StrollTest(TrickBase):
         ctl.tricks.pick = lambda *a: (ctl.api("/api/stop", {}), real(*a))[1]
         self.go(ctl, 10.)
         self.assertEqual((self.did, ctl.state), ([], "STOPPED"))
+
+
+class PounceTest(TrickBase):
+    def someone(self, dist=3.2, **on):
+        ctl, r = self.dog()
+        ctl.trick_set.save(tried=list(tricks.TRY.values()), **(on or dict(pounce=True)))
+        p = patch.object(tricks, "way_ahead", Mock(return_value=True))
+        self.ahead = p.start()
+        self.addCleanup(p.stop)
+        self.persons, self.open, look = [(0., dist, 0)], True, ctl.cam.latest
+
+        def latest():
+            snap, age = look()
+            t = math.floor(self.clock.t * 5) / 5
+            return dict(snap, hands=dict(t=t, left=False, right=False, swing={}, open=self.open)), age
+        ctl.cam.latest = latest
+        self.go(ctl, 1.)
+        ctl.auto = True
+        return ctl, r
+
+    def test_leaps_to_two_open_hands(self):
+        ctl, r = self.someone()
+        self.go(ctl, 1.)
+        self.assertEqual(self.did, [])
+        self.go(ctl, 5., lambda: self.did)
+        self.assertEqual(self.names(), ["pounce"])
+        self.persons = [(0., 1.9, 0)]                                    # closer than before: that is the leap
+        self.go(ctl, 8., lambda: not ctl._tricking())
+        self.assertEqual((self.names(), ctl.trick_note), (["pounce", "balancestand"], "Went well"))
+        self.open = False
+        n = self.names().count("pounce")
+        self.open = True
+        self.go(ctl, 6.)
+        self.assertEqual(self.names().count("pounce"), n)                # not again and again
+
+    def test_a_bow_when_a_leap_is_not_possible(self):
+        cases = {"person": lambda c, r: setattr(self, "persons", [(0., 2.8, 0)]), "second person": lambda c, r: setattr(self, "persons", [(0., 3.2, 0), (.9, 2.5, 0)]),
+                 "lane": lambda c, r: setattr(self.ahead, "return_value", False), "battery": lambda c, r: setattr(r, "battery", 45),
+                 "legs": lambda c, r: r.heats.__setitem__(1, 44), "not tried": lambda c, r: c.trick_set.save(on=True, tried=[]), "off": lambda c, r: c.trick_set.save(on=True, pounce=False)}
+        for name, how in cases.items():
+            ctl, r = self.someone(pounce=True)
+            how(ctl, r)
+            self.go(ctl, 4.)
+            self.assertNotIn("pounce", self.names(), name)
+            pitch = [c[0][1] for c in r.body.call_args_list]
+            self.assertTrue(pitch and max(pitch) == .30, (name, pitch))
+            self.go(ctl, 3.)
+            self.assertEqual(r.body.call_args[0][0], 0., name)
+
+    def test_nothing_with_both_off_or_hands_down(self):
+        for how in ("off", "down"):
+            ctl, r = self.someone(**({"on": False} if how == "off" else {}))
+            self.open = how == "off"
+            ctl._meets = lambda *a: False
+            self.go(ctl, 5.)
+            self.assertEqual((self.did, [c for c in r.body.call_args_list if c[0][1] == .30]), ([], []), how)
+
+    def test_stop_before_the_leap(self):
+        ctl, r = self.someone()
+        self.go(ctl, 5., lambda: ctl._tricking())
+        ctl.api("/api/stop", {})
+        self.go(ctl, 6.)
+        self.assertEqual((self.did, ctl.state), ([], "STOPPED"))
+
+    def test_try_from_the_app(self):
+        ctl, r = self.dog()
+        self.go(ctl, 1.)
+        with patch.object(tricks, "way_ahead", Mock(return_value=False)):
+            ctl.api("/api/tricks", {"try": "pounce"})
+            self.go(ctl, 5.)
+        self.assertEqual((self.did, ctl.trick_note), ([], "Not done: less than 2.5 m free in front of him"))
+        self.assertFalse(ctl.api("/api/tricks", {"pounce": True})["ok"])
+        with patch.object(tricks, "way_ahead", Mock(return_value=True)):
+            ctl.api("/api/tricks", {"try": "pounce"})
+            self.go(ctl, 10.)
+        self.assertEqual((self.names(), ctl.trick_set.tried), (["pounce", "balancestand"], [tricks.POUNCE]))
+        self.assertTrue(ctl.api("/api/tricks", {"pounce": True})["ok"])
+        self.assertEqual((ctl.trick_set.pounce, ctl.trick_set.legs, ctl.trick_set.gaits), (True, False, False))
+        self.assertFalse(ctl.api("/api/tricks", {"gaits": True})["ok"])         # each needs its own try
+
+
+class GaitTest(TrickBase):
+    def lively(self, level=.75, tried=(tricks.BOUND,)):
+        ctl, r = self.dog()
+        ctl._room = lambda: 2.5
+        ctl.mood = Mock(wraps=ctl.mood)
+        ctl.mood.name = "calm"
+        ctl.mood.level = level
+        ctl.trick_set.save(gaits=True, tried=list(tried))
+        self.go(ctl, 1.)
+        ctl.auto = True
+        return ctl, r
+
+    def test_by_excitement(self):
+        everything = list(tricks.GROUPS["gaits"])
+        for level, tried, on in ((.2, everything, None), (.5, everything, "classic"), (.75, everything, "bound"), (.95, everything, "jump"), (.95, [tricks.BOUND], "bound"), (.5, [tricks.BOUND], None)):
+            ctl, r = self.lively(level, tried)
+            self.go(ctl, 12.)
+            self.assertEqual(self.names()[:1], [on] if on else [], (level, tried))
+
+    def test_back_to_normal(self):
+        def state(c, r):
+            c.api("/api/joy", {"vx": .5})
+        cases = {"calm": lambda c, r: setattr(c.mood, "level", .5), "battery": lambda c, r: setattr(r, "battery", 49), "warm": lambda c, r: r.heats.__setitem__(1, 49),
+                 "person": lambda c, r: setattr(self, "persons", [(0., 1.9, 0)]), "room": lambda c, r: setattr(c, "_room", lambda: 1.9), "charger": lambda c, r: setattr(c.pad, "pose", (r.x + 1., r.y, 0.)),
+                 "card": lambda c, r: setattr(c, "disp", Mock(status=lambda: {"phase": "wait"})), "joystick": state, "remote": lambda c, r: setattr(r, "remote", True),
+                 "camera": lambda c, r: setattr(self, "cam_age", 2.), "lidar": lambda c, r: setattr(r, "lidar_points_base", lambda **k: None), "home": lambda c, r: c._go_home(),
+                 "too fast": lambda c, r: setattr(r, "velocity", lambda: (1.2, 0., 0.)), "switch": lambda c, r: c.api("/api/tricks", {"gaits": False}), "auto": lambda c, r: c.api("/api/auto", {"on": False})}
+        for name, how in cases.items():
+            ctl, r = self.lively()
+            self.go(ctl, 15., lambda: ctl.gait.now)
+            self.assertEqual((ctl.gait.now, self.names()), (tricks.BOUND, ["bound"]), name)
+            self.go(ctl, .5)
+            r.move = Mock(side_effect=r.move)
+            how(ctl, r)
+            self.go(ctl, .2)
+            self.assertIsNone(ctl.gait.now, name)
+            if name not in ("home", "auto"):                             # those two stop him: robot_io.stop() ends every mode, see PartsTest
+                self.assertIn("bound_off", self.names(), name)
+            if name == "calm":
+                r.move.reset_mock()
+                self.go(ctl, .6)
+                r.move.assert_not_called()                               # a moment to change
+                self.go(ctl, 9.)
+                r.move.assert_called()
+
+    def test_stop(self):
+        ctl, r = self.lively()
+        self.go(ctl, 15., lambda: ctl.gait.now)
+        n = []
+        r.stop = lambda: n.append(1)
+        ctl.api("/api/stop", {})
+        self.assertEqual((n, ctl.gait.now), ([1], None))
+        self.go(ctl, 5.)
+        self.assertEqual(self.names().count("bound"), 1)
+
+    def test_every_speed_is_checked(self):
+        ctl, r = self.lively()
+        seen, real = [], wander.check_cmd
+
+        def check(*a, **k):
+            seen.append(real(*a, **k)[0])
+            return real(*a, **k)
+        move = r.move
+
+        def moving(*c):
+            self.assertIn(tuple(c), [tuple(q) for q in seen[-1:]])
+            return move(*c)
+        r.move = moving
+        with patch.object(wander, "check_cmd", check):
+            self.go(ctl, 25.)
+        self.assertEqual(self.names()[:1], ["bound"])
+
+    def test_try_walks_a_few_steps(self):
+        ctl, r = self.dog()
+        ctl._room = lambda: 2.5
+        self.go(ctl, 1.)
+        x = r.x, r.y
+        with patch.object(tricks, "way_ahead", Mock(return_value=True)):
+            self.assertTrue(ctl.api("/api/tricks", {"try": "jump"})["ok"])
+            self.go(ctl, 15.)
+        self.assertEqual((self.names(), ctl.trick_note, ctl.trick_set.tried), (["jump", "jump_off", "balancestand"], "Went well", [tricks.JUMP]))
+        d = math.hypot(r.x - x[0], r.y - x[1])
+        self.assertTrue(.4 < d < 1.6, d)              # check_cmd slows him down in the small room
+
+
+class SitTest(TrickBase):
+    def meeting(self, answer="unclear", dist=1.3, on=True):
+        ctl, r = self.dog()
+        ctl.trick_set.save(sit=on)
+        ctl._paw_free = lambda *a: False
+        ctl.faces = Mock()
+        ctl.faces.book.people = {}
+        ctl.faces.answer.side_effect = lambda: self.answer
+        ctl.faces.like = None
+        self.answer, self.persons = answer, [(0., dist, 0)]
+        self.go(ctl, .5)
+        ctl.auto = True
+        return ctl, r
+
+    def test_sits_looks_and_gets_up(self):
+        ctl, r = self.meeting()
+        self.go(ctl, 10., lambda: self.did)
+        t0 = self.clock.t
+        self.go(ctl, 3.)
+        self.assertEqual((self.names(), ctl.state), (["sitdown"], "GREET"))
+        self.go(ctl, 3.)
+        self.assertGreaterEqual(ctl.faces.ask.call_count, 3)
+        r.move = Mock()
+        self.go(ctl, 10., lambda: ctl.sit is None)
+        self.assertEqual(self.names(), ["sitdown", "situp", "balancestand"])
+        self.assertLessEqual(self.did[1][0] - t0, 8.1)
+        r.move.assert_not_called()
+        self.go(ctl, 20., lambda: ctl.greet.phase == "done")             # the greeting goes on, and he sits only once
+        self.assertEqual((ctl.greet.phase, len(self.did)), ("done", 3))
+
+    def test_up_as_soon_as_he_knows(self):
+        ctl, r = self.meeting()
+        self.go(ctl, 10., lambda: self.did)
+        self.answer = ("known", "Leyla")
+        self.go(ctl, 2.3)
+        self.assertEqual(self.names(), ["sitdown", "situp"])
+        self.go(ctl, 8.)
+        self.assertEqual(ctl.greet.name, "Leyla")
+
+    def test_not_for_everybody(self):
+        for name, kw in (("off", dict(on=False)), ("far", dict(dist=2.2)), ("near", dict(dist=.7)), ("known", dict(answer=("known", "Leyla"))), ("new", dict(answer="new"))):
+            ctl, r = self.meeting(**kw)
+            self.go(ctl, 12.)
+            self.assertNotIn("sitdown", self.names(), name)
+        ctl, r = self.meeting()
+        self.persons = [(0., 1.3, 0), (.4, 1.6, 0)]
+        self.go(ctl, 12.)
+        self.assertNotIn("sitdown", self.names())
+
+    def test_too_close(self):
+        ctl, r = self.meeting()
+        self.go(ctl, 10., lambda: self.did)
+        self.persons = [(0., .45, 0)]
+        self.go(ctl, .2)
+        self.assertEqual(self.names(), ["sitdown", "situp"])
+
+    def test_stop_and_remote(self):
+        for how in ("stop", "remote"):
+            ctl, r = self.meeting()
+            self.go(ctl, 10., lambda: self.did)
+            self.go(ctl, 1.)
+            if how == "stop":
+                ctl.api("/api/stop", {})
+            else:
+                r.remote = True
+            self.go(ctl, 12.)
+            self.assertEqual((self.names(), ctl.sit, ctl.sat), (["sitdown"], None, True), how)         # no motion after that
+            self.persons = []
+            if how == "stop":
+                self.assertFalse(ctl.api("/api/action", {"name": "hello"})["ok"])
+                self.assertFalse(ctl.api("/api/party", {"on": True})["ok"])
+                ctl.api("/api/auto", {"on": True})
+            else:
+                r.remote = False
+            r.move = Mock(side_effect=r.move)
+            self.go(ctl, 2.5)
+            self.assertEqual(self.names(), ["sitdown", "situp"], how)
+            r.move.assert_not_called()
+            self.go(ctl, 1.)
+            self.assertEqual(self.names(), ["sitdown", "situp", "balancestand"], how)
+            self.assertFalse(ctl.sat)
+
+    def test_lying_low_while_he_sits_is_no_nap(self):
+        ctl, r = self.meeting()
+        self.go(ctl, 10., lambda: self.did)
+        r.state.body_height = .15                                        # nobody knows what he reports while sitting
+        self.go(ctl, 3.)
+        self.assertEqual((self.names(), ctl.state, ctl.rest), (["sitdown"], "GREET", None))
 
 
 def robot():
@@ -501,6 +757,62 @@ class PartsTest(unittest.TestCase):
                 io.stop()
             self.assertEqual([c[0][0] for c in fn.call_args_list], [True, False, False])
 
+    def test_every_stop_ends_a_gait(self):
+        for name, call in (("classic", "ClassicWalk"), ("bound", "FreeBound"), ("jump", "FreeJump")):
+            io = robot()
+            fn = getattr(io.sport, call)
+            io.action(name)
+            fn.side_effect = [3203, 0]
+            for _ in range(3):
+                io.stop()
+            self.assertEqual([c[0][0] for c in fn.call_args_list], [True, False, False], name)
+        io.action("bound")
+        io.action("upright")                                             # never two at once
+        self.assertEqual(([c[0][0] for c in io.sport.FreeBound.call_args_list], io.mode_on), ([True, False], "upright"))
+        self.assertEqual((io.action("dance2"), io.action("pounce")), (0, 0))
+        io.sport.Dance2.assert_called_once_with()
+        io.sport.FrontPounce.assert_called_once_with()
+
+    def arms(self, *elbows_wrists):
+        """(elbow, wrist) of the left and the right side of the picture, from the shoulder on, in shoulder widths, outwards and down."""
+        k = np.zeros((17, 3))
+        k[:, 2] = .9
+        k[0, :2] = 320, 200
+        for side, i, (e, w) in ((-1, 1, elbows_wrists[0]), (1, 0, elbows_wrists[1])):
+            k[5 + i, :2] = 320 + side * 30, 250
+            k[7 + i, :2] = 320 + side * (30 + 60 * e[0]), 250 + 60 * e[1]
+            k[9 + i, :2] = 320 + side * (30 + 60 * w[0]), 250 + 60 * w[1]
+        return gestures.read({"kp": k}, 1.)
+
+    def test_two_open_hands(self):
+        forward, aside = ((.15, .8), (.25, .75)), ((.6, .3), (1.2, .4))
+        hanging, hips, crossed, phone, up = ((.1, .9), (.05, 1.6)), ((.5, .8), (.0, 1.2)), ((.1, .8), (-.8, .7)), ((.1, .8), (-.4, .6)), ((.4, -.5), (.4, -1.2))
+        for name, a, b, want in (("forward", forward, forward, True), ("aside", aside, aside, True), ("both ways", forward, aside, True), ("hanging", hanging, hanging, False),
+                                 ("one", forward, hanging, False), ("hips", hips, hips, False), ("crossed", crossed, crossed, False), ("phone", phone, phone, False), ("up", up, up, False), ("one up", forward, up, False)):
+            self.assertEqual(self.arms(a, b)["open"], want, name)
+
+    def test_held_for_a_second(self):
+        o = gestures.Open()
+        def look(t, **kw):
+            return o.look(t, dict(dict(t=t, left=False, right=False, open=True), **kw))
+        self.assertFalse(look(0.) or look(.4) or look(.8))
+        self.assertTrue(look(1.))
+        self.assertTrue(look(1.2, open=False))                           # one odd picture
+        self.assertFalse(look(1.4, left=True))                           # up: a greeting
+        self.assertFalse(look(1.6) or look(2.) or o.look(2.7, None) or look(2.9))
+
+    def test_way_ahead(self):
+        view = SimpleNamespace(dist_at=lambda x, y: np.full(np.shape(x), 1.), known_at=lambda x, y: np.ones(np.shape(x), bool))
+        def free(x=9., y=0., z=.2, n=5):
+            return tricks.way_ahead(view, (0., 0., 0.), np.array([[x, y, z]] * n, np.float32), -.32, .4)
+        self.assertTrue(free())
+        self.assertFalse(free(2.8) or free(1., .4))
+        self.assertTrue(free(3.) and free(1., .6) and free(2., z=-.32))
+        view.known_at = lambda x, y: x < 1.
+        self.assertFalse(free())
+        view.known_at, view.dist_at = lambda x, y: np.ones(np.shape(x), bool), lambda x, y: np.where(x > 2., 0., 1.)
+        self.assertFalse(free())
+
     def test_it_ends_also_when_the_program_hangs(self):
         io = robot()
         io.LEGS_MAX_S = .1
@@ -512,7 +824,7 @@ class PartsTest(unittest.TestCase):
         io = robot()
         del io.sport.WalkUpright
         self.assertEqual(io.action("upright"), -1)
-        self.assertIsNone(io.on_legs)
+        self.assertIsNone(io.mode_on)
 
 
 if __name__ == "__main__":

@@ -68,6 +68,9 @@ def frame(ctl, raw, pose, cmd, state, charging, remote):
     trick = getattr(ctl, "trick", None)
     if trick is not None and trick.active() and st is not None:
         d["trick"] = [trick.name, trick.phase, r(getattr(getattr(st, "imu_state", None), "rpy", None))]
+    gait = getattr(getattr(ctl, "gait", None), "now", None)
+    if gait is not None:
+        d["gait"] = gait
     if ctl.trust.fit is not None:
         d["fit"] = round(ctl.trust.fit, 2)
     if dr is not None:

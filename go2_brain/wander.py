@@ -106,6 +106,7 @@ ACTIONS = {
 TRICKS = ("hello", "stretch", "heart", "dance")       # the body leaves its normal pose
 DANCE_ROOM = 0.8       # m, robot centre to the nearest obstacle
 TRICKING = "He is doing a trick. Press STOP first"
+SITTING = "He is sitting. Stand him up first"
 CROSS_ROOM, CROSS_AWAY = 0.6, 0.35      # m: the cross step ends when something is this close, or when he has wandered this far off
 UNDOCK_SOC = 90        # %, then it leaves the charger and goes on wandering
 VOICE = {              # command -> (request path, body)
@@ -193,6 +194,10 @@ class Controller:
         self.trick_set = tricks.Switches(None if getattr(args, "sim", False) else tricks.PATH)
         self.tricks = tricks.Chooser(now)  # which one next, on a stroll
         self.trick, self.trick_gen = None, 0       # tricks.Trick: a cross step by himself or a stand on two legs, until he is back on four
+        self.gait = tricks.Gait()          # the gait he strolls in now, when it is not the normal one
+        self.open_hands, self.bow_t = gestures.Open(), -1e9      # two hands held out towards him; when he answered that last
+        self.sit, self.sat = None, False   # greet.Sit while he sits to see a face; he was left sitting (STOP, remote)
+        self.balance_t = None              # (when, gen): balance stand after he got up
         self.trick_at, self.trick_note = None, ""  # where it began; what became of the last one, for the app
         self.raw_pts = None
         self.play_want = -1e9              # asked to play: until then he looks for the person
@@ -410,9 +415,16 @@ class Controller:
             self._home_cancel("remote" if remote else "joystick" if joy_on else "panel action")
 
         gr = self.greet
-        if gr is not None and gr.active() and (remote or joy_on or busy or lying or not auto or gen != self.greet_gen
+        if gr is not None and gr.active() and (remote or joy_on or busy or lying and self.sit is None or not auto or gen != self.greet_gen
                                                or now < self.hold_until):
             self._greet_end(now, remote=remote)
+        if self.sat and not remote and not busy and (auto or joy_on or track):
+            busy, busy_name = self._get_up(gen, now), "Getting up"
+        if self.balance_t is not None and now >= self.balance_t[0]:
+            (_, g), self.balance_t = self.balance_t, None
+            with self.cmd_lock:
+                if g == self.gen and not remote:
+                    self.robot.action("balancestand")
         self._rest_check(auto, lying, remote, joy_on, charging, dr_docked=self.dockrun is not None and self.dockrun.phase == "docked", st=st, now=now)
         meeting = getattr(a, "greet", False) and auto and self.rest is None and not lying and not remote and not self.home_wanted
         pl = self.play
@@ -430,7 +442,7 @@ class Controller:
         sh = self.show
         if sh is not None and sh.active() and (remote or joy_on or gen != self.show_gen or now < self.hold_until
                                                or self.home is not None and self.home.active()
-                                               or cam_snap is not None and sh.name != "party" and cam_snap.get("persons")):
+                                               or cam_snap is not None and not getattr(sh, "asked", False) and sh.name != "party" and cam_snap.get("persons")):
             busy = self._show_end(remote, stopped=gen != self.show_gen, now=now) or busy
             busy_name = self.busy_name
         cm = self.come
@@ -460,6 +472,8 @@ class Controller:
         elif self._tricking():                                   # before the joystick and everything else: on two legs no Move
             state, info = "TRICK", self.trick.info()
             cmd = "stop" if self.trick.phase == "check" else None
+            if self.trick.phase == "on" and self.trick.kind.walk and view is not None:                # a try of a gait: a few steps
+                cmd, notes = check_cmd(view, pose, (self.trick.kind.walk, 0.0, 0.0), obs.xy)
         elif busy:
             state, info = "ACTION", busy_name + " in progress"
         elif joy_on:
@@ -501,9 +515,12 @@ class Controller:
             self._play_step(pl, cam_snap, gen, now)
         elif now < self.play_want and not lying and self._play_start(self._partner(cam_snap), now, asked=True):
             state, cmd, info = "PLAY", "stop", self.play.info
+        elif meeting and now >= resume_at and view is not None and obs.has_lidar and self._hands_out(cam_snap, obs, now):
+            state, cmd = "TRICK", "stop"
+            info = self.trick.info() if self._tricking() else "Play bow"
         elif meeting and now >= resume_at and view is not None and obs.has_lidar and self._waves(cam_snap, now):
             state, cmd, info = "PLAY", "stop", self.play.info
-        elif meeting and now >= resume_at and view is not None and obs.has_lidar and not self.hail.maybe(now) and self._meets(cam_snap, now):
+        elif meeting and now >= resume_at and view is not None and obs.has_lidar and not self.hail.maybe(now) and not self._hands_coming(now) and self._meets(cam_snap, now):
             state, cmd, info = "GREET", "stop", self.greet.info
         elif track and now >= resume_at:
             if lying or (a.need_panel and not panel_ok) or cam_snap is None:
@@ -588,6 +605,7 @@ class Controller:
         if view is None and (state != "WANDER" or now < self.pause_until):
             self.wanderer.observe(obs, pose, now)  # collect trail/memory while driving by hand too (old planner)
 
+        cmd = self._walk_style(cmd, state, cam_snap, obs, now)
         if isinstance(cmd, tuple) and max(abs(c) for c in cmd) < 1e-3:
             cmd = "stop"
         self.gw.sent = cmd if isinstance(cmd, tuple) else (0.0, 0.0, 0.0)
@@ -1016,6 +1034,8 @@ class Controller:
             if not self.args.dry_run:
                 self.robot.stop()
             self.leaned = False
+            if self.gait.now is not None:                        # robot.stop() ends every gait too
+                self.gait.now, self.gait.off_t = None, time.monotonic()
         self.moving = False
 
     def _update_status(self, now, state, info, notes, cmd, obs, remote, sport_mode, resume_at, cam_snap=None):
@@ -1379,7 +1399,7 @@ class Controller:
         dr = self.dockrun
         docking = dr is not None and dr.active()
         sank = (lying and not self.was_lying and not remote and not busy and not docking and self.rest is None and now - self.last_remote > 5.0
-                and now - self.down_t > 8.0 and not (self.show is not None and self.show.active()) and not self._tricking())
+                and now - self.down_t > 8.0 and not (self.show is not None and self.show.active()) and not self._tricking() and self.sit is None and not self.sat)
         self.was_lying = lying
         err = self.robot.faults() if hasattr(self.robot, "faults") else None
         winding = isinstance(err, tuple) and isinstance(err[0], list) and any(isinstance(c, int) and c & 0x10 for c in err[0])       # the Go2 itself says so (motor error 0x10)
@@ -1442,7 +1462,7 @@ class Controller:
             return
         self.life.until = now + random.uniform(*life.SECONDS[kind])
         self.life.nap_t = self.life.until if kind == life.NAP else self.life.nap_t
-        self.rest = life.Rest(kind, now, self.life.until)
+        self.rest, self.sat = life.Rest(kind, now, self.life.until), False
         self._bark("yawn" if kind == life.NAP else "sit")
 
     def _rest_check(self, auto, lying, remote, joy_on, charging, dr_docked, st, now):
@@ -1452,7 +1472,7 @@ class Controller:
             self.rest.until = now + 3.0                          # somebody took it: after that it gets up again
         elif (self.rest is None and auto and lying and getattr(self.args, "life", False) and charging is False and not dr_docked
               and not remote and not joy_on and now - self.last_remote > 3.0 and now >= self.busy_until and not self.args.dry_run
-              and not (self.dockrun is not None and self.dockrun.active()) and not (self.show is not None and self.show.active()) and not self._tricking()
+              and not (self.dockrun is not None and self.dockrun.active()) and not (self.show is not None and self.show.active()) and not self._tricking() and self.sit is None and not self.sat
               and st is not None and max(abs(float(st.imu_state.rpy[0])), abs(float(st.imu_state.rpy[1]))) < 0.5):
             self.rest = life.Rest(life.NAP, now, now)            # it lies on the floor and should live: get up
 
@@ -1576,7 +1596,7 @@ class Controller:
         def may(k):
             return (self._no_trick(k, cam_snap, True, obs, now) is None if k in tricks.KINDS
                     else self.heat.state == "ok" and self._room() >= DANCE_ROOM and not self.args.dry_run)
-        k = c.pick(now, self.trick_set.tried if self.trick_set.legs else [], may)
+        k = c.pick(now, self.trick_set.may("legs") if self.trick_set.legs else [], may)
         if k is None:
             return False
         if k in tricks.SMALL:
@@ -1586,8 +1606,8 @@ class Controller:
         return True
 
     def _try_trick(self, name):
-        """The buttons in the app: each stand once, somebody watches. -> error or None. The conditions are checked in step()."""
-        now, k = time.monotonic(), tricks.LEGS.get(name)
+        """The buttons in the app: each big one once, somebody watches. -> error or None. The conditions are checked in step()."""
+        now, k = time.monotonic(), tricks.TRY.get(name)
         if k is None:
             return "Unknown trick"
         if self.auto or self.track or self.roam:
@@ -1609,11 +1629,11 @@ class Controller:
             self.trick, self.trick_note = tricks.Trick(now, k, asked=True), ""
         return None
 
-    def _no_trick(self, name, cam_snap, cam_ok, obs, now, during=False, asked=False):
-        """Why he does not do the cross step or a stand now, or has to end it. None: nothing against it.
+    def _no_trick(self, name, cam_snap, cam_ok, obs, now, during=False, asked=False, stroll=False):
+        """Why he does not do one of tricks.KINDS now, or has to end it. None: nothing against it. stroll: he walks about in this gait.
         during: on two legs LiDAR and cameras look elsewhere, so then only what still means something."""
         k, h, soc, p, pad = tricks.KINDS[name], self.heat, getattr(self.robot, "battery", None), self.pose, self.pad.pose
-        st, legs = self.robot.state, name != tricks.CROSS
+        st = self.robot.state
         t = self.robot.temps() if hasattr(self.robot, "temps") else None
         if st is None or hasattr(self.robot, "state_t") and self.robot.age(self.robot.state_t) > tricks.FRESH_S:
             return "no data from his balance sensor"
@@ -1627,7 +1647,7 @@ class Controller:
             return "his legs are not cool enough (%s %s deg C)" % (h.name, h.max)
         if self.faults_on:
             return "he reports a fault"
-        if not isinstance(soc, (int, float)) or soc < k.soc - 5 * during or self.robot.charging() is not False:
+        if not isinstance(soc, (int, float)) or soc < k.soc - 5 * (during and not stroll) or self.robot.charging() is not False:
             return "battery"
         if self.cam is None or not self.cam.can_track():
             if not asked:                                        # the person who asked looks around instead
@@ -1636,21 +1656,30 @@ class Controller:
             return "no fresh camera picture"
         if cam_snap is not None and any(q[1] is None or q[1] < k.people for q in cam_snap.get("persons") or []):
             return "somebody is near"
-        if during and legs:
+        if during and k.blind:
             return None
         if self.view is None or p is None or self.map_pending or self.finder is not None or p[3:4] != (self.grid.src,):
             return "he does not know where he is"
-        if during:
+        if during and not stroll:
             at = self.trick_at
             away = math.hypot(p[0] - at[0], p[1] - at[1]) if at is not None and at[3:4] == p[3:4] else 9.0
-            return "he moved %.2f m" % away if away > tricks.AWAY_M else "not enough room" if self._room() < tricks.CROSS_ROOM else None
+            return "he moved %.2f m" % away if away > k.away else "not enough room" if self._room() < tricks.CROSS_ROOM else None
         if pad is not None and p[3:4] == (self.pad.src,) and math.hypot(p[0] - pad[0], p[1] - pad[1]) < tricks.CHARGER_M:
             return "beside the charger"
-        near = legs and tricks.too_near(self.raw_pts, obs.ground_z, k.free, ROBOT_HALF_LEN, ROBOT_HALF_W)
+        if stroll:                                               # a little more to begin than to go on: no switching back and forth
+            v, sent = self.robot.velocity(), self.gw.sent
+            if during and (v is None or math.hypot(*v[:2]) > max(math.hypot(*sent[:2]), 0.3) + 0.4):
+                return "he runs faster than told"
+            if self.disp is not None and self.disp.status().get("phase") not in ("idle", None):
+                return "a card is under way"
+            return "less than %.1f m free around him" % k.free if self._room() < k.free + 0.2 * (not during) or tricks.crowded(obs.xy, k.free) else None
+        near = k.blind and tricks.too_near(self.raw_pts, obs.ground_z, k.free, ROBOT_HALF_LEN, ROBOT_HALF_W)
         if near or self._room() < k.free or tricks.crowded(obs.xy, k.free):
             return "less than %.1f m free around him" % k.free
         if tricks.seen_part(self.view, p[0], p[1], k.free) < tricks.KNOWN:
             return "he has not seen all of the floor around him"
+        if (k.walk or name == tricks.POUNCE) and not tricks.way_ahead(self.view, p, self.raw_pts, obs.ground_z, ROBOT_HALF_LEN):
+            return "less than %.1f m free in front of him" % tricks.AHEAD_M
         return None
 
     def _trick_watch(self, cam_snap, cam_ok, obs, remote, joy_on, other, now):
@@ -1659,7 +1688,8 @@ class Controller:
         if t is None or not t.active():
             return
         why = ("remote" if remote else "STOP" if self.gen != self.trick_gen else "joystick" if joy_on else "something else to do" if other or now < self.hold_until
-               or self.home is not None and self.home.active() or not t.asked and not (self.auto and self.trick_set.on)
+               or self.home is not None and self.home.active() or not t.asked and not (self.auto and self.trick_set.allows(t.name))
+               else None if t.kind.once and t.phase == "on"                       # in the air: nothing ends it, and he comes closer to people by leaping
                else self._no_trick(t.name, cam_snap, cam_ok, obs, now, during=t.phase == "on", asked=t.asked))
         st, v = self.robot.state, self.robot.velocity()
         fresh = st is not None and not (hasattr(self.robot, "state_t") and self.robot.age(self.robot.state_t) > tricks.FRESH_S)
@@ -1671,7 +1701,7 @@ class Controller:
         still = up and lean[0] < tricks.FLAT and isinstance(v, tuple) and math.hypot(*v[:2]) < 0.06 and abs(v[2]) < 0.1 and not self.moving
         for what in t.step(now, why, still, lean, up and lean[0] < tricks.NORMAL, remote):
             self._trick_send(t, what, now)
-        if t.kind.loaded and t.began():
+        if t.kind.blind and t.began():
             self.trick_until = max(self.trick_until, now + 1.0)                 # on two legs: the map stays as it was
         if not t.active():
             self._trick_over(t, now)
@@ -1684,15 +1714,18 @@ class Controller:
                     return
                 self._level()
                 self.trick_at = self.pose
-                if t.kind.loaded:
+                if t.kind.blind:
                     self.trick_until = now + 1.0
                 code = self.robot.action(t.kind.on)
                 self.log("Trick: %s, motors %s" % (t.name, self.robot.temps()))
                 if code != 0:
-                    self.robot.action(t.kind.off)
+                    if t.kind.off:
+                        self.robot.action(t.kind.off)
                     t.end("he did not accept it (code %s)" % code, now)
                 return
             code = self.robot.action(t.kind.off if what == "off" else "balancestand")          # no motion: it ends one. So also after STOP
+            if what == "off" and t.kind.walk:
+                self._send_stop(force=True)
         if what == "off":
             self.log("Trick ends: %s (leaned %.0f deg, motors %s)" % (t.why, math.degrees(t.most), self.robot.temps()))
         if code != 0:
@@ -1717,7 +1750,7 @@ class Controller:
                     self.work.pause()                            # as after STOP: the working hours do not start him either
                     self.gen += 1
                 self._send_stop(force=True)
-            self._keep_tricks(on=False, legs=False, tried=[k for k in self.trick_set.tried if k != t.name])
+            self._keep_tricks(on=False, **dict.fromkeys(tricks.GROUPS, False), tried=[k for k in self.trick_set.tried if k != t.name])
             self.alerts.add("trick", "Neo does not stand normally after a trick (%s). He stays where he is, tricks are off. Look at him, then Stand up" % t.name, urgent=True)
         self.log("Trick over: %s. %s" % (t.name, self.trick_note))
 
@@ -1729,7 +1762,115 @@ class Controller:
 
     def _tricks_json(self):
         s = self.trick_set
-        return {"on": s.on, "legs": s.legs, "tried": [k for k, v in tricks.LEGS.items() if v in s.tried], "now": self.trick.info() if self._tricking() else "", "note": self.trick_note}
+        return dict({n: getattr(s, n) for n in s.NAMES}, tried=[k for k, v in tricks.TRY.items() if v in s.tried], now=self.trick.info() if self._tricking() else "",
+                    note=self.trick_note, gait=self.gait.now or "")
+
+    # ------------------------------------------------------------ two open hands, livelier gaits, sitting down to see a face
+    def _hands_out(self, cam_snap, obs, now):
+        """Somebody holds two open hands out to him: he leaps towards them when there is room for that, else a play bow. -> True when he answers."""
+        s = self.trick_set
+        if cam_snap is None or not (s.on or s.pounce) or not self.open_hands.look(now, cam_snap.get("hands")) or now - self.bow_t < tricks.Bow.AGAIN_S:
+            return False
+        who = self._guest(cam_snap)
+        if who is None or who[1] is None or abs(who[0]) > play.ASIDE or self.heat.state != "ok" or self.args.dry_run:
+            return False
+        self.bow_t = now
+        why = self._no_trick(tricks.POUNCE, cam_snap, True, obs, now) if s.allows(tricks.POUNCE) else "switched off"
+        if why is None:
+            self.trick, self.trick_gen = tricks.Trick(now, tricks.POUNCE), self.step_gen
+            return True
+        self.log("Two open hands: a bow, no leap (%s)" % why)
+        self._start_show("play bow", tricks.Bow.STEPS, now, self.step_gen)
+        self.show.asked = True                                   # the person in front of him does not end it
+        return True
+
+    def _hands_coming(self, now):
+        """Two open hands are held out, but not for a second yet: the greeting waits that long."""
+        since = self.open_hands.since
+        return since is not None and now - since < 1.5 and now - self.bow_t >= tricks.Bow.AGAIN_S
+
+    def _walk_style(self, cmd, state, cam_snap, obs, now):
+        """The gait for this step. Only on a stroll, never while something else goes on. -> the command, "stop" while he changes back."""
+        g, s = self.gait, self.trick_set
+        if g.now is None and not s.gaits:
+            return cmd
+        stroll = state == "LIFE" and self.life.now == life.STROLL and isinstance(cmd, tuple)
+        self.no_gait = "something else to do"
+
+        def suits(run):
+            if stroll:
+                self.no_gait = self._no_trick(g.now if run else tricks.JUMP, cam_snap, cam_snap is not None, obs, now, during=run, stroll=True)
+            return stroll and self.no_gait is None
+        level = getattr(self.mood, "level", 0.0)
+        want = g.pick(now, level, s.may("gaits") if s.gaits else [], suits)
+        if want == g.now:
+            return "stop" if want is None and isinstance(cmd, tuple) and now - g.off_t < 1.0 else cmd
+        if g.now is not None:
+            self.log("Normal walk again: %s, excitement %.2f" % (self.no_gait or "calmer", level))
+            with self.cmd_lock:
+                self.robot.action(tricks.KINDS[g.now].off)       # also with the remote in use: it is no motion, it ends one
+                g.now, g.off_t = None, now
+            return cmd if cmd is None else "stop"
+        with self.cmd_lock:
+            if self.gen != self.step_gen:                        # STOP in the middle of this step
+                return cmd
+            code = self.robot.action(tricks.KINDS[want].on)
+            if code == 0:
+                g.now = want
+            else:
+                self.robot.action(tricks.KINDS[want].off)
+                g.off_t = now + 60.0
+        self.log("Gait: %s, excitement %.2f (code %s)" % (want, level, code))
+        return cmd
+
+    def _sit_down(self, gr, who, cam_snap, now):
+        """In the middle of a greeting: one person close by whose face the camera does not get. -> True when he sits down."""
+        if not self.trick_set.sit or gr.phase != "look" or gr.sat or gr.asked or gr.quiet or self.faces is None or cam_snap is None or isinstance(who, tuple) or who == "new":
+            return False
+        there, near = cam_snap.get("persons") or [], self._guest(cam_snap)
+        if (len(there) != 1 or near is None or near[1] is None or not greet.Sit.NEAR_M <= near[1] <= greet.Sit.FAR_M or self.heat.state != "ok" or self.args.dry_run
+                or self._room() < PAW_ROOM or not (who == "unclear" or greet.Sit.out_of_sight(gr.camera_up, near[1]))):
+            return False
+        gr.sat = True
+        with self.cmd_lock:
+            if self.gen != self.greet_gen:
+                return False
+            self._send_stop(force=True)
+            self._level()
+            self.down_t, code = now, self.robot.action("sitdown")
+        if code != 0:
+            self.log("The robot did not accept 'sitdown' (code %s)" % code)
+            return False
+        self.sit = greet.Sit(now)
+        self.log("Sitting down to see the face")
+        return True
+
+    def _sit_step(self, gr, who, cam_snap, now):
+        close = cam_snap is not None and any(q[1] is not None and q[1] < greet.Sit.CLOSE_M for q in cam_snap.get("persons") or [])
+        act = self.sit.step(now, close, isinstance(who, tuple) or who == "new", who == "unclear")
+        if act == "ask":
+            self.faces.ask()
+        elif act is not None:
+            with self.cmd_lock:
+                if self.gen != self.greet_gen:
+                    return                                       # STOP: the next step ends the greeting
+                self.down_t = now
+                self.robot.action(act)
+        if self.sit.phase == "over":
+            self.sit = None
+            gr.since = now - gr.LOOK_S                           # he has said hello long ago: on with the greeting
+
+    def _get_up(self, gen, now):
+        """He was left sitting, now he has to walk. -> True: busy."""
+        with self.cmd_lock:
+            if self.gen != gen:
+                return False
+            self.sat, self.down_t = False, now
+            with self.lock:
+                self.busy_until, self.busy_name = now + 4.0, "Getting up"
+            self.balance_t = now + greet.Sit.RISE_S, self.gen
+            self.robot.action("situp")
+        return True
 
     def _start_party(self):
         now = time.monotonic()
@@ -1910,6 +2051,11 @@ class Controller:
             self.look_again = False
             self.faces.ask()
             who = "wait"
+        if self.sit is not None:
+            self._sit_step(gr, who, cam_snap, now)
+            return None, "Looking at your face", []              # sends nothing else while he sits
+        if self._sit_down(gr, who, cam_snap, now):
+            return None, "Looking at your face", []
         talking = self.audio is not None and gr.phase == "intro" and self.audio.status().get("playing") is True
         gr.paw = self._paw_free(self._partner(cam_snap), obs)
         was = gr.phase
@@ -2150,6 +2296,8 @@ class Controller:
             self.life.met(self.pose)
         self.life.begin(life.LINGER, now, self.mood.name)        # stays with the person for a while
         self.greet.phase = "done"
+        if self.sit is not None:                                 # cut short: _get_up when he may move again. After STOP he stays as he is
+            self.sit, self.sat = None, self.sit.phase in ("down", "look", "up")
         self.spot.met(now)
         self._level(remote)
 
@@ -2394,8 +2542,8 @@ class Controller:
         return err
 
     def _start_come(self, bearing, now):
-        if self._wifi_busy() or self._tricking():
-            return self._wifi_busy() or TRICKING
+        if self._wifi_busy() or self._tricking() or self.sat:
+            return self._wifi_busy() or (TRICKING if self._tricking() else SITTING)
         if self.cam is None or not self.cam.can_track():
             return "His camera is off, so he cannot find you"
         if self._too_hot():
@@ -2692,6 +2840,9 @@ class Controller:
         if self._tricking() and (path in ("/api/undock", "/api/party", "/api/action") or path in ("/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on")
                                  or path == "/api/play" and body.get("now")):       # the joystick ends the trick, STOP and the remote too
             return {"ok": False, "error": TRICKING}
+        if self.sat and (path in ("/api/undock", "/api/party") or path in ("/api/home", "/api/dock", "/api/measure") and body.get("on") or path == "/api/play" and body.get("now")
+                         or path == "/api/tricks" and body.get("try")):
+            return {"ok": False, "error": SITTING}
         if self.heat.state != "ok" and (path == "/api/party" and body.get("on") is not False or what in TRICKS):
             return {"ok": False, "error": self._too_hot() or "His legs are warm: no tricks until they cool down"}
         if self._too_hot() and (what not in ("", "sit") or path == "/api/undock"
@@ -2782,14 +2933,12 @@ class Controller:
                 err = self._try_trick(str(body["try"]))
                 if err:
                     return {"ok": False, "error": err}
-            elif "legs" in body:
-                if body["legs"] is True and not self.trick_set.tried:
-                    return {"ok": False, "error": "Try a stand first, next to him with the remote"}
-                self.trick_set.save(legs=body["legs"] is True)
-                self.log("Standing on two legs by himself " + ("ON" if self.trick_set.legs else "OFF"))
             else:
-                self.trick_set.save(on=body.get("on") is True)
-                self.log("Tricks by himself " + ("ON" if self.trick_set.on else "OFF"))
+                new = {n: body[n] is True for n in tricks.Switches.NAMES if n in body}
+                if any(v and n in tricks.GROUPS and not self.trick_set.may(n) for n, v in new.items()):
+                    return {"ok": False, "error": "Try it once first, next to him with the remote"}
+                self.trick_set.save(**new)
+                self.log("Tricks: " + (", ".join("%s %s" % (n, "ON" if v else "OFF") for n, v in new.items()) or "nothing changed"))
         elif path == "/api/wall":
             if body.get("undo"):
                 if not self.walls.undo():
@@ -2912,6 +3061,9 @@ class Controller:
             return "Unknown action: " + name
         if self.robot.remote_active():
             return "The remote is in use"
+        if self.sat and name not in ("stand", "sit"):
+            return SITTING
+        self.sat = False
         label, dur, disable_auto = ACTIONS[name]
         if name in ("heart", "dance", "hello", "stretch"):
             st = self.robot.state

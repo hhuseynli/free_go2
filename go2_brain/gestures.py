@@ -33,14 +33,34 @@ def read(p, t):
             out[side] = True
         if up > -.3 and (not sure[ELBOWS[j]] or k[w][1] < k[ELBOWS[j]][1]):
             out["swing"][side] = float(k[w][0] - k[s][0]) / size
+    out["open"] = len(arms) == 2 and middle is not None and _open(k, sure, size, middle)
     return out
+
+
+def _open(k, sure, size, middle):
+    """Both hands held out, below the shoulders: forearms forward (in the picture the hand is about at the elbow) or sideways. Hanging arms, crossed
+    arms, hands on the hips or together in front (a phone) are none of that."""
+    at = []
+    for j in (0, 1):
+        s, e, w = SHOULDERS[j], ELBOWS[j], WRISTS[j]
+        if not (sure[e] and sure[w]):
+            return False
+        way = 1. if float(k[s][0]) > middle else -1.                        # outwards
+        below, drop = float(k[w][1] - k[s][1]) / size, float(k[w][1] - k[e][1]) / size
+        if not .0 < below < 1.3 or drop > .35 or way * float(k[w][0] - k[e][0]) / size < -.3:
+            return False
+        at.append(way * float(k[w][0] - middle) / size)
+    return min(at) > .3 and sum(at) > .9
 
 
 def join(top, front):
     """The same person in both cameras. The one that looks up often sees shoulders but no hands: that is not "hands down" when the other one sees a hand."""
     if top is None or front is None:
         return front if top is None else top
-    return front if front["swing"] and not top["swing"] else top
+    best = front if front["swing"] and not top["swing"] else top
+    up = any(q["left"] or q["right"] for q in (top, front))
+    held = not up and bool(top.get("open") or front.get("open"))
+    return best if held == bool(best.get("open")) else dict(best, open=held)
 
 
 def sign(hands):
@@ -70,6 +90,26 @@ class Signs:
             self.since = self.new_t if s != self.now else self.since
             self.now, self.seen = s, True
         return self.now
+
+
+class Open:
+    """Two open hands held out for a second."""
+    HOLD_S, GAP_S = 1.0, .5                               # GAP_S: a picture that shows it differently does not end it
+
+    def __init__(self):
+        self.t, self.since, self.last = None, None, -1e9
+
+    def look(self, now, hands):
+        """-> True as long as they are held out, from HOLD_S on."""
+        if hands is not None and hands["t"] != self.t:
+            self.t = hands["t"]
+            if hands["left"] or hands["right"]:           # up is a greeting or a game
+                self.since = None
+            elif hands.get("open"):
+                self.since, self.last = now if self.since is None else self.since, now
+        if self.since is not None and now - self.last > self.GAP_S:
+            self.since = None
+        return self.since is not None and self.last - self.since >= self.HOLD_S
 
 
 class Wave:

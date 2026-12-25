@@ -65,7 +65,7 @@ def quat_to_rot(q):
     ], np.float32)
 
 
-TRICKS = ("hello", "stretch", "heart", "dance", "crossstep", "crossstep_off", "upright", "upright_off", "handstand", "handstand_off")       # the Go2 answers these only when they are over (the cross step: not known)
+TRICKS = ("hello", "stretch", "heart", "dance", "dance2", "pounce", "crossstep", "crossstep_off")       # the Go2 answers these only when they are over (the cross step: not known)
 
 
 class RobotIO:
@@ -338,15 +338,15 @@ class RobotIO:
 
     crossing = False         # the cross step goes on until it is switched off
 
-    LEGS = {"upright": "WalkUpright", "handstand": "HandStand"}      # modes without an end of their own
-    LEGS_MAX_S = 6.0         # tricks.py ends them after 4 s; this one also when the control loop hangs
-    on_legs = None           # the one that is on, until he took the "off"
+    # modes that go on until they are switched off: standing on two legs, and other gaits
+    MODES = {"upright": "WalkUpright", "handstand": "HandStand", "classic": "ClassicWalk", "bound": "FreeBound", "jump": "FreeJump"}
+    LEGS, LEGS_MAX_S = ("upright", "handstand"), 6.0         # tricks.py ends these after 4 s; this one also when the control loop hangs
+    mode_on = None           # the one that is on, until he took the "off"
 
     def stop(self):
         if self.crossing:
             self.action("crossstep_off")
-        if self.on_legs:
-            self.action(self.on_legs + "_off")
+        self._mode_end()
         return self._code("stop", nowait.call(self.sport.StopMove, refused=lambda c: self._code("stop", c)))
 
     def body(self, roll, pitch, yaw):
@@ -357,25 +357,27 @@ class RobotIO:
         fn = getattr(self.sport, "CrossStep", None)          # depends on the SDK version
         return None if fn is None else lambda: fn(on)
 
-    def _legs_late(self):
-        if self.on_legs:
-            self.action(self.on_legs + "_off")
+    def _mode_end(self, only=None):
+        if self.mode_on and only in (None, self.mode_on):
+            self.action(self.mode_on + "_off")
 
-    def _legs(self, name):
-        """Standing on two legs, on or off."""
+    def _mode(self, name):
+        """One of MODES on or off."""
         kind, on = name.replace("_off", ""), not name.endswith("_off")
-        call = getattr(self.sport, self.LEGS[kind], None)    # depends on the SDK version
+        call = getattr(self.sport, self.MODES[kind], None)   # depends on the SDK version
         if call is None:
             return self._code(name, -1)
-        if on:
-            t = threading.Timer(self.LEGS_MAX_S, self._legs_late)
+        if on and self.mode_on != kind:
+            self._mode_end()                                 # never two at once
+        if on and kind in self.LEGS:
+            t = threading.Timer(self.LEGS_MAX_S, self._mode_end, (kind,))
             t.daemon = True
             t.start()
-        self.on_legs = kind
+        self.mode_on = kind
 
         def refused(code):
             if not on:
-                self.on_legs = kind                          # still on: every stop() asks again
+                self.mode_on = kind                          # still on: every stop() asks again
             self._code(name, code)
 
         def fn():
@@ -383,12 +385,12 @@ class RobotIO:
         fn.__name__ = name
         code = self._code(name, nowait.call(fn, refused=refused))
         if not on and code in (0, None):
-            self.on_legs = None
+            self.mode_on = None
         return code
 
     def action(self, name):
-        if name.replace("_off", "") in self.LEGS:
-            return self._legs(name)
+        if name.replace("_off", "") in self.MODES:
+            return self._mode(name)
         fn = {
             "standup": self.sport.StandUp,
             "standdown": self.sport.StandDown,
@@ -400,6 +402,8 @@ class RobotIO:
             "situp": self.sport.RiseSit,
             "heart": getattr(self.sport, "Heart", None),        # depends on the SDK version
             "dance": getattr(self.sport, "Dance1", None),
+            "dance2": getattr(self.sport, "Dance2", None),
+            "pounce": getattr(self.sport, "FrontPounce", None),
             "crossstep": self._cross(True),
             "crossstep_off": self._cross(False),
         }.get(name)
