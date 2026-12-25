@@ -72,6 +72,7 @@ class Net:
         else:
             self.run = _CvBackend(path)
         out = np.asarray(self.run(np.zeros((1, 3, self.h, self.w), np.float32)))
+        self.out = None
         if out.size != 84 * (self.w * self.h * 21 // 1024) or not np.isfinite(out).all():
             raise ValueError("this is not the object model, its answer has the shape {}".format(out.shape))
 
@@ -83,7 +84,8 @@ class Net:
         dx, dy = (self.w - nw) // 2, (self.h - nh) // 2
         img = np.full((self.h, self.w, 3), 114, np.uint8)
         img[dy:dy + nh, dx:dx + nw] = cv2.resize(color, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_LINEAR)
-        return decode(self.run(np.ascontiguousarray(img[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0)), r, dx, dy)
+        self.out = np.asarray(self.run(np.ascontiguousarray(img[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0))), r, dx, dy      # also for cars.py
+        return decode(*self.out)
 
 
 class Spotter:
@@ -92,6 +94,7 @@ class Spotter:
         self.front, self.worker = getattr(worker, "front", None), worker
         self.cam, self.log, self.pose = cam, log, pose
         self.until, self.last, self.ms, self.ok = -1e9, None, 0.0, False
+        self.cars, self.car_look, self.docking = False, None, lambda: (None, 0.0)      # cars: "Cars here" is on, a look every second, whether somebody watches or not
         path = pick(model) if model else None
         if path is None:
             log("No object model ({}): shapes without names in the app. get_objects.sh makes it".format(os.path.basename(model or "none")))
@@ -119,6 +122,15 @@ class Spotter:
                 res.append((kind, *shift(a, d, self.worker.cam_x), wide, strong, cut))
         return res
 
+    def _cars(self, net, img, t):
+        """What the model just said about this front picture, for cars.py."""
+        import cars
+        up, height = self.worker.stand()
+        pose = self.pose(t)
+        if height is not None and pose is not None:                # lying down he sees nothing that counts
+            h, w = img.shape[:2]
+            self.car_look = cars.look(cars.seen(*net.out), w, h, up, height, time.monotonic() - (time.time() - t), pose)
+
     def look(self, net, color, depth):
         res = []
         for kind, box, strong, cut in self._boxes(net, color):
@@ -139,7 +151,7 @@ class Spotter:
         bad = 0
         while True:
             t0 = time.monotonic()
-            if t0 < self.until:
+            if t0 < self.until or self.cars:
                 try:
                     img = None
                     if self.front is not None:
@@ -152,6 +164,13 @@ class Spotter:
                         p = self.pose(t)
                         self.last = {"t": t, "pose": p, "list": self.look_front(net, img)}
                         self.ms = (time.monotonic() - t0) * 1000
+                        if self.cars:
+                            self._cars(net, img, t)
+                    elif self.cars:                          # docking has the front camera: its pictures do as well
+                        other, t = self.docking()
+                        if other is not None and time.time() - t < .7:
+                            net(other)
+                            self._cars(net, other, t)
                     color, depth, t = self.cam.latest() if img is None else (None, None, 0)
                     if color is not None and time.time() - t < .5:
                         p = self.pose(t)

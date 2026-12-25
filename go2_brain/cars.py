@@ -1,0 +1,619 @@
+"""Cars as things of their own ("Cars here" in the app, off until somebody switches it on). First version, NOT measured beside a real car.
+
+The LiDAR sees low bumpers, glass and dark paint badly. The front camera recognises a car; with the edges of the car in the picture, the place
+where it stands on the floor, and whatever LiDAR and depth camera do measure, many car-sized rectangles are tried. The outline is the hull around
+ALL rectangles that fit about equally well: as long as only a part was seen it is bigger than the car, more looks make it smaller, never faster
+than three fits in a row agree. Outline and margin together are the zone he must not enter.
+
+It only ever adds obstacles (GridMap.zones) and takes motion away (Cars.guard). Kept with the map, like the lines in walls.py."""
+import json
+import math
+import os
+import threading
+import time
+
+import cv2
+import numpy as np
+
+from gridnav import FOOTPRINT, RES, _wrap_arr, wrap
+from sight import FRONT_X, front_ray
+
+LOW, SURE, STRONG = .25, .5, .75      # how sure the model is: may be a car, two such looks are one, one such look is one
+KINDS = {2: "car", 3: "motorcycle", 5: "bus", 7: "truck"}                # COCO numbers
+SIZE = {"car": (4.6, .4, 3.4, 5.6, 1.9, .10), "truck": (5.2, .7, 3.6, 8., 2.05, .15), "bus": (7., 2., 5., 12., 2.4, .15),
+        "motorcycle": (2.1, .2, 1.6, 2.7, .85, .1)}                      # length, its spread, least, most, width, its spread
+OVER = 1.0                            # m: the bumper reaches this far over the place where the first wheel stands on the floor
+# Margin in m between his body and the outline. BASE: how far a car stuck out of its outline in the simulator (99 of 100 fits: under 0.30), and
+# 0.15 to stop. SLIP: how far the map moved under him within so many seconds of walking since the car was last seen: 99 of 100 values in the
+# recording of 2026-12-24 (41 minutes, 116 m), and at the end what one correction can do at once (1.0 to 1.36 m that day).
+BASE = .45
+SLIP = ((0., 5., 10., 20., 30., 60.), (0., .33, .46, .68, .90, 1.35))
+MAYBE = .30                           # more for something that may be a car
+NEAR_M = .30                          # this close to the zone the app gets a message
+LOOK_OLD, TURNED = 3.0, math.radians(35)       # s, rad: walks ahead only where he looked for cars a moment ago
+SPEED = .3                            # m/s at most by himself
+VIEW = math.radians(38)               # half the width of the front picture, a little less than it has
+EDGE = np.array([(x, y) for x0, x1, hw in FOOTPRINT for x in np.linspace(x0, x1, 5) for y in (-hw, hw)], np.float32)     # his body from above
+
+
+# ------------------------------------------------------------ out of the picture
+def seen(out, r, dx, dy, low=LOW):
+    """Answer of the object model -> [(kind, box in the picture, score)]"""
+    out = np.asarray(out).reshape(84, -1).T
+    c = np.array(sorted(KINDS))
+    p = out[:, 4 + c]
+    k, s = p.argmax(1), p.max(1)
+    ok = s > low
+    out, k, s, res = out[ok], k[ok], s[ok], []
+    for i in np.argsort(-s):
+        x, y, w, h = out[i, :4]
+        b = tuple(float(v) for v in ((x - w / 2 - dx) / r, (y - h / 2 - dy) / r, (x + w / 2 - dx) / r, (y + h / 2 - dy) / r))
+        if all(_iou(b, q[1]) < .6 for q in res):
+            res.append((KINDS[int(c[k[i]])], b, float(s[i])))
+    return res
+
+
+def _iou(a, b):
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.
+    return w * h / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - w * h)
+
+
+def _down(u, v, w, h, up):
+    """Pixel -> (direction over the floor, + = left; how steep down)."""
+    x, y = front_ray(u, v, w, h)
+    f = math.cos(up) + y * math.sin(up)
+    return -math.atan2(x, f), (y * math.cos(up) - math.sin(up)) / f
+
+
+def edges(box, w, h, up, height):
+    """What one box says: its left and right direction, whether the picture cuts it there, and how far its nearest part can be (from, to), m ahead."""
+    e, mid = .012 * w, (box[1] + box[3]) / 2
+    left, right = _down(box[0], mid, w, h, up)[0], _down(box[2], mid, w, h, up)[0]
+    um = (box[0] + box[2]) / 2
+    foot, low = _down(um, min(box[3], h), w, h, up)[1], box[3] > h - .02 * h
+    lo, hi, soft = .0, 9., .4
+    if low:                                                   # the picture ends before its foot: nearer than the nearest floor he sees
+        hi = height / max(foot, .05)
+        soft = .15
+    elif foot > .045:                                         # stands on the floor there; a tilt of one degree is a lot far away
+        d = height / foot
+        lo, hi, soft = max(d - OVER, 0.), d, .10 + .05 * d * d
+    if box[1] > .02 * h and not low:                          # roof and foot in the picture: its height tells too, whatever he tilts
+        top = -_down(um, box[1], w, h, up)[1]
+        if top > .03:
+            lo2, hi2 = max(.95 / top - 2.2, 0.), 1.7 / top
+            if hi2 < lo or foot <= .045:
+                lo, hi, soft = lo2, hi2, .5
+            else:
+                hi = min(hi, max(hi2, lo))
+    return dict(l=left, r=right, cl=box[0] < e, cr=box[2] > w - e, lo=lo, hi=hi, soft=soft)
+
+
+def look(found, w, h, up, height, t, pose):
+    """One look of the front camera, for Cars.take(). pose: where he stood then, on the map. t: time.monotonic() of the picture."""
+    return {"t": t, "pose": tuple(pose[:3]), "list": [dict(edges(b, w, h, up, height), kind=k, s=s) for k, b, s in found]}
+
+
+# ------------------------------------------------------------ where it stands
+def _sides(P, n=8):
+    """(M, 5) x, y, heading, length, width -> (M, 4 n, 2) points round the rectangle."""
+    t = np.arange(n) / float(n) * 2 - 1
+    one = np.ones(n)
+    u, v = np.concatenate((t, one, -t, -one)) / 2, np.concatenate((-one, t, one, -t)) / 2
+    c, s = np.cos(P[:, 2])[:, None], np.sin(P[:, 2])[:, None]
+    a, b = P[:, 3:4] * u, P[:, 4:5] * v
+    return np.stack((P[:, 0:1] + c * a - s * b, P[:, 1:2] + s * a + c * b), 2)
+
+
+def corners(q):
+    return _sides(np.asarray(q, float)[None], 1)[0]
+
+
+def _depth(P, xy):
+    """(M, N): how far a point lies outside a rectangle (+) or inside (-)."""
+    dx, dy = xy[None, :, 0] - P[:, 0:1], xy[None, :, 1] - P[:, 1:2]
+    c, s = np.cos(P[:, 2])[:, None], np.sin(P[:, 2])[:, None]
+    du, dv = np.abs(c * dx + s * dy) - P[:, 3:4] / 2, np.abs(c * dy - s * dx) - P[:, 4:5] / 2
+    return np.hypot(np.maximum(du, 0), np.maximum(dv, 0)) + np.minimum(np.maximum(du, dv), 0)
+
+
+def _cost(P, views, pts, been, size):
+    """How badly each rectangle fits what was seen."""
+    S = _sides(P)
+    L, sl, l0, l1, W, sw = size
+    out = ((P[:, 3] - L) / sl) ** 2 + ((P[:, 4] - W) / sw) ** 2
+    out += 50. * ((P[:, 3] < l0) | (P[:, 3] > l1) | (np.abs(P[:, 4] - W) > 3 * sw))
+    for q in views:
+        x, y, a = q["at"]
+        dx, dy, c, s = S[..., 0] - x, S[..., 1] - y, math.cos(a), math.sin(a)
+        f, l = c * dx + s * dy, c * dy - s * dx
+        ang = np.arctan2(l, f)
+        hi, lo = ang.max(1), ang.min(1)
+        part = (ang < q["l"] + .05) & (ang > q["r"] - .05) & (f > 0)
+        near = np.where(part, f, 99.).min(1)
+        near = np.where(near > 50., np.maximum(f.min(1), 0.), near)
+        sig = .035 + .08 / np.maximum(near, .5)                      # the edge of the box, and 8 cm of not knowing where he stood
+        a1, a2 = (q["l"] - hi) / sig, (lo - q["r"]) / sig
+        cost = (np.maximum(a1, 0) if q["cl"] else a1) ** 2 + (np.maximum(a2, 0) if q["cr"] else a2) ** 2
+        cost += (np.maximum(near - q["hi"], 0) / q["soft"]) ** 2 + (np.maximum(q["lo"] - near, 0) / q["soft"]) ** 2
+        cost += 60. * (_depth(P, np.array([[x, y]]))[:, 0] < .05)
+        out += np.minimum(cost, 80.)
+    if len(pts):
+        d = _depth(P, pts)
+        d = np.where(d > 0, d, -.35 * d) / .12                          # inside is not wrong: he sees wheels, and through under it
+        out += (np.minimum(d, 2.5) ** 2).sum(1) * min(1., 14. / len(pts))
+    if len(been):
+        out += 40. * (_depth(P, been) < .15).sum(1).clip(0, 3)          # he walked there: no car
+    return out
+
+
+def fit(views, pts, been, kind="car", old=None, rnd=None):
+    """-> (best rectangle, hull around all that fit about as well, cost of the best)"""
+    rnd = rnd or np.random.RandomState(7)
+    size, q = SIZE[kind], views[-1]
+    L, sl, l0, l1, W, sw = size
+    n = 1100
+    mid, half = (q["l"] + q["r"]) / 2, (q["l"] - q["r"]) / 2
+    b = mid + rnd.uniform(-1, 1, n) * half
+    near = rnd.uniform(q["lo"], max(q["hi"], q["lo"] + .1), n)
+    if len(pts):                                                        # where the LiDAR sees something, more tries
+        c, s = math.cos(q["at"][2]), math.sin(q["at"][2])
+        f = np.maximum(c * (pts[:, 0] - q["at"][0]) + s * (pts[:, 1] - q["at"][1]), .1)
+        k = rnd.randint(0, len(pts), n // 2)
+        near[:n // 2] = f[k]
+    P = np.zeros((n, 5))
+    P[:, 2] = rnd.uniform(0, math.pi, n)
+    P[:, 3], P[:, 4] = np.clip(rnd.normal(L, sl, n), l0, l1), rnd.normal(W, sw, n)
+    g = q["at"][2] + b
+    deep = (np.abs(np.cos(P[:, 2] - g)) * P[:, 3] + np.abs(np.sin(P[:, 2] - g)) * P[:, 4]) / 2
+    r = near / np.maximum(np.cos(b), .3) + deep * rnd.uniform(.6, 1., n)
+    P[:, 0], P[:, 1] = q["at"][0] + r * np.cos(g), q["at"][1] + r * np.sin(g)
+    if old is not None:
+        P[:120] = np.asarray(old) + rnd.normal(0, 1, (120, 5)) * (.3, .3, .1, .15, .04)
+    allP, allC, step = [P], [_cost(P, views, pts, been, size)], np.array((.40, .40, .25, .25, .06))
+    for i in range(6):
+        A, C = np.concatenate(allP), np.concatenate(allC)
+        top = np.argsort(C)[:60 if i < 4 else 30]
+        P = A[top[rnd.randint(0, len(top), 450)]] + rnd.normal(0, 1, (450, 5)) * step
+        allP.append(P)
+        allC.append(_cost(P, views, pts, been, size))
+        step = step * .72
+    A, C = np.concatenate(allP), np.concatenate(allC)
+    best = int(C.argmin())
+    good = A[C < C[best] + 3.5]
+    return tuple(float(v) for v in A[best]), hull(_sides(good, 1).reshape(-1, 2)), float(C[best])
+
+
+# ------------------------------------------------------------ closed outlines
+def hull(P):
+    """Convex, counter-clockwise."""
+    h = cv2.convexHull(np.asarray(P, np.float32).reshape(-1, 1, 2)).reshape(-1, 2).astype(float)
+    n = np.roll(h, -1, 0)
+    return h if (h[:, 0] * n[:, 1] - n[:, 0] * h[:, 1]).sum() > 0 else h[::-1]
+
+
+def gap(H, P):
+    """Distance of points (..., 2) from a convex outline, negative inside."""
+    P = np.asarray(P, float)
+    d, q = np.roll(H, -1, 0) - H, P[..., None, :] - H
+    n = np.maximum((d * d).sum(1), 1e-9)
+    k = np.clip((q * d).sum(-1) / n, 0, 1)
+    far = np.sqrt(((q - k[..., None] * d) ** 2).sum(-1)).min(-1)
+    inside = ((d[:, 0] * q[..., 1] - d[:, 1] * q[..., 0]) >= 0).all(-1)
+    return np.where(inside, -far, far)
+
+
+def body(x, y, a):
+    """(..., n, 2) edge points of his body at these places."""
+    c, s = np.cos(a)[..., None], np.sin(a)[..., None]
+    return np.stack((x[..., None] + c * EDGE[:, 0] - s * EDGE[:, 1], y[..., None] + s * EDGE[:, 0] + c * EDGE[:, 1]), -1)
+
+
+class Car:
+    KEEP = 9                                   # looks from different places
+
+    def __init__(self, kind="car", best=None, hulls=(), sure=False):
+        self.kind, self.best, self.hulls, self.sure = kind, best, [np.asarray(h, float) for h in hulls], sure
+        self.views, self.hits, self.away, self.off = [], 0, [], 0
+        self.slip = 1e9                        # s of walking since he saw that it is still there
+        self.fresh()
+
+    def fresh(self):
+        self.line = hull(np.concatenate(self.hulls)) if self.hulls else None
+
+    def margin(self):
+        return BASE + float(np.interp(self.slip, *SLIP)) + (0. if self.sure else MAYBE)
+
+    def expects(self, pose):
+        """(left, right, nearest ahead) of the best rectangle, seen from there."""
+        S = _sides(np.asarray(self.best)[None])[0]
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        dx, dy = S[:, 0] - pose[0], S[:, 1] - pose[1]
+        f, l = c * dx + s * dy, c * dy - s * dx
+        a = np.arctan2(l, f)
+        return float(a.max()), float(a.min()), float(f.min())
+
+    def data(self):
+        return dict(kind=self.kind, best=[round(v, 3) for v in self.best], sure=self.sure, hulls=[np.round(h, 3).tolist() for h in self.hulls])
+
+
+class Cars:
+    """on: the switch in the app. Everything in map numbers, handled like walls.Walls when the map changes."""
+
+    def __init__(self, path=None, fresh=False, log=print):
+        self.path, self.fresh, self.log = path, fresh, log
+        self.on, self.list, self.old, self.back = False, [], [], []
+        self.lock, self.gen, self.busy, self.took = threading.RLock(), 0, False, -1e9
+        self.steps, self.been, self.t = [], [], None              # his way, to go back on it; places he stood
+        self.key, self.dirty, self.saved = 0, False, -1e9
+        try:
+            with open(path) as f:
+                d = json.load(f)
+            self.on = d["on"] is not False                         # whatever else stands there: careful
+            if not fresh:
+                self.list, self.old = ([self._read(q) for q in d[k]] for k in ("cars", "old"))
+        except FileNotFoundError:
+            pass
+        except (OSError, TypeError, ValueError, KeyError) as e:
+            if path is not None:                                   # it was switched on or off once, and that cannot be read: careful
+                self.on = True
+                log("Cars: the file cannot be read (%r), so \"Cars here\" is on" % e)
+
+    @staticmethod
+    def _read(q):
+        return Car(q["kind"] if q["kind"] in SIZE else "car", tuple(float(v) for v in q["best"]), q["hulls"], bool(q["sure"]))
+
+    def save(self):
+        if self.path:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            if self.fresh and os.path.exists(self.path):
+                os.replace(self.path, os.path.join(os.path.dirname(self.path), time.strftime("old_%Y%m%d_%H%M%S_cars.json")))
+            self.fresh = False
+            with open(self.path + ".tmp", "w") as f:
+                json.dump(dict(on=self.on, cars=[c.data() for c in self.list], old=[c.data() for c in self.old]), f)
+            os.replace(self.path + ".tmp", self.path)
+
+    def _changed(self, new=True):
+        """new: other numbers or other cars, a fit that is still being worked out is worth nothing."""
+        self.gen += new
+        self.key += 1
+        self.dirty = True
+        if new:
+            self.store()
+
+    def store(self):
+        self.dirty, self.saved = False, time.monotonic()
+        try:
+            self.save()
+        except OSError as e:
+            self.log("Cars not saved: %r" % e)
+
+    def switch(self, on):
+        with self.lock:
+            self.on = bool(on)
+            self._changed()
+
+    def clear(self):
+        with self.lock:
+            self.list, self.old, self.steps, self.been = [], [], [], []
+            self._changed()
+
+    # ------------------------------------------------ another map (as walls.Walls)
+    def lost(self, keep=True):
+        with self.lock:
+            gone = self.old if keep else self.list
+            self.old, self.list, self.steps, self.been = self.list if keep else self.old, [], [], []
+            self._changed()
+            return len(gone)
+
+    def apart(self):
+        with self.lock:
+            self.old, self.list = [c for c in self.list if c in self.back], [c for c in self.list if c not in self.back]
+            self._changed()
+
+    def move(self, T):
+        import mapfind
+        with self.lock:
+            for c in self.list:
+                x, y, a = mapfind.apply(T, c.best[:3])
+                c.best = (x, y, a) + tuple(c.best[3:])
+                c.hulls = [np.array([mapfind.apply(T, (p[0], p[1], 0.))[:2] for p in h]) for h in c.hulls]
+                c.views, c.away = [], []
+                c.slip = 1e9                                       # maps were laid over each other: as far off as that can be
+                c.fresh()
+            self.steps, self.been = [mapfind.apply(T, p) for p in self.steps], []
+            self._changed()
+
+    def found(self):
+        with self.lock:
+            for c in self.old:
+                c.slip = 1e9
+            self.list, self.old, self.back = self.old + self.list, [], self.old
+            self._changed()
+
+    # ------------------------------------------------ every step
+    def tick(self, now, pose, vel=None):
+        """The longer he walks without seeing a car, the less he knows where it is."""
+        dt, self.t = 0. if self.t is None else min(max(now - self.t, 0.), 1.), now
+        if vel is None or max(abs(vel[0]), abs(vel[1])) > .05 or abs(vel[2]) > .1:
+            for c in self.list:
+                c.slip += dt
+        p = tuple(pose[:3])
+        if self.steps and math.hypot(p[0] - self.steps[-1][0], p[1] - self.steps[-1][1]) > .8:
+            self.steps, self.been = [], []                         # carried, or the map jumped
+        if not self.steps or math.hypot(p[0] - self.steps[-1][0], p[1] - self.steps[-1][1]) > .08:
+            self.steps = (self.steps + [p])[-300:]
+            self.been = (self.been + [p[:2]])[-60:]
+
+    def zones(self):
+        return [(c.line, c.margin()) for c in self.list if c.line is not None]
+
+    def refresh(self, grid):
+        """Into the map, as more occupied floor: planner, check_cmd() and everything that asks for room sees it."""
+        z = [(h, math.ceil((m + .02) / RES) * RES) for h, m in self.zones()] if self.on else []
+        key = (self.key, tuple(m for _, m in z), self.on)
+        if grid.zone_key != key:
+            grid.zones, grid.zone_key = z, key
+
+    def nearest(self, pose):
+        """(car, distance of his body from its outline, how much that is over the margin) of the car whose zone is nearest, or None."""
+        B, best = body(*(np.array(float(v)) for v in pose[:3])), None
+        for c in self.list:
+            if c.line is not None:
+                d = float(gap(c.line, B).min())
+                if best is None or d - c.margin() < best[2]:
+                    best = c, d, d - c.margin()
+        return best
+
+    def inside(self, pose, slack=.05):
+        q = self.nearest(pose)
+        return q if q is not None and q[2] < -slack else None
+
+    def covers(self, pose, more=0.):
+        """Is this place (the charger) in a zone?"""
+        q = self.nearest(pose)
+        return q is not None and q[2] < more
+
+    def guard(self, pose, cmd, horizon=1.):
+        """The last word: a command that would bring his body into a zone, or nearer to a car when he is in it already, is cut. -> (cmd, note or None)"""
+        if not self.on or max(abs(v) for v in cmd) < 1e-3:
+            return cmd, None
+        x, y, a = (float(v) for v in pose[:3])
+        near = [c for c in self.list if c.line is not None and gap(c.line, (x, y)) < c.margin() + 1.5]
+        if not near:
+            return cmd, None
+        t = np.arange(0, int(round(horizon / .1)) + 1) * .1
+
+        def free(vx, vy, wz):
+            th = a + wz * t
+            c, s = np.cos(th - wz * .05), np.sin(th - wz * .05)
+            px, py = x + np.cumsum(np.r_[0., (vx * c - vy * s)[1:] * .1]), y + np.cumsum(np.r_[0., (vx * s + vy * c)[1:] * .1])
+            B = body(px, py, th)
+            for q in near:
+                d, m = gap(q.line, B).min(1), q.margin()
+                if (d[1:] < min(m, d[0]) - 1e-4).any():
+                    return False
+            return True
+        if free(*cmd):
+            return cmd, None
+        for k in ((cmd[0], 0., cmd[2]), (cmd[0], 0., 0.), (0., cmd[1], 0.), (0., 0., cmd[2])):
+            if k != tuple(cmd) and max(abs(v) for v in k) > 1e-3 and free(*k):
+                return k, "car close - only part of the way"
+        return (0., 0., 0.), "car close - stopped"
+
+    # ------------------------------------------------ every look
+    def take(self, q, grid, pts=None, now=None):
+        """One look of the camera. Takes a moment: not in the control loop. pts: LiDAR and depth camera now, on the map, (N, 2)."""
+        with self.lock:
+            if not self.on or q["t"] <= self.took or q["pose"] is None:
+                return
+            self.took, gen, cars = q["t"], self.gen, list(self.list)
+            been = np.array(self.been, float).reshape(-1, 2)
+        pose, now = q["pose"], q["t"] if now is None else now
+        occ = _cells(grid, pose)
+        new = np.asarray(pts, float).reshape(-1, 2) if pts is not None else np.zeros((0, 2))
+        used, done, text = set(), [], []
+        for d in sorted(q["list"], key=lambda d: -d["s"]):
+            if d["hi"] >= 9. and not d["cl"] and not d["cr"]:
+                continue                                           # far away: he comes nearer before it matters
+            view = dict(d, at=pose, t=now)
+            c = self._which(cars, d, pose, used)
+            if c is None:
+                c = Car(d["kind"])
+                cars.append(c)
+            used.add(id(c))
+            c.away, fits = [], self._agrees(c, d, pose)
+            c.hits += 1 if d["s"] >= SURE else 0
+            sure = c.sure or d["s"] >= STRONG or c.hits >= 2
+            other = not c.views or all(math.hypot(v["at"][0] - pose[0], v["at"][1] - pose[1]) > .25 or abs(wrap(v["at"][2] - pose[2])) > .2 for v in c.views)
+            if other or not fits or len(c.hulls) < 3:
+                views = c.views + [view]
+                if not fits:                                       # it, or the map, moved: old looks are worth less than this one
+                    c.off += 1
+                    if c.off >= 3:
+                        views = [v for v in views if now - v["t"] < 20.][-3:]
+                else:
+                    c.off = 0
+                views = views[-Car.KEEP:]
+                P = _of_it(np.concatenate((occ, new)), views[-1])
+                best, H, cost = fit(views, P, been, c.kind, c.best)
+                done.append((c, views, best, H, sure, fits))
+            else:
+                done.append((c, c.views, c.best, None, sure, True))
+        gone = [c for c in cars if id(c) not in used and self._not_there(c, q, grid, occ, now)]
+        with self.lock:
+            if self.gen != gen or not self.on:
+                return
+            before = {id(c) for c in self.list}
+            for c, views, best, H, sure, fits in done:
+                c.views, c.best = views, best
+                if H is not None:
+                    c.hulls = (c.hulls + [H])[-3:]
+                    c.fresh()
+                if sure and not c.sure:
+                    text.append("Sees a %s, %.1f m away" % (c.kind, max(float(gap(c.line, pose[:2])), 0.)))
+                c.sure = sure
+                if fits or id(c) not in before:
+                    c.slip = 0.
+                    c.off = 0
+            self.list = self._merge([c for c in cars if c not in gone])
+            if gone:
+                text.append("A car that stood here is gone")
+            self._confirm(new, pose)
+            if text or any(H is not None for _, _, _, H, _, _ in done):
+                self._changed(new=False)
+            if self.dirty and time.monotonic() - self.saved > 10.:
+                self.store()
+        for s in text:
+            self.log("Cars: " + s)
+
+    @staticmethod
+    def _which(cars, d, pose, used):
+        """The known car this one is, or None."""
+        best = None
+        for c in cars:
+            if c.best is None or id(c) in used:
+                continue
+            l, r, f = c.expects(pose)
+            both = min(l, d["l"]) - max(r, d["r"])
+            if l - r > math.pi or both < .35 * min(l - r, d["l"] - d["r"]):
+                continue
+            off = max(d["lo"] - f, f - d["hi"], 0.)
+            if off < max(1.3, .4 * max(f, 0.)) and (best is None or off - both < best[0]):
+                best = off - both, c
+        return best and best[1]
+
+    @staticmethod
+    def _agrees(c, d, pose):
+        """Does the car still stand where he thinks, by this look?"""
+        if c.best is None:
+            return False
+        l, r, f = c.expects(pose)
+        lim = .09 + .12 / max(f, .5)
+        a, b = d["l"] - l, r - d["r"]
+        return (a < lim if d["cl"] else abs(a) < lim) and (b < lim if d["cr"] else abs(b) < lim) and max(d["lo"] - f, f - d["hi"]) < d["soft"] + .3
+
+    def _confirm(self, pts, pose):
+        """Beside a car he does not see it with the camera. Its side in the LiDAR says that the map still fits, but not how far along it he is."""
+        if len(pts) < 8:
+            return
+        for c in self.list:
+            if c.best is None or c.slip <= 5.:
+                continue
+            k = np.abs(_depth(np.asarray(c.best)[None], pts)[0]) < .18
+            if k.sum() >= 12 and np.ptp(pts[k], axis=0).max() > .8:
+                c.slip = 5.
+
+    @staticmethod
+    def _not_there(c, q, grid, occ, now):
+        """Gone is a car only when he looked at its place again and again, from several sides, and neither camera nor LiDAR found anything."""
+        pose = q["pose"]
+        if c.best is None:
+            return False
+        l, r, f = c.expects(pose)
+        if l > VIEW or r < -VIEW or not .6 < f < 4.5 or l - r > math.pi:
+            return False
+        if any(min(l, d["l"]) - max(r, d["r"]) > .3 * min(l - r, d["l"] - d["r"]) for d in q["list"]):
+            c.away = []
+            return False
+        cx, cy = c.best[0] - pose[0], c.best[1] - pose[1]
+        n = math.hypot(cx, cy)
+        if len(occ):                                               # something in between
+            f_, l_ = (occ[:, 0] - pose[0]) * cx / n + (occ[:, 1] - pose[1]) * cy / n, (occ[:, 1] - pose[1]) * cx / n - (occ[:, 0] - pose[0]) * cy / n
+            if ((f_ > .3) & (f_ < f - .3) & (np.abs(l_) < .4)).sum() > 3:
+                return False
+        c.away = (c.away + [(now, pose[0], pose[1])])[-60:]
+        places = []
+        for _, x, y in c.away:
+            if all(math.hypot(x - a, y - b) > .7 for a, b in places):
+                places.append((x, y))
+        long = now - c.away[0][0]
+        if c.sure:
+            if len(c.away) < 20 or len(places) < 3 or long < 45.:
+                return False
+        elif len(c.away) < 8 or long < 10.:
+            return False
+        if len(occ) and (_depth(np.asarray(c.best)[None], occ)[0] < 0.).sum() > (3 if c.sure else 25):
+            return False
+        return True
+
+    @staticmethod
+    def _merge(cars):
+        """The same car twice: the outline of both, for the older one."""
+        out = []
+        for c in cars:
+            if c.best is None:
+                continue
+            for o in out:
+                a, b = hull(corners(o.best)), hull(corners(c.best))
+                k = cv2.intersectConvexConvex(a.astype(np.float32), b.astype(np.float32))[0]
+                if k > .3 * min(cv2.contourArea(a.astype(np.float32)), cv2.contourArea(b.astype(np.float32))):
+                    o.hulls = (o.hulls + c.hulls)[-3:]
+                    o.sure, o.slip, o.hits = o.sure or c.sure, min(o.slip, c.slip), o.hits + c.hits
+                    o.fresh()
+                    break
+            else:
+                out.append(c)
+        return out
+
+    def json(self):
+        with self.lock:
+            return [dict(x=round(c.best[0], 2), y=round(c.best[1], 2), a=round(c.best[2], 3), l=round(c.best[3], 2), w=round(c.best[4], 2), kind=c.kind, sure=c.sure,
+                         line=np.round(c.line, 2).tolist(), m=round(c.margin(), 2)) for c in self.list if c.best is not None and c.line is not None] if self.on else []
+
+
+def _cells(grid, pose, r=6.):
+    """What the LiDAR has on the map around him: also weak traces count. (N, 2)"""
+    if grid is None or grid.ox is None:
+        return np.zeros((0, 2))
+    i, j = grid.cell(pose[0], pose[1])
+    h = int(r / RES)
+    i0, j0 = max(i - h, 0), max(j - h, 0)
+    a, b = np.nonzero(grid.ev[i0:i + h, j0:j + h] >= grid.OCC_T)
+    return np.stack((grid.ox + (i0 + a + .5) * RES, grid.oy + (j0 + b + .5) * RES), 1)
+
+
+def _of_it(pts, v, most=70):
+    """The points that can belong to the car of this look."""
+    if not len(pts):
+        return pts
+    x, y, a = v["at"]
+    c, s = math.cos(a), math.sin(a)
+    dx, dy = pts[:, 0] - x, pts[:, 1] - y
+    f, l = c * dx + s * dy, c * dy - s * dx
+    g = _wrap_arr(np.arctan2(l, f))
+    p = pts[(f > .2) & (g < v["l"] + .03) & (g > v["r"] - .03) & (f > v["lo"] - .6) & (f < v["hi"] + 3.)]
+    return p[:: len(p) // most + 1]
+
+
+class Leave:
+    """A zone turned up around him: he stands, then goes back the way he came until he is out of it. Nothing else."""
+    STAND_S, STUCK_S, MAX_S, V = 2.0, 5.0, 40.0, .22
+
+    def __init__(self, now, steps):
+        self.t, self.steps, self.at, self.moved, self.phase = now, list(steps), None, now, "stand"
+
+    def step(self, now, pose, out):
+        """out: he is outside again. -> "stop" or (vx, vy, wz). phase ends as "out" or "stuck"."""
+        if out:
+            self.phase = "out"
+        if self.phase in ("out", "stuck"):
+            return "stop"
+        if now - self.t < self.STAND_S:
+            self.moved = now
+            return "stop"
+        self.phase = "back"
+        if self.at is None or math.hypot(pose[0] - self.at[0], pose[1] - self.at[1]) > .06:
+            self.at, self.moved = pose[:2], now
+        while self.steps and math.hypot(self.steps[-1][0] - pose[0], self.steps[-1][1] - pose[1]) < .25:
+            self.steps.pop()
+        if not self.steps or now - self.moved > self.STUCK_S or now - self.t > self.MAX_S:
+            self.phase = "stuck"
+            return "stop"
+        dx, dy = self.steps[-1][0] - pose[0], self.steps[-1][1] - pose[1]
+        a = wrap(math.atan2(dy, dx) - pose[2])
+        if abs(a) > math.radians(120):                             # behind him, as nearly always: straight back
+            return -self.V, 0., float(np.clip(1.2 * wrap(a + math.pi), -.4, .4))
+        return (self.V * math.cos(a), self.V * math.sin(a), 0.) if abs(math.cos(a)) > .8 else (0., math.copysign(.25, a), 0.)

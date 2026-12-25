@@ -140,6 +140,7 @@ class GridMap:
         self.src = None
         self.version = 0
         self.virtual = []          # [(x, y, end time)] - obstacles the LiDAR does not see (glass etc.)
+        self.zones, self.zone_key, self.zone_at = [], None, None      # [(closed outline, margin m)]: cars (cars.py). Only ever more obstacles
         self.pose = None
         self.trail = []
 
@@ -289,8 +290,28 @@ class GridMap:
     def occupied(self):
         return self.ev >= self.OCC_T
 
+    def zone_mask(self):
+        """Cells inside the zones, or None."""
+        if not self.zones or self.ox is None:
+            return None
+        at = (self.zone_key, self.ox, self.oy)
+        if self.zone_at is None or self.zone_at[0] != at:
+            m = np.zeros((self.n, self.n), np.uint8)
+            for line, wide in self.zones:
+                q = np.asarray(line, float)
+                q = np.round(np.stack(((q[:, 1] - self.oy) / RES - .5, (q[:, 0] - self.ox) / RES - .5), 1)).astype(np.int32)      # (column, row)
+                cv2.fillPoly(m, [q], 1)
+                cv2.polylines(m, [q], True, 1, 2 * int(math.ceil(wide / RES)) + 1)
+            self.zone_at = at, m > 0
+        return self.zone_at[1]
+
+    def blocked(self):
+        """Obstacles and zones: for everything that plans a way or looks for room. The map itself stays as the LiDAR made it."""
+        m = self.zone_mask()
+        return self.occupied() if m is None else self.occupied() | m
+
     # ---------------------------------------------------------------- local view
-    def local(self, x, y, now, half=3.5):
+    def local(self, x, y, now, half=3.5, zones=True):
         ix, iy = self.cell(x, y)
         h = int(half / RES)
         i0, j0 = max(ix - h, 0), max(iy - h, 0)
@@ -303,6 +324,9 @@ class GridMap:
                 a, b = int((vx - self.ox) / RES) - i0, int((vy - self.oy) / RES) - j0
                 if 0 <= a < occ.shape[0] and 0 <= b < occ.shape[1]:
                     occ[a, b] = True
+        m = self.zone_mask() if zones else None
+        if m is not None:
+            occ = occ | m[i0:i1, j0:j1]
         return LocalView(self.ox + i0 * RES, self.oy + j0 * RES, occ, self.known[i0:i1, j0:j1].copy())
 
     # ---------------------------------------------------------------- saving / picture
