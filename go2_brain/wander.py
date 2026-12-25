@@ -1350,7 +1350,7 @@ class Controller:
             self.dockrun = None
 
     # ------------------------------------------------------------ cars (cars.py)
-    car_turn, car_turned = None, -1e9   # (direction to look in, since when); when he last did that
+    car_turn, car_turned = None, -1e9   # (direction to look in, since when, from where); when he last did that
     car_ask = False                   # he would like to get off the charger, but somebody has to look behind him first
 
     def _dock_frame(self):
@@ -1482,14 +1482,15 @@ class Controller:
                 cmd, note = (0., 0., cmd[2]), "looks for cars there first"
             elif (cmd[0] < -.02 or abs(cmd[1]) > .04) and c.unseen(now, pose, cmd):
                 if state in ("WANDER", "HOME") and self.car_turn is None and now > self.car_turned + 6.:       # else he would stand here for good
-                    self.car_turn = pose[2] + math.atan2(cmd[1], cmd[0]), now
+                    self.car_turn = pose[2] + math.atan2(cmd[1], cmd[0]), now, pose[2]
                 cmd, note = (max(cmd[0], 0.), 0., cmd[2]), "has not looked for cars there lately"
             if self.car_turn is not None:                              # turns there and looks, then he may
-                a, t = self.car_turn
+                a, t, a0 = self.car_turn
+                held = now - t > 1.5 and abs(math.remainder(pose[2] - a0, 2 * math.pi)) < .15      # caught on something: not now, and not again soon
                 a = math.remainder(a - pose[2], 2 * math.pi)
                 turn = (0., 0., math.copysign(.5, a))
-                if state not in ("WANDER", "HOME") or abs(a) < .35 or now - t > 9. or check_cmd(self.view, pose, turn, obs.xy)[0] != turn:
-                    self.car_turn, self.car_turned = None, now
+                if state not in ("WANDER", "HOME") or abs(a) < .35 or now - t > 9. or held or check_cmd(self.view, pose, turn, obs.xy)[0] != turn:
+                    self.car_turn, self.car_turned = None, now + 25. * held
                 else:
                     cmd, note = turn, "looks for cars there first"
         if c.inside(pose, slack=-.10) is not None:                 # in a zone the map is full of obstacles and check_cmd() cannot tell a wall: once more without

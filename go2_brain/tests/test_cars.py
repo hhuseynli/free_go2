@@ -299,14 +299,13 @@ class NeoTest(Base):
         obs = SimpleNamespace(xy=np.zeros((0, 2)))
         cmd, why = ctl._cars_gate((0., .25, 0.), "WANDER", ctl.pose, self.clock.t, obs)
         self.assertEqual((cmd, why), ((0., 0., .5), "looks for cars there first"))
-        a = ctl.pose[2] + 1.4                                          # turned there: then he may
-        ctl.cars.looks.append((self.clock.t, (ctl.pose[0], ctl.pose[1], a), []))
-        ctl.cars.trod.append((self.clock.t, (ctl.pose[0], ctl.pose[1], a)))
+        # he looked there a moment ago: then he may
+        a = ctl.pose[2] + math.pi / 2
+        ctl.cars.looks.append((self.clock.t, (ctl.pose[0], ctl.pose[1] - .9, a), []))
         ctl.car_turn = None
         cmd, why = ctl._cars_gate((0., .25, 0.), "WANDER", ctl.pose, self.clock.t, obs)
         self.assertEqual(cmd[1], .25)
-        ctl.cars.looks[-1] = (self.clock.t, (ctl.pose[0], ctl.pose[1], a), [(-.6, .6, 0.)])     # but not when a car was there
-        ctl.cars.trod = []
+        ctl.cars.looks[-1] = (self.clock.t, (ctl.pose[0], ctl.pose[1] - .9, a), [(-.6, .6, 0.)])     # but not when a car was there
         self.assertNotEqual(ctl._cars_gate((0., .25, 0.), "WANDER", ctl.pose, self.clock.t, obs)[0][1:2], (.25,))
 
     def test_very_near_look_reaches_him(self):
