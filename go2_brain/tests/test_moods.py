@@ -94,14 +94,14 @@ class ShowTest(Base):
 
     def test_party_modes_lights_and_room(self):
         for mode, dance in (("classic", None), ("disco", "dance"), ("show", "dance2"), ("chill", None)):
-            for room in (3., 1.0):
+            for room in (3., 1.0, .95):
                 ctl, r = self.start()
                 ctl.lights = Mock()
                 ctl._room = lambda: room
                 res = ctl.api("/api/party", {"on": True, "mode": mode})
-                self.assertEqual(res["ok"], room > 1.5 or dance is None, mode)
+                self.assertEqual(res["ok"], room >= moods.READY_ROOM or dance is None, mode)
                 if not res["ok"]:
-                    self.assertIn("1.5 m", res["error"])
+                    self.assertIn("1.0 m", res["error"])
                     continue
                 self.go(ctl, 90, lambda: not (ctl.show and ctl.show.active()))
                 self.assertFalse(ctl.show.active())
@@ -119,7 +119,7 @@ class ShowTest(Base):
         ctl.lights = Mock()
         ctl._room = lambda: 3.
         ctl.api("/api/party", {"on": True, "mode": "disco"})
-        ctl._room = lambda: 1.2                                                       # somebody came closer before the dance began
+        ctl._room = lambda: .95                                                       # somebody came closer before the dance began
         self.go(ctl, 90, lambda: not ctl.show.active())
         self.assertNotIn("dance", r.actions)
         ctl._room = lambda: 3.

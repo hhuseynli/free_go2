@@ -309,7 +309,7 @@ $("stop").onclick = e => { if (e.detail === 0) stop(); };          // keyboard a
 const busyNow = () => st && (st.home && st.home.active || st.dock && st.dock.run && st.dock.run.active);
 const act = n => () => post("/api/action", { name: n });
 const ges = n => () => { if (!lies()) post("/api/gesture", { name: n }); };
-const untried = (n, q) => () => { if (!lies()) ask(q + " Nobody has tried this one on Neo. Stand beside him with the remote. He needs 1.5 m of free space all around him.", "Start", act(n)); };
+const untried = (n, q) => () => { if (!lies()) ask(q + " Nobody has tried this one on Neo. Stand beside him with the remote. He needs 1 m of free space all around him.", "Start", act(n)); };
 const TRY = {                                            // moves he has never made: once, with the owner beside him, before he may do them by himself
   rear: ["Rear legs", "He stands up on his rear legs for 4 seconds. He needs 1.5 m free all around him, and everybody 3 m away. The dispenser pulls him backwards: he can fall."],
   front: ["Front legs", "He stands on his front legs for 3 seconds, upside down: cards can fall out, and he can fall on the dispenser. It is hard work for his front right leg. Try this one last. 1.5 m free, everybody 3 m away."],

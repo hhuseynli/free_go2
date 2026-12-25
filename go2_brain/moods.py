@@ -91,7 +91,7 @@ def party(dance):
 
 # What the app offers. secs: about how long, room: m around his middle, colours: change every so many beats, flash: ms or None.
 # "disco" and "show" use the two dances the Go2 brings along. Nobody has measured how far he moves in them: hence the room.
-READY_ROOM = 1.5
+READY_ROOM = 1.0             # m around his middle: 0.42 to turn + 0.35 that he may wander off, as for the cross step, and 0.2 to spare: not measured yet. 1.5 was too much for the owner's rooms
 MODES = {
     "classic": {"title": "Classic", "secs": 35, "room": 0.8, "colours": ("purple", "cyan", "green", "yellow"), "beats": 4, "flash": None},
     "disco": {"title": "Disco", "secs": 40, "room": READY_ROOM, "colours": ("red", "blue", "yellow", "purple", "green", "cyan"), "beats": 4, "flash": 500},
