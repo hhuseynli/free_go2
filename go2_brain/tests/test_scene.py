@@ -218,6 +218,46 @@ class MoreTest(unittest.TestCase):
         self.assertEqual(s._stay([], lambda x, y: True), [])                 # carried away
 
 
+class SteadyTest(unittest.TestCase):
+    """2026-12-26, Neo lay still in an empty room: 53 of 60 pictures were different."""
+    POST, BOX = dict(k="post", x=1.16, y=-.49, a=0., l=.08, w=.08), dict(k="object", x=1.35, y=-.30, a=1.3, l=.33, w=.31)
+
+    def test_trembling_shapes_stand_still(self):
+        rng, s, seen = np.random.default_rng(1), scene.Steady(), []
+        for n in range(200):
+            now = [dict(t, x=t["x"] + rng.normal(0, .015), y=t["y"] + rng.normal(0, .015)) for t in (self.POST, self.BOX) if rng.random() < .6]
+            seen.append(s.things(now, [], lambda x, y: False))
+        self.assertTrue(all(sorted(t["k"] for t in q) == ["object", "post"] for q in seen[10:]))
+        self.assertLessEqual(sum(a != b for a, b in zip(seen[10:], seen[11:])), 2)
+
+    def test_moved_gone_and_another_name(self):
+        s = scene.Steady()
+        look = lambda now, free=False, n=1, people=(): [s.things([dict(t) for t in now], [], lambda x, y: free, people) for _ in range(n)][-1]
+        look([self.BOX], n=10)
+        self.assertAlmostEqual(look([dict(self.BOX, x=1.6)], n=20)[0]["x"], 1.6, delta=.13)      # pushed a bit: it follows
+        self.assertEqual(len(look([], free=True, n=3)), 1)
+        self.assertEqual(look([], free=True), [])                                                 # bare floor there: gone soon
+        look([self.BOX], n=5)
+        self.assertEqual(len(look([], n=14)), 1)                                                  # only not seen: it stays for a while
+        self.assertEqual(look([]), [])
+        look([self.BOX], n=5)
+        chair = dict(self.BOX, k="chair")
+        self.assertEqual(look([chair], n=5)[0]["k"], "object")
+        self.assertEqual(look([chair])[0]["k"], "chair")
+        look([self.BOX], n=30)
+        self.assertEqual(look([], people=[(1.4, -.3)]), [])                                       # that was somebody who stood there
+
+    def test_the_outline(self):
+        F = lambda x: np.array([[0., 0.], [x, 0.], [x, 3.], [0., 3.]])
+        s = scene.Steady()
+        s.outline(F(4.), [F(4.)])
+        for x in (4.05, 3.95, 5., 4., 5., 5., 4.02) * 5:
+            self.assertEqual(s.outline(F(x), [F(x)])[0][1][0], 4.)
+        for _ in range(4):
+            got = s.outline(F(5.), [F(5.)])
+        self.assertEqual(got[0][1][0], 5.)                                                        # really different, four looks long
+
+
 class SceneTest(unittest.TestCase):
     def test_people_are_not_furniture_and_not_in_the_wall(self):
         s, g, hit = scene.Scene(), world([(3.0, 3.3, 1.8, 2.1)], pose=(1.0, 2.0, 0.0)), [[2.0, 0.0], [2.0, .05]]

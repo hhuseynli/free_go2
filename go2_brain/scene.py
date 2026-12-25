@@ -469,6 +469,75 @@ def _nearest(walls, x, y, least=0.0):
     return best
 
 
+# ------------------------------------------------------------ a picture that stands still
+def _off(P, Q):
+    """How far the corners of the lines P are from the lines Q, m."""
+    far = 0.0
+    for p in np.vstack(P) if len(P) else ():
+        q = _nearest(Q, float(p[0]), float(p[1]))
+        far = max(far, q[2] if q is not None else 9.0)
+    return far
+
+
+class Steady:
+    """The LiDAR map trembles at its limits: on 2026-12-26 an object came and went and a post hopped by 3 cm, in 33 of 40 looks,
+    while Neo lay still in an empty room. So a shape, once found (Scene._sure), goes only after several looks without it, and moves only
+    when it is worth it. What memory.py knows of is steady already."""
+    GOES, EMPTY, OTHER = 15, 4, 6                # looks: missing until it goes / the same when he sees floor there / until it is called something else
+    MOVE_M, LINE_M, LINES, LONG = .12, .15, 4, 20   # m, less than this is no move / the same for walls and floor / looks with the same new outline until it counts / until any does
+
+    def __init__(self):
+        self.list, self.lines, self.next, self.odd, self.same = [], None, None, 0, 0
+
+    def things(self, now, known, free, people=()):
+        """now: shapes of this look. known: what the memory shows. free(x, y): empty floor. people: [(x, y)]"""
+        left, pair = list(range(len(now))), {}
+        for _, i, j in sorted((math.hypot(t["x"] - o["mean"]["x"], t["y"] - o["mean"]["y"]) + .15 * (t["k"] != o["k"]), i, j) for i, o in enumerate(self.list) for j, t in enumerate(now)
+                              if math.hypot(t["x"] - o["mean"]["x"], t["y"] - o["mean"]["y"]) < max(.3, .35 * max(o["l"], t["l"]))):      # the closest pairs first: a post beside a box stays the post
+            if i not in pair and j in left:
+                pair[i] = now[j]
+                left.remove(j)
+        for i, o in enumerate(self.list):
+            t = pair.get(i)
+            if t is None:
+                o["miss"] += 1 if o["k"] != "table" else self.GOES            # _keep has looked for its legs already
+                o["bare"] = o["bare"] + 1 if all(free(o["x"] + u * o["l"], o["y"] + v * o["l"]) for u, v in ((0, 0), (.3, 0), (-.3, 0), (0, .3), (0, -.3))) else 0
+                continue
+            o.update(n=o["n"] + 1, miss=0, bare=0)
+            o["new"] = o["new"] + 1 if t["k"] != o["k"] else 0
+            g = 1.0 / min(o["n"], 8)
+            for k in o["mean"]:
+                o["mean"][k] += g * (t[k] - o["mean"][k])
+            m = o["mean"]
+            if o["new"] >= self.OTHER:
+                o.update({k: t[k] for k in "kxyalw"}, new=0, mean={k: t[k] for k in "xylw"})
+            elif math.hypot(m["x"] - o["x"], m["y"] - o["y"]) > self.MOVE_M or max(abs(m["l"] - o["l"]), abs(m["w"] - o["w"])) > .2:
+                o.update(m, a=t["a"])
+        self.list += [dict({k: t[k] for k in "kxyalw"}, n=1, miss=0, bare=0, new=0, mean={k: t[k] for k in "xylw"}) for t in (now[j] for j in left)]
+        self.list = [o for o in self.list if o["miss"] < self.GOES and o["bare"] < self.EMPTY]
+        big = known + [o for o in self.list if o["k"] not in ("object", "post")]
+        return [{k: o[k] for k in "kxyalw"} for o in self.list if not any(q is not o and inside(o, q, .12) for q in big)
+                and not (o["miss"] and any(math.hypot(o["x"] - x, o["y"] - y) < .6 for x, y in people))]
+
+    def _like(self, a, b):
+        """Are the two rooms, (floor, walls), the same but for the trembling?"""
+        F, G = ([np.vstack([q[0], q[0][:1]])] for q in (a, b))
+        return max(_off(F, G), _off(G, F), _off(a[1], b[1]), _off(b[1], a[1])) < self.LINE_M
+
+    def outline(self, floor, walls):
+        """The room as shown: the old lines, until the new ones are really different and stay so."""
+        now = floor, walls
+        if self.lines is None or self._like(now, self.lines):
+            self.lines, self.next, self.odd = self.lines or now, None, 0
+            return self.lines
+        self.odd += 1
+        self.same = self.same + 1 if self.next is not None and self._like(now, self.next) else 1
+        self.next = now
+        if self.same >= self.LINES or self.odd >= self.LONG:
+            self.lines, self.next, self.odd = now, None, 0
+        return self.lines
+
+
 # ------------------------------------------------------------ everything together
 class Scene:
     CALL_S = 1.0                # s: so long a recognised face waits for its person in the picture
@@ -479,6 +548,7 @@ class Scene:
         self.version = -1
         self.memory = memory or Memory()                                  # what he knows of also when he does not see it now
         self.people, self.names, self.tables, self.known, self.empty, self.solid, self.stays = People(), Names(), [], [], set(), [], []
+        self.steady = Steady()
         self.called = None                                                # (when, name, x, y): recognised, but not found among the people yet
         self.room, self.key, self.t, self.cam_t, self.front_t, self.spot_t, self.made = None, 0, -1e9, None, None, None, None
 
@@ -488,7 +558,7 @@ class Scene:
 
     def _clear(self):
         self.people, self.names, self.room, self.t, self.tables, self.known, self.empty, self.solid, self.stays = People(), Names(), None, -1e9, [], [], set(), [], []
-        self.version, self.called = -1, None
+        self.version, self.called, self.steady = -1, None, Steady()
 
     def call(self, now, name, x, y):
         """A face was recognised just now, on the person at x, y (map metres), the only one in the picture."""
@@ -569,7 +639,12 @@ class Scene:
                     things = self.memory.look(now, things, pose, r["seen"], len(w) > 0, [(p["x"], p["y"]) for p in self.people.list if p["hits"] >= 2])
                     for o in self.memory.gone:
                         self.names.forget(o["k"], o["x"], o["y"])
-                    out = dict(floor=np.round(r["floor"], 2).tolist(), walls=[np.round(q, 2).tolist() for q in r["walls"]],
+                    mine = {(o["k"], o["x"], o["y"]) for o in self.memory.things}
+                    known = [t for t in things if (t["k"], t["x"], t["y"]) in mine]
+                    people = [(p["x"], p["y"]) for p in self.people.list if p["hits"] >= 2]
+                    things = self.steady.things([t for t in things if (t["k"], t["x"], t["y"]) not in mine], known, r["seen"], people) + known
+                    floor, walls = self.steady.outline(r["floor"], r["walls"])
+                    out = dict(floor=np.round(floor, 2).tolist(), walls=[np.round(q, 2).tolist() for q in walls],
                                things=[dict(k=t["k"], **{n: round(float(t[n]), 2) for n in ("x", "y", "a", "l", "w")}) for t in things])
                     if out != self.made:
                         self.made, self.key = out, self.key + 1
