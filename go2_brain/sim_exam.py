@@ -19,7 +19,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CASES, HISTORY = os.path.join(HERE, "sim_cases.json"), os.path.join(HERE, "logs", "exam.jsonl")
 # kind: (runs, at least this share must end up charging)
 PLAN = {"mission": (100, .98), "dock": (60, .98), "nasty": (80, .93), "restart": (30, .97), "restart_wrong": (20, .90),
-        "restart_other": (10, .97), "guard": (15, .97)}
+        "restart_other": (10, .97), "guard": (15, .97), "cars": (40, .90)}
+# cars: that he gets where he should. Besides, one touch of a car in any run fails the whole exam
 
 
 def main():
@@ -68,6 +69,10 @@ def main():
         rows[k] = [good, len(q), touch]
         secs = sorted(d["secs"] for d in q if d["ok"]) or [0]
         print("%-15s %3d of %3d ok, touched something in %d, usually %d s   %s" % (k, good, len(q), touch, secs[len(secs) // 2], "" if fine else "<- BELOW %.0f%%" % (100 * need)))
+    scratched = [d for d in res if d.get("car_touches")]
+    if scratched:
+        passed = False
+        print("TOUCHED A CAR in %d runs: %s   <- NEVER ALLOWED" % (len(scratched), [d["seed"] for d in scratched][:10]))
     for d in res:
         if not d["ok"] and (d["seed"], d["kind"]) not in known:
             book["cases"].append(dict(seed=d["seed"], kind=d["kind"], note=d["why"][:80]))

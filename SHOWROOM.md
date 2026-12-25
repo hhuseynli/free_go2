@@ -1,7 +1,8 @@
 # Neo in the showroom
 
 **Cars:** Neo cannot protect cars yet. His LiDAR sees low bumpers, glass and dark paint badly. Until that is built and proven, he only runs in a
-taped-off area without cars.
+taped-off area without cars. What exists is a first version that looks for cars with the front camera ("Cars here" in the app, off by default, only tried in the
+simulator and on pictures). It changes nothing in the sentence above. How it is measured first: "First test beside a real car", below.
 
 ## Before the first start (Jetson)
 
@@ -51,6 +52,23 @@ MIC=plughw:2,0
 | 11 | Both cameras | app, phone upright, Camera; somebody stands 2 m in front | shoes to face in one picture |
 | 12 | Carried away | wandering off, carry him 3 m, let him live, "Go charge" | finds the charger |
 | 13 | Three hours with everything on | somebody stays near | no rescue, no collision |
+
+## First test beside a real car
+
+Two people, one with the remote in hand all the time. An own old car or one with a soft cover, not one for sale. Taped area otherwise empty. Wandering off, Neo off the
+charger. **He does not walk by himself in steps 1 to 4.** Write down every number. Stop at the first step that fails.
+
+1. Neo stands 3 m from the side of the car and looks at it. App: More, "Cars here" on. Within 5 s it says "1 car", and the Map page shows it where it stands. If the
+   line says that he cannot look for cars, the model or the camera is missing: stop here (`python3 check.py`).
+2. Standing still, set down by hand: 3 m, 2 m, 1.5 m and 1 m from the side, the front, the back and one corner. Each time tap "Forget the cars", wait 10 s, and measure with a tape from his body to
+   the nearest part of the car, bumper included. **Good when the car is there every time and the app never says more metres than the tape.** Do the same in front of a door only (no wheel in the picture, 1 m):
+   on pictures this was missed most often.
+3. No car in front of him, half a turn away: no new car on the map in 5 minutes. People, a desk and a poster of a car in front of him: write down what he takes for a car.
+4. With the remote (not the app) walk him slowly once round the car, 1.5 m away, back to the start. The outline must stay on the car: again the tape against the number, on all
+   four sides. The remote ignores all zones, so whoever drives keeps the distance.
+5. Only if 1 to 4 were good every time: lay soft cushions against the car, no thicker than 25 cm. Drive him with the joystick of the app, slowly, towards the car, a thumb on STOP. He must stop by himself at least
+   0.45 m from the car, long before the cushions. Ten times, from different sides.
+6. Letting him walk by himself near a car comes after that, on another day, with the numbers of steps 1 to 5 looked at.
 
 ## Setting up the room
 

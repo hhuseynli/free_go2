@@ -90,7 +90,7 @@ def route(grid, pose, spots, now, shut=()):
     Only over floor it has seen. The map also holds false specks, often in doorways the robot walked through: where it
     walked before it may plan through them (at a high price). They are cleared, or prove real, when the LiDAR sees
     that place again; the local planner and check_cmd never drive into them."""
-    occ = grid.occupied()
+    occ = grid.blocked()
     ks, js = np.where(grid.known.any(1))[0], np.where(grid.known.any(0))[0]
     if grid.ox is None or not len(ks):
         return []

@@ -73,7 +73,7 @@ class Life:
         if not len(t):
             return []
         i0, i1, j0, j1 = max(i.min() - 30, 0), i.max() + 31, max(j.min() - 30, 0), j.max() + 31
-        room = cv2.distanceTransform((~grid.occupied()[i0:i1, j0:j1]).astype(np.uint8), cv2.DIST_L2, 5)[i - i0, j - j0] * RES
+        room = cv2.distanceTransform((~grid.blocked()[i0:i1, j0:j1]).astype(np.uint8), cv2.DIST_L2, 5)[i - i0, j - j0] * RES
         good = (room >= NAP_ROOM[0]) & (room <= NAP_ROOM[1]) if nap else room >= WALK_ROOM
         return [tuple(p) for p in t[good].tolist()]
 

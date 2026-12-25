@@ -259,6 +259,10 @@ Without an object model (`models/objects.engine`) only tables and chairs on four
   It looks once a second while somebody has the app open, else every 5 s. Missing or broken file: shapes without names, nothing else changes; the log says so.
   A name shows after 3 sure looks (2 when very sure). Furniture that the edge of the picture cuts off gives no new name and changes none. People and robots are left to the pose model and `robots.py`.
   YOLO26 is AGPL-3.0: check that before selling this.
+- **"Cars here"** (More, off by default): a first version, not measured beside a real car. **He does not protect cars: he only runs in an area without cars.** With it on, `cars.py` turns the
+  boxes of the same model, the LiDAR and the depth camera into closed outlines with a margin (0.45 m, more the longer he has walked without seeing the car, 0.3 m more when not sure). They go into the map as occupied
+  floor (`GridMap.zones`), so planner, `check_cmd()` and docking avoid them; `Cars.guard()` checks every command once more. He walks at most 0.3 m/s, never by himself without a working
+  camera and model, and leaves the charger only when somebody has looked behind him. Kept in `maps/cars.json`. Simulator: `sim_office.py run --kind cars`, exam group `cars` (one touch of a car fails the exam).
 - STOP repeats until the robot confirms it. Without an answer it says so: then use the remote.
 - **HTTPS** (hold to talk, push messages, full install on Android): `--tls-cert fullchain.pem --tls-key privkey.pem`, then `https://<name>:8443`.
   With Tailscale: `tailscale cert <machine>.<tailnet>.ts.net` makes both files. Keep them outside this folder.

@@ -74,6 +74,7 @@ import robots
 import tricks
 import undock
 import work
+import cars
 import walls
 import wifi
 
@@ -115,6 +116,7 @@ WALK_READY, READY_MOVE = 100, 1006    # state (error_code) after every stop and 
 POISE_S, POISE_AGAIN = 3.0, 0.4       # He leans in 1013, the balancing stand, and 1091, a pose. Right after a stop he does not take the request for it (2026-12-26:
                                       # ten gestures, the first one lost every time, the second one taken within 0.1 s): so it is sent until his state changes. s
 HALT_S = 20.0                         # a dance takes no stop: it went on for 14 s after STOP (2026-12-26). So long it is asked again
+CARS_NO = "Not with cars around: he can wander off or fall while he does it"
 TRICKING = "He is doing a trick. Press STOP first"
 SITTING = "He is sitting. Stand him up first"
 CROSS_ROOM, CROSS_AWAY = 0.6, 0.35      # m: the cross step ends when something is this close, or when he has wandered this far off
@@ -188,6 +190,8 @@ class Controller:
         self.map_saved_t = now
         self.pad = homing.Pad(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "dock.json"), self.log)
         self.walls = walls.Walls(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "walls.json"), fresh=getattr(args, "fresh_map", False))
+        self.cars = cars.Cars(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "cars.json"), fresh=getattr(args, "fresh_map", False), log=lambda m: self.log(m))
+        self.car_eye, self.leave, self.leave_gen, self.car_was, self.car_why = None, None, 0, False, None      # car_eye: the Spotter (or the simulator's camera)
         self.things = memory.Memory(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "things.json"), self.log,
                                     hold=lambda: self.map_pending, fresh=getattr(args, "fresh_map", False))      # for the picture in the app only
         self.home = None                   # homing.Homing while going back to the charger
@@ -319,6 +323,7 @@ class Controller:
         if self.cam is not None and not getattr(args, "sim", False):
             from spotter import Spotter
             self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, self._stood, self.cam)
+            self.car_eye, self.spotter.docking = self.spotter, self._dock_frame
             threading.Thread(target=self._keep_looking, name="things", daemon=True).start()
         threading.Thread(target=self._poll_motion_mode, daemon=True).start()
 
@@ -386,6 +391,8 @@ class Controller:
         st = self.robot.state                 # sport_mode always reads 0 on our Go2: go by the height too
         lying = sport_mode in LYING_MODES or (st is not None and st.body_height < 0.2)
 
+        if self.cars.on:
+            self._cars_watch(now, view, pose, obs, remote, lying)
         with self.lock:
             gen = self.step_gen = self.gen
             joy, joy_t = self.joy, self.joy_t
@@ -399,6 +406,7 @@ class Controller:
             self.last_manual = now
         if joy_on or remote:
             self.play_want = -1e9              # somebody drives him: no game out of the blue when they let go
+            self.leave = None
         resume_at = max(max(self.last_manual, self.last_remote, self.busy_until) + a.resume_after, self.hold_until)
         if auto:
             self.roam = True
@@ -504,6 +512,8 @@ class Controller:
             else:
                 cmd, notes = manual_filter(raw, obs)
             info = "Driving by joystick"
+        elif self.leave is not None:
+            state, (cmd, info, notes) = "CAR", self._leave_step(gen, lying, obs, pose, now)
         elif dr is not None and dr.active():
             state = "DOCK"
             with self.cmd_lock:
@@ -624,6 +634,10 @@ class Controller:
             self.wanderer.observe(obs, pose, now)  # collect trail/memory while driving by hand too (old planner)
 
         cmd = self._walk_style(cmd, state, cam_snap, obs, now)
+        if self.cars.on and isinstance(cmd, tuple):
+            cmd, why = self._cars_gate(cmd, state, pose, now, obs)
+            if why is not None:
+                notes, info = list(notes) + [why], why if cmd == "stop" else info
         if isinstance(cmd, tuple) and max(abs(c) for c in cmd) < 1e-3:
             cmd = "stop"
         self.gw.sent = cmd if isinstance(cmd, tuple) else (0.0, 0.0, 0.0)
@@ -706,6 +720,7 @@ class Controller:
             self.grid.update(None, pose, now)
         if not self.map_pending:
             self.walls.refresh(self.grid, now)
+        self.cars.refresh(self.grid)
         self.view, self.pose = self.grid.local(pose[0], pose[1], now), pose
         if not getattr(self.args, "sim", False) and now - self.map_saved_t > MAP_SAVE_SEC and not self.map_pending:
             self.map_saved_t = now
@@ -775,6 +790,9 @@ class Controller:
     def _lost_places(self, keep):
         """The lines and the things go with their map: it waits (keep), or it is thrown away and an older one waits on."""
         self.things.lost(keep)
+        m = self.cars.lost(keep)
+        if m:
+            self.log("%d car%s went with a map that is gone: he has to see them again" % (m, "" if m == 1 else "s"))
         n = self.walls.lost(keep)
         if n:
             self.log("%d line%s he must not cross went with a map that is gone: draw them again" % (n, "" if n == 1 else "s"))
@@ -839,6 +857,7 @@ class Controller:
         j = self.joined
         self.scene.clear()
         self.walls.apart()
+        self.cars.apart()
         self.things.lost()                                            # all of them wait: what is not there is forgotten when he looks
         self._swap_map(j["new"], mapfind.inverse(j["T"]))
         self.walls.store()
@@ -867,6 +886,7 @@ class Controller:
         mapfind.merge(old, new, T)
         self._swap_map(old, T)
         self.walls.found()
+        self.cars.found()
         self.things.found()
         self.pad.move(mapfind.apply(T, self.pad.pose) if self.pad.pose is not None else f.pad, pose[3])
         self.log("Found my place on the old map" + (": the charger is known again" if self.pad.pose is not None else ""))
@@ -888,6 +908,7 @@ class Controller:
         self.lock_map.reset()
         self.lock_map.fix = self.grid.fix = fix
         self.walls.move(T)
+        self.cars.move(T)
         self.things.move(T)
         self.scene.clear()
         self.gw.reset()
@@ -912,6 +933,7 @@ class Controller:
             os.makedirs(MAP_DIR, exist_ok=True)
             if self.walls.fresh:                     # --fresh-map: lines and charger of the old place must not come back with the new map
                 self.walls.save()
+                self.cars.save()
                 if self.pad.pose is None:
                     self.pad.forget()
             fresh = self.things.fresh
@@ -1043,6 +1065,8 @@ class Controller:
         if pose is not None:
             view = self.view
             out["names"] = both.names(pose, out["people"], (self.scene.made or {}).get("things", []), (lambda a: view.ray(pose[0], pose[1], np.array(a), 5.0)) if view is not None else None)
+        if self.cars.on:
+            out["cars"] = self.cars.json()
         return out
 
     def reset_map(self):
@@ -1054,6 +1078,7 @@ class Controller:
         self.jump.reset()
         self.grid.clear()
         self.walls.clear()
+        self.cars.clear()
         self.things.clear()
         self.scene.clear()
         self.lock_map.reset()
@@ -1169,7 +1194,7 @@ class Controller:
                 "nav": self.gw.debug() if self.view is not None else self.wanderer.debug(),
                 "grid": self._viz(self.view, self.pose) if self.view is not None else None,
                 "map_v": self.grid.version,
-                "walls": len(self.walls.lines), "motors": self.heat.json(), "https": self.https, "alerts": self.alerts.list(), "links": self.links.state if self.links is not None else None,
+                "walls": len(self.walls.lines), "cars": self._cars_status(), "motors": self.heat.json(), "https": self.https, "alerts": self.alerts.list(), "links": self.links.state if self.links is not None else None,
                 "push_key": self.alerts.push.key if self.alerts.push is not None else "",
                 "mood": self.mood.name if getattr(self.args, "moods", False) else "",
                 "excited": [int(round(self.mood.level * 100)), self.mood.word()] if getattr(self.args, "moods", False) else None,
@@ -1232,6 +1257,9 @@ class Controller:
         """Start only from idle. Serialize admission with STOP and all posture commands."""
         if self.args.sim:
             return "No docking in simulation"
+        why = self._cars_no(time.monotonic()) or self._car_at_charger()
+        if why:
+            return why
         sensors = self._dock_sensors()
         with self.cmd_lock:
             if self.dockrun is not None and self.dockrun.active():
@@ -1270,6 +1298,9 @@ class Controller:
         charging = self.robot.charging()
         if charging is not False:
             return "Already charging" if charging else "No battery data"
+        why = self._cars_no(time.monotonic()) or self._car_at_charger()
+        if why:
+            return why
         if self.pad.pose is None:
             return ("Still finding my place on the old map. Let me wander a bit first." if self.finder is not None and self.finder.pad is not None
                     else "He does not know where his charger is yet. Drive him in front of it, then More, Dock from here")
@@ -1405,9 +1436,19 @@ class Controller:
             return "Neo is not on the charger"
         if self.args.dry_run:
             return "DRY-RUN: nothing is sent to the robot"
+        why = self._cars_no(now, lying=True)
+        if why:
+            return why
         self._start_undock("Asked to", now, asked=True, sure=sure)
 
     def _start_undock(self, why, now, asked=False, sure=False):
+        if self.cars.on and not asked:                 # he backs off it, and there he sees nothing: somebody has to look whether a car is there
+            if not self.car_ask:
+                self.car_ask = True
+                self.log(why + ". Cars here: somebody has to look behind him, then tap Get off")
+            self.leaving, self.leave_since, self.lost_since = False, None, None
+            return
+        self.car_ask = False
         self._dock_sensors()
         self._dock_action("lidar_on")
         with self.cmd_lock:
@@ -1435,6 +1476,174 @@ class Controller:
             dr.result += ". Next try in a minute"
             self.log(dr.result)
             self.dockrun = None
+
+    # ------------------------------------------------------------ cars (cars.py)
+    car_turn, car_turned = None, -1e9   # (direction to look in, since when, from where); when he last did that
+    car_held, car_helpless = None, False    # (since when, x, y) he is about here on the way home; he has asked for help
+    car_ask = False                   # he would like to get off the charger, but somebody has to look behind him first
+
+    def _dock_frame(self):
+        s = self.dock_sens
+        return (s.raw, s.raw_at) if s is not None and s.enabled.is_set() else (None, 0.0)
+
+    def _cars_no(self, now, lying=False):
+        """Cars are expected here: why he does not walk by himself now, or None. lying: he looks when he stands."""
+        c, eye = self.cars, self.car_eye
+        if not c.on:
+            return None
+        if eye is None:
+            return "Cars here, but his camera is off: he does not walk by himself"
+        if not eye.ok:
+            return "Cars here, but he cannot recognise cars (no object model): he does not walk by himself"
+        if self.map_pending or c.old:
+            return "Cars stand here and he does not know where he is. Drive him until he does"
+        if lying:
+            return None
+        if self.view is None or self.pose is None:
+            return "Cars here, but he has no map position"
+        q = eye.car_look
+        if q is None or now - q["t"] > cars.LOOK_OLD:
+            return "Cars here: his front camera has not looked for cars just now"
+        return None
+
+    def _car_at_charger(self):
+        return "A car is too close to the charger" if self.cars.on and self.pad.pose is not None and self.cars.covers(self.pad.pose) else None
+
+    def _cars_watch(self, now, view, pose, obs, remote, lying):
+        """Every step while cars are expected: new looks, and whether he is in a zone."""
+        c, eye = self.cars, self.car_eye
+        self.car_ask = self.car_ask and lying
+        if eye is not None:
+            eye.cars = True
+        if self.dock_sens is not None:
+            self.dock_sens.keep = True
+        self.car_why = self._cars_no(now, lying)
+        if view is None or pose is None or self.map_pending or pose[3:4] != (self.grid.src,):
+            return
+        if self.robot.remote_active() or now >= self.trick_until:
+            c.tick(now, pose, self.robot.velocity())
+        q = eye.car_look if eye is not None else None
+        if q is not None and q["t"] > c.took and not c.busy and now - q["t"] < cars.LOOK_OLD:
+            co, si, xy = math.cos(pose[2]), math.sin(pose[2]), np.asarray(obs.xy, float).reshape(-1, 2)
+            xy = xy[np.hypot(xy[:, 0], xy[:, 1]) < 6.]
+            pts = np.stack((pose[0] + co * xy[:, 0] - si * xy[:, 1], pose[1] + si * xy[:, 0] + co * xy[:, 1]), 1)
+            c.busy = True
+
+            def job():
+                try:
+                    c.take(q, self.grid, pts[::len(pts) // 1500 + 1])
+                except Exception as e:  # noqa: BLE001  the cars he knows stay, but without new looks he must not walk
+                    c.took = q["t"]
+                    self.log("Cars: {!r}".format(e))
+                    if eye is not None:
+                        eye.car_look = None
+                finally:
+                    c.busy = False
+            self._in_background(job)
+        k = self.car_held
+        if self.home is None or self.home.phase not in ("go", "explore") or k is None or math.hypot(pose[0] - k[1], pose[1] - k[2]) > .8:
+            if self.car_held is not None and self.car_helpless:
+                self.alerts.over("car help")
+            self.car_held, self.car_helpless = (now, pose[0], pose[1]), False
+        elif now - k[0] > 120. and not self.car_helpless:          # the ways between the cars are too narrow, or he cannot look where he has to go
+            self.car_helpless = True
+            self.log("On the way to the charger he does not get past the cars")
+            self.alerts.add("car help", "Neo does not get past the cars to his charger. Walk him there with the remote", urgent=True)
+        q = c.inside(pose)
+        busy = [n for n, k in (("home", self.home), ("dock", self.dockrun), ("come", self.come), ("greet", self.greet), ("play", self.play), ("show", self.show), ("measure", self.measure))
+                if k is not None and k.active()]
+        if q is not None and not self.car_was and not lying:
+            self.log("A car is closer than it may be (%.1f m, he wants %.1f m)%s" % (max(q[1], 0.), q[0].margin(), "" if remote else ": he stops"))
+            self.alerts.add("car in", "Neo stands too close to a car (%.1f m). Look after him, best with the remote" % max(q[1], 0.), urgent=True)
+        elif q is None and self.car_was:
+            self.alerts.over("car in")
+        self.car_was = q is not None and not lying
+        if q is not None and not lying and self.leave is None and (busy or self.auto or self.track) and now - max(self.last_manual, self.last_remote) > self.args.resume_after:
+            self._home_cancel("a car is too close")
+            self._dock_abort("a car is too close")
+            if self.measure is not None and self.measure.active():
+                self.measure.fail("a car is too close")
+                self._measure_end()
+            with self.cmd_lock:
+                with self.lock:
+                    self.gen += 1                                  # ends whatever he was doing
+                    self.leave_gen, self.play_want = self.gen, -1e9
+                self._send_stop(force=True)
+                self.leave = cars.Leave(now, c.steps)
+            self._set_track(False, "a car is too close")
+            self.gw.reset()
+            self._bark("no")
+        if "home" in busy or "dock" in busy and not isinstance(self.dockrun, undock.Undock):
+            why = self._car_at_charger() if self.dockrun is None or self.dockrun.phase != "lie" else None
+            if why:
+                self._home_cancel(why)
+                self._dock_abort(why)
+                self.log(why)
+
+    def _leave_step(self, gen, lying, obs, pose, now):
+        """A zone turned up around him: stands, then back the way he came. He stops for good when that does not help."""
+        lv = self.leave
+        if gen != self.leave_gen or lying or pose is None:              # STOP, or somebody took over
+            self.leave = None
+            return "stop", "Standing beside a car", []
+        cmd = lv.step(now, pose, self.cars.inside(pose, slack=-.05) is None)
+        if lv.phase == "out":
+            self.log("Far enough from the car again")
+            self.leave = None
+            self.gw.reset()
+            return "stop", "Far enough from the car again", []
+        if lv.phase == "stuck":
+            self.alerts.add("car stuck", "Neo cannot get away from a car by himself. Walk him away with the remote", urgent=True)
+            return "stop", "Too close to a car. Walk him away with the remote", []
+        if cmd == "stop":
+            return cmd, "A car is too close: he stops", []
+        if not obs.has_lidar:
+            return "stop", "Waiting for LiDAR", []
+        if now - lv.moved > lv.LOOK_S:
+            return self.cars.look_at(now, pose), "No way back: he looks at the car again", []
+        return cmd, "Going back the way he came, away from a car", []
+
+    def _cars_gate(self, cmd, state, pose, now, obs):
+        """The last check of every walk command while cars are expected. It takes motion away, or turns him on the spot to look first. -> (command or "stop", note or None)"""
+        c, alone = self.cars, state != "MANUAL"
+        if alone and self._cars_no(now) is not None:
+            return "stop", self._cars_no(now)
+        if pose is None or self.view is None or self.map_pending:
+            return cmd, "No map position: he does not know where the cars are" if c.list or c.old else None       # by joystick only: somebody drives him
+        note = None
+        if alone:
+            v = math.hypot(cmd[0], cmd[1])
+            if v > cars.SPEED:
+                cmd = (cmd[0] * cars.SPEED / v, cmd[1] * cars.SPEED / v, cmd[2])
+            at = self.car_eye.car_look["pose"][2]
+            if cmd[0] > .02 and abs(math.remainder(at - pose[2], 2 * math.pi)) > cars.TURNED:
+                cmd, note = (0., 0., cmd[2]), "looks for cars there first"
+            elif (cmd[0] < -.02 or abs(cmd[1]) > .04) and c.unseen(now, pose, cmd):
+                if state in ("WANDER", "HOME") and self.car_turn is None and now > self.car_turned + 6.:       # else he would stand here for good
+                    self.car_turn = pose[2] + math.atan2(cmd[1], cmd[0]), now, pose[2]
+                cmd, note = (max(cmd[0], 0.), 0., cmd[2]), "has not looked for cars there lately"
+            if self.car_turn is not None:                              # turns there and looks, then he may
+                a, t, a0 = self.car_turn
+                held = now - t > 1.5 and abs(math.remainder(pose[2] - a0, 2 * math.pi)) < .15      # caught on something: not now, and not again soon
+                a = math.remainder(a - pose[2], 2 * math.pi)
+                turn = (0., 0., math.copysign(.5, a))
+                if state not in ("WANDER", "HOME") or abs(a) < .35 or now - t > 9. or held or check_cmd(self.view, pose, turn, obs.xy)[0] != turn:
+                    self.car_turn, self.car_turned = None, now + 25. * held
+                else:
+                    cmd, note = turn, "looks for cars there first"
+        if c.inside(pose, slack=-.10) is not None:                 # in a zone the map is full of obstacles and check_cmd() cannot tell a wall: once more without
+            bare = self.grid.local(pose[0], pose[1], now, zones=False)
+            cmd, more = check_cmd(bare, pose, cmd, obs.xy)
+            note = more[0] if more else note
+        cmd, more = c.guard(pose, cmd, back=self.leave is not None)
+        return cmd if max(abs(v) for v in cmd) > 1e-3 else "stop", more or note
+
+    def _cars_status(self):
+        c = self.cars
+        if not c.on:
+            return {"on": False}
+        q = c.nearest(self.pose) if self.pose is not None and self.view is not None else None
+        return {"on": True, "n": sum(k.sure for k in c.list), "maybe": sum(not k.sure for k in c.list), "near": None if q is None else round(max(q[1], 0.), 1), "why": self.car_why}
 
     # ------------------------------------------------------------ dog life
     def _life_step(self, cam_snap, obs, view, pose, speed, now):
@@ -1638,6 +1847,7 @@ class Controller:
         code = getattr(st, "error_code", None)                    # 2000 and more: standing up or down, a trick - also from the remote (2011, 2026-12-23)
         trick = isinstance(code, int) and 2000 <= code < 3000
         home = self.home
+        near = self.cars.nearest(self.pose) if self.cars.on and self.pose is not None and self.view is not None and not lying else None
         for kind, bad, secs, urgent, text in (
                 ("fell", fell, 15 if trick else 2, True, "Neo fell over"),
                 ("hot", self.heat.state == "hot", 0, True, "His legs are hot, so he lies down. He needs at least 5 minutes"),
@@ -1655,6 +1865,9 @@ class Controller:
                 ("cam", bool(cam_err), 10, False, "Depth camera: %s" % cam_err),
                 ("sound", bool(sound_err), 3, False, "Speaker: %s" % sound_err),
                 ("mode", mode.startswith("error:"), 20, True, "He cannot walk now. Restart him if this stays (motion service: %s)" % mode[6:].strip()),
+                ("car near", near is not None and near[2] < cars.NEAR_M, 0, False, "Neo is close to a car"),
+                ("car eye", self.cars.on and self.car_why is not None and (self.roam or home is not None and home.active()), 8, True, str(self.car_why)),
+                ("car behind", self.cars.on and self.car_ask and charging is not False, 0, False, "Neo wants to leave the charger. Look whether a car stands behind him, then tap Get off"),
                 ("stt", self.links is not None and self.links.state.get("stt") is False, 60, False, "He does not understand speech now. Use the buttons in the app")):
             if not bad:
                 if self.alert_since.pop(kind, None) is not None:
@@ -1745,6 +1958,8 @@ class Controller:
             return "no data from his balance sensor"
         if self.args.dry_run or not (getattr(self.args, "sim", False) or self.motion_mode == "mcf"):
             return "his motion service is not ready for it (%s)" % self.motion_mode
+        if self.cars.on:
+            return "there are cars here"
         if not obs.has_lidar:
             return "no fresh LiDAR"
         if not isinstance(t, (list, tuple)) or len(t) < 12 or h.over is None:
@@ -2005,6 +2220,8 @@ class Controller:
         st = self.robot.state
         if st is not None and not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES:
             return "He is lying down. Stand him up first"
+        if self.cars.on and name == "party":
+            return CARS_NO
         if self._room() < room:
             return "Not enough room here. He needs %.1f m free all around him" % room
         if self.args.dry_run:
@@ -2740,6 +2957,8 @@ class Controller:
             return "His camera is off, so he cannot find you"
         if self._too_hot():
             return self._too_hot()
+        if self._cars_no(now):
+            return self._cars_no(now)
         if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)):
             return "Busy with the charger"
         if self.robot.remote_active() or now < self.busy_until:
@@ -2936,6 +3155,9 @@ class Controller:
                         if alt[0] > cmd[0] and not any(n.startswith("Obstacle") for n in notes):
                             cmd, extra = alt, more
                     notes += extra
+                if self.cars.on and pose is not None:
+                    cmd, more = self.cars.guard(pose, cmd)
+                    notes += [more] if more else []
                 if dr.phase == "straight" and dr.line is not None and requested[1]:
                     dr.line.no_side = abs(cmd[1]) < 0.5 * abs(requested[1])
                 if dr.phase == "align" and abs(cmd[2]) < abs(requested[2]) - 1e-6:
@@ -3040,6 +3262,12 @@ class Controller:
         if self._too_hot() and (what not in ("", "sit") or path == "/api/undock"
                                 or path in ("/api/auto", "/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on")):
             return {"ok": False, "error": self._too_hot()}
+        if body.get("on") and path in ("/api/auto", "/api/track", "/api/measure") or path == "/api/party" and body.get("on") is not False:
+            why = self._cars_no(now, lying=self.was_lying)
+            if why is None and self.cars.on and path in ("/api/track", "/api/party") and self.pose is not None and self.cars.inside(self.pose) is not None:
+                why = "A car is too close"
+            if why:
+                return {"ok": False, "error": why}
         if path == "/api/joy":
             try:
                 j = tuple(clip(float(body.get(k, 0.0)), -1.0, 1.0) for k in ("vx", "vy", "wz"))
@@ -3135,6 +3363,17 @@ class Controller:
                     return {"ok": False, "error": "Try it once first, next to him with the remote"}
                 self.trick_set.save(**new)
                 self.log("Tricks: " + (", ".join("%s %s" % (n, "ON" if v else "OFF") for n, v in new.items()) or "nothing changed"))
+        elif path == "/api/cars" and body.get("forget"):
+            self.cars.clear()
+            self.log("All cars forgotten (web panel): he has to see them again")
+        elif path == "/api/cars":
+            self.cars.switch(body.get("on") is True)
+            if self.car_eye is not None:
+                self.car_eye.cars = self.cars.on
+            if self.dock_sens is not None:
+                self.dock_sens.keep = self.cars.on
+            self.car_why = self._cars_no(now, lying=self.was_lying)
+            self.log("Cars here: " + ("YES" if self.cars.on else "no"))
         elif path == "/api/wall":
             if body.get("undo"):
                 if not self.walls.undo():
@@ -3269,8 +3508,12 @@ class Controller:
             st = self.robot.state
             if st is not None and not st.body_height >= 0.2:
                 return "He is lying down. Stand him up first"
+        if self.cars.on and name in ROOMY:
+            return CARS_NO
         if name in ROOMY and self._room() < moods.READY_ROOM:
             return "Not enough room here. He needs %.1f m free all around him" % moods.READY_ROOM
+        if self.cars.on and name in TRICKS and self._room() < DANCE_ROOM:
+            return "Not enough room beside the cars"
         if self.args.dry_run:
             self.log("[dry-run] not sent: " + label)
             return "DRY-RUN: nothing is sent to the robot"

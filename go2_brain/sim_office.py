@@ -30,6 +30,7 @@ import numpy as np
 
 import dock_vision
 import gridnav
+import sim_cars
 import sim_robot
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -66,8 +67,8 @@ def make_plan(src, pad):
 
 
 class Plan:
-    def __init__(self, path=PLAN):
-        d = np.load(path)
+    def __init__(self, path=PLAN, d=None, autos=()):
+        d = np.load(path) if d is None else d
         self.occ, self.known, self.ox, self.oy = d["occ"], d["known"], float(d["ox"]), float(d["oy"])
         self.pad, self.trail = tuple(float(v) for v in d["pad"]), d["trail"]
         solid = self.occ | ~self.known
@@ -76,6 +77,9 @@ class Plan:
         q = gridnav.RES / 4
         c = np.stack([self.ox + (i + .5) * gridnav.RES, self.oy + (j + .5) * gridnav.RES], 1)
         self.surface = np.concatenate([c + (a, b) for a in (-q, q) for b in (-q, q)]).astype(np.float32)
+        self.walls = self.occ
+        if autos:                                                             # nobody walks through a car; the LiDAR sees little of it (sim_cars.py)
+            solid = solid | sim_cars.cells(self, autos)
         self.dist = cv2.distanceTransform((~solid).astype(np.uint8), cv2.DIST_L2, 5) * gridnav.RES
         # floor the robot can reach from the pad with its body
         ok = (self.dist > 0.30).astype(np.uint8)
@@ -103,6 +107,12 @@ def mirrored(plan):
 
 
 # ------------------------------------------------------------------------------------------------ one world
+# with cars: nothing special; one turns up close beside him; the camera dies; one parks at the charger; one drives away; he is carried without
+# noticing it; the map jumps by 1.0 to 1.36 m, as on 2026-12-24
+CAR_STORIES = ("plain", "turns up", "camera", "charger", "drives off", "carried", "map jumps")
+CAR_SHARES = (.30, .20, .10, .10, .08, .08, .14)
+
+
 def world_params(seed, kind):
     """What is different this time. Ranges: seen on the robot, plus some margin."""
     g = np.random.default_rng(seed)
@@ -124,6 +134,8 @@ def world_params(seed, kind):
         side_lag=u(.4, .9), side_turn=math.radians(g.normal(3., 2.)))
     # the odometry also turns with the robot standing still: 1.2 deg a minute on 2026-12-22, 7 the day after
     p["drift_b"] = math.radians(g.normal(0, 5.))
+    if kind == "cars":
+        p.update(people=int(g.choice([0, 0, 1])), chairs=int(g.choice([0, 0, 1])), near_pad=False, autos=int(g.integers(2, 5)), story=str(g.choice(CAR_STORIES, p=CAR_SHARES)))
     return p
 
 
@@ -136,6 +148,7 @@ class Office(sim_robot.SimRobot):
         self.lock = threading.Lock()
         self.rng = np.random.default_rng(p["seed"] + 1)
         self.scene, self.room, self.legs, self.boxes = "office", None, [], []
+        self.autos, self.car_touches = [], 0
         self.pad = plan.pad
         self.tag = CAM + READ * p["lens_f"] / dock_vision.FOCAL_PX      # body centre on the pad -> tag
         self.x, self.y, self.yaw_ = self.pad
@@ -179,6 +192,26 @@ class Office(sim_robot.SimRobot):
                                      imu_state=SimpleNamespace(rpy=(0., 0., 0.)))
         self.state_t = self.lidar_pose_t = self._cloud_t = time.monotonic()
         self._scan()
+
+    # --------------------------------------------------------------------- cars
+    def set_autos(self, autos):
+        if not hasattr(self, "bare"):
+            self.bare = self.fixed_surface
+        self.autos = list(autos)
+        self.fixed_surface = np.concatenate([self.bare] + [c.world(c.ring[c.shows]).astype(np.float32) for c in self.autos])
+        self._add_people()
+
+    def _free(self, x, y, yaw):
+        """The whole car can be touched, not only what the LiDAR shows of it."""
+        for c in self.autos:
+            if math.hypot(c.x - x, c.y - y) < 3.8:
+                d = c.world(c.ring) - (x, y)
+                cs, sn = math.cos(yaw), math.sin(yaw)
+                if gridnav.fp_contains(cs * d[:, 0] + sn * d[:, 1], cs * d[:, 1] - sn * d[:, 0]).any():
+                    self.hit_car = True
+                    return False
+        self.hit_car = False
+        return super()._free(x, y, yaw)
 
     # --------------------------------------------------------------------- moving things
     def _add_people(self):
@@ -278,7 +311,8 @@ class Office(sim_robot.SimRobot):
             if not self._in_contact:
                 person = any(math.hypot(q["x"] - nx, q["y"] - ny) < .65 for q in self.people)
                 self.collisions += 1
-                self.hits.append(("person" if person else "thing", round(ahead, 2), round(left, 2), round(math.degrees(turn)), tuple(round(v, 2) for v in cmd)))
+                self.car_touches += self.hit_car
+                self.hits.append(("car" if self.hit_car else "person" if person else "thing", round(ahead, 2), round(left, 2), round(math.degrees(turn)), tuple(round(v, 2) for v in cmd)))
                 self._in_contact = True
             self.vel = (0., 0., 0.)
         self.state.velocity, self.state.yaw_speed = self.vel, self.vel[2] + g.normal(0, .01)
@@ -439,6 +473,9 @@ class Eyes:
 
     def set_seek(self, on):
         self.seek = on
+
+    def set_tracking(self, on):
+        pass
 
     def watch(self, seconds=3.):
         pass
@@ -684,6 +721,119 @@ def judge(r, ctl, info, now):
     return out
 
 
+def play_cars(seed, p, plan, r, ctl, eye, clock, say, go, log):
+    """Cars stand in the hall, "Cars here" is on. He walks about, something happens, then he goes home. A touch of a car is a failure, always."""
+    import cars
+    g, t0, story = np.random.default_rng(seed + 41), clock.t, p["story"]
+    r.car_touches, why, note = 0, "", {}
+    told = lambda s: any(s in m for _, m in log)
+    gap = lambda: min([99.] + [float((cars._depth(c.rect(), (np.stack((gridnav.FP_PTS[:, 0] * math.cos(r.yaw_) - gridnav.FP_PTS[:, 1] * math.sin(r.yaw_) + r.x,
+                                                                      gridnav.FP_PTS[:, 0] * math.sin(r.yaw_) + gridnav.FP_PTS[:, 1] * math.cos(r.yaw_) + r.y), 1)))).min()) for c in r.autos])
+    least = [99.]
+
+    def watch():
+        least[0] = min(least[0], gap())
+    go(3)
+    for _ in range(20):
+        a = ctl.api("/api/auto", {"on": True})
+        if a["ok"]:
+            break
+        go(1.)
+    note["start"] = "" if a["ok"] else a["error"]
+    walked = r.odo
+    go(g.uniform(30, 90), each=watch)
+    if story == "turns up":                                                    # somebody parks it: 0.35 to 0.8 m from his side
+        for _ in range(300):
+            c = sim_cars.Auto(g, r.x + g.uniform(-4, 4), r.y + g.uniform(-4, 4), g.uniform(-math.pi, math.pi))
+            P = c.world(c.ring)
+            i, j = ((P[:, 0] - plan.ox) / gridnav.RES).astype(int), ((P[:, 1] - plan.oy) / gridnav.RES).astype(int)
+            if i.min() < 0 or j.min() < 0 or i.max() >= plan.occ.shape[0] or j.max() >= plan.occ.shape[1] or plan.dist[i, j].min() < .2 or plan.occ[plan.cell(c.x, c.y)]:
+                continue
+            was = r.autos
+            r.set_autos(was + [c])
+            if .35 < gap() < .8:
+                say("STORY: a car turns up, %.2f m beside him" % gap())
+                x, y, way = c.x, c.y, []
+                for back in g.permutation([-1, 1]):                            # a way that does not begin on top of him
+                    c.x, c.y = x + back * 4. * math.cos(c.a), y + back * 4. * math.sin(c.a)
+                    if gap() > .8:
+                        way = np.arange(4., -.01, -.4)
+                        break
+                c.x, c.y = x, y
+                # it drives there in 5 s, at 0.8 m/s, and waits when he is in its way
+                for left in way:
+                    at = c.x, c.y
+                    c.x, c.y = x + back * left * math.cos(c.a), y + back * left * math.sin(c.a)
+                    r.set_autos(was + [c])
+                    if gap() < .35:
+                        c.x, c.y = at
+                        r.set_autos(was + [c])
+                        break
+                    go(.5, each=watch)
+                break
+            r.set_autos(was)
+        else:
+            story = "plain"
+    elif story == "camera":
+        say("STORY: the camera or its model stops")
+        eye.dead, eye.ok = True, bool(g.random() < .5)
+    elif story == "charger":
+        x, y, a = plan.pad
+        c = sim_cars.Auto(g, x - g.uniform(.5, 1.) - 1.0, y + g.choice([-1, 1]) * g.uniform(1.75, 2.0), math.pi / 2 * g.choice([0, 0, 1]) + g.normal(0, .1), "car")
+        r.set_autos(r.autos + [c])
+        if gap() < .8:                                                         # he stands there: then it does not park there
+            r.set_autos(r.autos[:-1])
+            story = "plain"
+        else:
+            say("STORY: a car parks at the charger")
+            r.x, r.y = r.x, r.y
+    elif story == "drives off" and len(r.autos) > 1:
+        say("STORY: a car drives away")
+        r.set_autos(r.autos[1:])
+    elif story == "carried":
+        o, s = r.odom(), plan.free_spots(1.25)
+        for q in s[g.permutation(len(s))[:300]]:
+            a = g.uniform(-math.pi, math.pi)
+            if math.hypot(q[0] - r.x, q[1] - r.y) > 1.5 and r._free(q[0], q[1], a):
+                r.x, r.y, r.yaw_, r.vel = float(q[0]), float(q[1]), a, (0., 0., 0.)
+                break
+        a = o[2] - r.yaw_
+        c, s_ = math.cos(a), math.sin(a)
+        r.O = (o[0] - (c * r.x - s_ * r.y), o[1] - (s_ * r.x + c * r.y), a)
+        say("STORY: carried to another place")
+    elif story == "map jumps":
+        d, a, f = g.uniform(1., 1.36), g.uniform(-math.pi, math.pi), ctl.lock_map.fix
+        ctl.lock_map.fix = f[0] + d * math.cos(a), f[1] + d * math.sin(a), f[2]
+        say("STORY: the map jumps by %.2f m" % d)
+    r.hits, at = r.hits[-3:], r.odo
+    go(4, each=watch)
+    dead = r.odo
+    go(g.uniform(60, 120), each=watch)
+    known = [c.sure for c in ctl.cars.list]
+    if story != "camera":
+        r.battery = 24
+        home = lambda: ctl.dockrun is not None and ctl.dockrun.phase == "docked"
+        limit = clock.t + 700
+        while clock.t < limit and not home() and not (ctl.leave is not None and ctl.leave.phase == "stuck") and not r.car_touches:
+            go(5, each=watch, until=home)
+            if ctl._car_at_charger() or ctl.cars.old:                          # he will not go there, or he waits to be driven
+                go(60, each=watch, until=home)                         # the margin shrinks when he looks at the car: then he tries again
+                if ctl._car_at_charger() or ctl.cars.old:
+                    break
+    walked = r.odo - walked
+    docked = ctl.dockrun is not None and ctl.dockrun.phase == "docked" and r._contact()
+    end = ("docked" if docked else "stuck beside a car, says so" if ctl.leave is not None and ctl.leave.phase == "stuck" else "car at the charger, says so" if ctl._car_at_charger() and told("too close to the charger")
+           else "does not get past the cars, says so" if ctl.car_helpless else "does not know where he is, says so" if ctl.cars.old and told("does not know where he is") else "stands, camera off, says so" if story == "camera" and r.odo - dead < .3 and ctl.car_why else "")
+    if r.car_touches:
+        why = "TOUCHED A CAR " + str([h for h in r.hits if h[0] == "car"][:2])
+    elif note["start"]:
+        why = "did not start: " + note["start"]
+    elif not end:
+        why = "walked on without a camera" if story == "camera" else "did not get home: " + (ctl.home.result if ctl.home is not None else ctl.state) + " " + str(ctl.car_why or "")
+    return dict(seed=seed, kind="cars", ok=not why, why=why, secs=round(clock.t - t0, 1), collisions=r.collisions, car_touches=r.car_touches, hits=r.hits[:4], story=story, end=end, least=round(least[0], 2),
+                walked=round(walked, 1), cars=len(r.autos), known=sum(known), left=sum("closer than it may be" in m for _, m in log), out=sum("Far enough" in m for _, m in log), recover=[], p={k: round(float(v), 4) for k, v in p.items() if k not in ("kind", "story")})
+
+
 def play(seed, kind="mission", verbose=False, over=None):
     import wander
     import homing
@@ -695,7 +845,12 @@ def play(seed, kind="mission", verbose=False, over=None):
     try:
         p = world_params(seed, kind)
         p.update(over or {})
-        plan = Plan()
+        autos = []
+        if kind == "cars":
+            hall, autos = sim_cars.hall(np.random.default_rng(seed + 5), p["autos"])
+            plan = Plan(d=hall, autos=autos)
+        else:
+            plan = Plan()
         r = Office(plan, p)
         args = SimpleNamespace(sim=True, auto=False, speed=.3, manual_speed=.5, max_speed=.8, fresh_map=True, dry_run=False,
                                resume_after=3, need_panel=False, no_pauses=False, rate=10., no_camera=True,
@@ -707,7 +862,12 @@ def play(seed, kind="mission", verbose=False, over=None):
         ctl.cam = Eyes(r)
         ctl.lidar_sw = SimpleNamespace(set=r.lidar)
         ctl._update_status = lambda *a, **k: None
-        log = []
+        log, eye = [], None
+        if kind == "cars":
+            r.set_autos(autos)
+            ctl._in_background = lambda f: f()                                # else how fast this PC is decides when he knows about a car (Eye.LATE does)
+            eye = ctl.car_eye = sim_cars.Eye(r, lambda: ctl.grid.pose)
+            ctl.cars.switch(True)
 
         def say(m):
             log.append((round(clock.t - 1000, 1), m))
@@ -723,6 +883,8 @@ def play(seed, kind="mission", verbose=False, over=None):
                 clock.t += .1
                 if each:
                     each()
+                if eye is not None:
+                    eye.step()
                 ctl.step(clock.t)
                 if until and until():
                     return True
@@ -741,6 +903,8 @@ def play(seed, kind="mission", verbose=False, over=None):
         r.battery = 60
         r.collisions, r.hits = 0, []
         t0 = clock.t
+        if kind == "cars":
+            return play_cars(seed, p, plan, r, ctl, eye, clock, say, go, log)
         if kind == "dock":                                                  # placed somewhere near, "Start auto dock"
             s = plan.free_spots(.47)
             d = np.array([(math.cos(plan.pad[2]) * (x - plan.pad[0]) + math.sin(plan.pad[2]) * (y - plan.pad[1]),

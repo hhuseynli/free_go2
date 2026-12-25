@@ -211,6 +211,14 @@ class ShowTest(Base):
         self.assertFalse(ctl.show.active())                                       # it ends all the same
         self.assertLessEqual(r.actions.count("balancestand"), 16)
 
+    def test_with_cars_around(self):
+        ctl, r = self.start()
+        ctl._room = lambda: 3.
+        ctl.cars.on = True
+        self.assertIn("cars", ctl.api("/api/party", {"on": True, "mode": "classic"})["error"].lower())
+        self.assertIn("cars", ctl.api("/api/action", {"name": "dance"})["error"])
+        self.assertTrue(ctl.api("/api/gesture", {"name": "nod"})["ok"])               # his feet stay
+
     def test_pressed_twice(self):
         ctl, r = self.start(demo_gestures=True)
         self.assertTrue(ctl.api("/api/gesture", {"name": "sitdog"})["ok"])
@@ -363,8 +371,10 @@ class ShowTest(Base):
         self.assertFalse(deaf[0])
         self.assertGreater(r.odo - x, .3)
         deaf[0], x = True, r.odo                                                      # deaf for a reason nobody knows
+        said, log = [], ctl.log
+        ctl.log = lambda m: (said.append(m), log(m))[1]
         self.go(ctl, 5)
-        self.assertTrue(deaf[0])                                                      # a short stall is left alone
+        self.assertFalse(any("does not follow" in m for m in said))                   # a short stall is left alone (a stop of his own way is none)
         self.go(ctl, 7)
         self.assertGreater(r.odo - x, .5)
 

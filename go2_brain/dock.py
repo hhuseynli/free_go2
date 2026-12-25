@@ -319,6 +319,7 @@ class DockSensors:
                 self.recent = [(ts, t) for ts, t in self.recent if captured - ts < SMOOTH_S]
                 self.recent.append((captured, tag))
 
+    raw_at, keep = 0.0, False                    # time.time() of raw; keep: cars.py looks at every one of them
     raw, raw_n, raw_viewers = None, 0, 0         # newest front picture without drawings, while somebody watches (both.py)
 
     def watch(self, d):
@@ -371,8 +372,8 @@ class DockSensors:
                 tag = self._finder.find(img) if img is not None else None
                 # Timestamp the request, not the end of a potentially slow video RPC.
                 self._record(t0, tag, "" if img is not None else "No front frame")
-                if plain and img is not None:
-                    self.raw, self.raw_n = img, self.raw_n + 1
+                if (plain or self.keep) and img is not None:
+                    self.raw, self.raw_n, self.raw_at = img, self.raw_n + 1, time.time() - (time.monotonic() - t0)
                 if viewing and img is not None:
                     self._publish(img, tag)
             except Exception as e:
