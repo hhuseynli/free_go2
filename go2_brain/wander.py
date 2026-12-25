@@ -1822,6 +1822,8 @@ class Controller:
             return f.join_new(str(body.get("id")), name)
         if do == "unlearn":
             return f.book.unlearn(name)
+        if do == "sure":
+            return f.sure(name)
         if do not in ("add", "edit", "upload", "name"):
             return "Unknown request"
         for q in (name, new) if do == "edit" else (name,):
@@ -1836,7 +1838,7 @@ class Controller:
             if err is None:
                 f.changed()
             return err
-        more = do == "upload" and body.get("more") is True           # of somebody he knows: that person agreed already
+        more = do in ("upload", "add") and body.get("more") is True           # of somebody he knows: that person agreed already
         if not more and body.get("consent") is not True:
             return "First this person has to agree in writing"
         if do == "name":                                            # he met this person already: no camera needed, he may walk on
@@ -1845,7 +1847,7 @@ class Controller:
             return "Press STOP first, so that he stands still"
         if do == "upload":
             return f.upload(name, note, call, body.get("pictures"), body.get("photo") is True, more)
-        return f.enroll(name, note, body.get("photo") is True, call)
+        return f.enroll(name, note, body.get("photo") is True, call, more)
 
     # ------------------------------------------------------------ Wi-Fi page (wifi.py, dispenser.py). No motion
     def _wifi_busy(self):

@@ -218,8 +218,16 @@ class Book:
             self.people = {(new if n == name else n): (p if n == name else q) for n, q in self.people.items()}
             self._save()
 
+    def views(self, p):
+        """How many clearly different sets he has of one person: the same photo twice, or mirrored, is one."""
+        got = []
+        for v in self.sets(p):
+            if all(float(q @ v) < TWIN for q in got):
+                got.append(v)
+        return len(got)
+
     def list(self):
-        return [dict(name=n, note=p.get("note", ""), consent=p["consent"], call=p.get("call", ""), photos=p.get("photos", []) + p.get("joined", []), learned=len(p.get("learned", ())) > 0 or bool(p.get("joined"))) for n, p in sorted(self.people.items())]
+        return [dict(name=n, views=self.views(p), note=p.get("note", ""), consent=p["consent"], call=p.get("call", ""), photos=p.get("photos", []) + p.get("joined", []), learned=len(p.get("learned", ())) > 0 or bool(p.get("joined"))) for n, p in sorted(self.people.items())]
 
     def match(self, v):
         """(name or None, likeness)"""
@@ -492,16 +500,19 @@ class FaceID:
         """Called again and again while he turns towards somebody."""
         self.still_t = time.monotonic() + self.SETTLE_S
 
+    odd, ODD_S = None, 120.0      # (job, sets, photos, time): looked at for somebody he knows, but not much like them. In memory, until somebody says yes
     imgs = (None, [])        # (job, uploaded pictures), waiting for the own thread
     changed = staticmethod(lambda: None)         # somebody was added: greetings by name
 
-    def enroll(self, name, note="", photo=False, call=""):
-        """Somebody who agreed in writing stands in front of him. -> error or None. The work is done in the own thread."""
+    def enroll(self, name, note="", photo=False, call="", more=False):
+        """Somebody who agreed in writing stands in front of him. more: somebody he knows, for more pictures from his own cameras.
+        -> error or None. The work is done in the own thread."""
         if self.job is not None and self.job["state"] == "look":
             return "He is still looking at %s" % self.job["name"]
-        if name in self.book.people:
-            return "There is a %s already" % name
-        self.job = dict(name=name, note=note, photo=photo, call=call, of=self.SHOTS, got=0, state="look", text="")
+        if more != (name in self.book.people):
+            return ("He does not know %s" if more else "There is a %s already") % name
+        self.odd = None
+        self.job = dict(name=name, note=note, photo=photo, call=call, more=more, of=self.SHOTS, got=0, state="look", text="")
         self.wake.set()
 
     def upload(self, name, note, call, texts, photo=False, more=False):
@@ -670,6 +681,23 @@ class FaceID:
         if j is not None and j["state"] == "look":
             j.update(state="failed", text="Stopped, nothing was stored")
             self.imgs = (None, [])
+        elif j is not None and j["state"] == "ask":
+            self.odd = None
+            j.update(state="failed", text="Nothing was stored")
+
+    def sure(self, name):
+        """The owner says: this is that person, although it does not look like it. -> error or None"""
+        odd, self.odd = self.odd, None
+        if odd is None or odd[0] is not self.job or odd[0]["name"] != name or time.monotonic() - odd[3] > self.ODD_S:
+            return "Let him look at %s again" % name
+        if not self.book.more(name, odd[1], odd[2]):
+            return "He does not know %s any more" % name
+        self._more_done(odd[0])
+
+    def _more_done(self, j):
+        j.update(state="done", text="He knows %s better now" % j["name"])
+        self.log("Faces: more pictures of somebody he knows")
+        self.new.known(self.book)
 
     def _enroll(self, j):
         got, shots, other, t0 = [], [], 0, time.monotonic()
@@ -690,14 +718,25 @@ class FaceID:
                     return j.update(state="failed", text="He sees two different people. One at a time, please")
                 continue
             got.append(v)
-            if j["photo"]:
+            if j["photo"] or j["more"]:
                 shots.append(img)
             j["got"] = len(got)
             time.sleep(self.GAP_S)
         who = self.book.match(np.mean(got, 0))[0]
-        if who is not None:
+        if who is not None and not (j["more"] and who == j["name"]):
             return j.update(state="failed", text="He knows this face already: %s" % who)
-        if j["state"] == "look":
+        if j["more"] and j["state"] == "look":
+            p = self.book.people.get(j["name"])
+            if p is None:
+                return j.update(state="failed", text="He does not know %s any more" % j["name"])
+            small = small_photos(shots) if j["photo"] or p["photos"] else []         # who agreed to photos in the app
+            like = likeness(p["v"], unit(np.mean(got, 0)))
+            if like < OTHER:
+                self.odd = j, got, small, time.monotonic()
+                return j.update(state="ask", text="This face does not look much like the photos of %s (%.2f, %.2f is needed)" % (j["name"], like, OTHER))
+            self.book.more(j["name"], got, small)
+            self._more_done(j)
+        elif j["state"] == "look":
             self.book.add(j["name"], got, True, j["note"], small_photos(shots), j["call"])
             j.update(state="done", text="He knows %s now" % j["name"])
             self.log("Faces: somebody new was stored")
@@ -769,6 +808,8 @@ class FaceID:
         while True:
             if not self.wake.wait(20.0):
                 self.new.tidy()                  # also while nobody looks at the page
+                if self.odd is not None and time.monotonic() - self.odd[3] > self.ODD_S:
+                    self.odd = None
                 self._tell()
                 continue
             self.wake.clear()
