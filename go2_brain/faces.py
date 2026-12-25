@@ -508,7 +508,7 @@ class FaceID:
         imgs = []
         for t in texts:                          # one that cannot be used does not stop the others: words instead of a picture. None: the phone could not open it
             try:
-                imgs.append(picture(t) if t is not None else "this phone cannot open it")
+                imgs.append(picture(t) if t is not None else "this phone cannot open it, save it as JPEG first")
             except ValueError as e:
                 imgs.append(str(e))
         if all(isinstance(q, str) for q in imgs):
