@@ -196,9 +196,12 @@ class VoiceTest(Base):
         ctl.robot.action.assert_called_with("stretch")
         ctl.audio.play.assert_called_with("yes_1")
         self.clock.t += 10
+        self.assertIn("1.5 m", str(ctl.api("/api/voice", {"text": "Neo, dance"})))      # this room is too small for a dance nobody has measured
+        ctl._room = lambda: 3.
         self.assertTrue(ctl.api("/api/voice", {"text": "Neo, dance"})["ok"])
         ctl.robot.action.assert_called_with("dance")
         self.clock.t += 30
+        del ctl._room
         ctl.view = None
         self.assertFalse(ctl.api("/api/voice", {"text": "Neo, dance"})["ok"])
         ctl.audio.play.assert_called_with("no_1")

@@ -8,20 +8,36 @@ class Mood:
     SLEEPY_SOC, EXCITED_S, CURIOUS_S = 35, 60.0, 30.0
     SPEED = {"sleepy": 0.7, "excited": 1.2}
     MIN_SPEED = 0.2              # slower commands barely move the Go2
+    FADE_S = 75.0                # excitement: after so long about a third is left
+    LIVELY, HIGH = 0.4, 0.7      # of 1
+    GAIN = {"called": 0.1, "met": 0.2, "play": 0.3, "card": 0.35, "party": 0.6}
 
     def __init__(self):
         self.excited_until = self.curious_until = -1e9
         self.name = "calm"
+        self.level = self.rest = 0.0        # excitement now, and what it sinks to
+        self.last = None
+
+    def excite(self, what):
+        self.level = min(self.level + self.GAIN[what], 1.0)
+
+    def word(self):
+        return "Sleepy" if self.name == "sleepy" else "Excited" if self.level >= self.HIGH or self.name == "excited" else "Lively" if self.level >= self.LIVELY else "Calm"
 
     def card_taken(self, now):
         self.excited_until = now + self.EXCITED_S
+        self.excite("card")
 
     def met(self, now):
         self.curious_until = now + self.CURIOUS_S
+        self.excite("met")
 
     def update(self, now, soc, charging):
         tired = isinstance(soc, (int, float)) and charging is not True and soc <= (self.SLEEPY_SOC + 2 if self.name == "sleepy" else self.SLEEPY_SOC)
-        self.name = ("excited" if now < self.excited_until else "sleepy" if tired else
+        self.rest = 0.05 if tired else 0.1 + 0.002 * soc if isinstance(soc, (int, float)) else 0.2       # a full battery: 0.3
+        self.level = self.rest + (self.level - self.rest) * math.exp(-max(now - self.last, 0.0) / self.FADE_S) if self.last is not None else self.rest
+        self.last = now
+        self.name = ("excited" if now < self.excited_until or self.level >= self.HIGH and not tired else "sleepy" if tired else
                      "curious" if now < self.curious_until else "calm")
         return self.name
 
@@ -73,12 +89,45 @@ def party(dance):
     return steps + crazy(8) + [LEVEL, ("do", "heart", 8.0)] + ([("do", "dance", 25.0)] if dance else []) + [("sound", "happy")]
 
 
+# What the app offers. secs: about how long, room: m around his middle, colours: change every so many beats, flash: ms or None.
+# "disco" and "show" use the two dances the Go2 brings along. Nobody has measured how far he moves in them: hence the room.
+READY_ROOM = 1.5
+MODES = {
+    "classic": {"title": "Classic", "secs": 35, "room": 0.8, "colours": ("purple", "cyan", "green", "yellow"), "beats": 4, "flash": None},
+    "disco": {"title": "Disco", "secs": 40, "room": READY_ROOM, "colours": ("red", "blue", "yellow", "purple", "green", "cyan"), "beats": 4, "flash": 500},
+    "show": {"title": "Show", "secs": 45, "room": READY_ROOM, "colours": ("blue", "white", "purple"), "beats": 8, "flash": None},
+    "chill": {"title": "Chill", "secs": 25, "room": 0.8, "colours": ("cyan", "blue"), "beats": 8, "flash": None},
+}
+
+
+def party_steps(mode, dance=False):
+    if mode == "classic":
+        return party(dance)
+    if mode == "disco":
+        return [("sound", "party")] + side_to_side(8) + [LEVEL, ("do", "dance", 25.0), ("do", "balancestand", 1.0)] + crazy(8) + [LEVEL, ("sound", "happy")]
+    if mode == "show":
+        return [("sound", "party"), ("do", "hello", 5.0)] + up_and_down(4) + [LEVEL, ("do", "dance2", 25.0), ("do", "balancestand", 1.0), ("do", "heart", 8.0), ("sound", "happy")]
+    if mode == "chill":
+        slow = [("body", (0.25 if k % 2 else -0.25, 0.0, 0.0), 2 * BEAT) for k in range(8)]
+        return [("sound", "party")] + slow + [LEVEL, ("do", "stretch", 6.0), ("do", "heart", 8.0)]
+    raise ValueError("Unknown party: %s" % mode)
+
+
+# single gestures for the app: only his body moves, his feet stay
+GESTURES = {
+    "nod": [("body", (0.0, p, 0.0), 0.45) for p in (0.25, -0.15, 0.25, -0.15)] + [LEVEL],
+    "shake": [("body", (0.0, 0.0, y), 0.45) for y in (0.35, -0.35, 0.35, -0.35)] + [LEVEL],
+    "wiggle": wiggle(2.8),
+    "bow": [("body", (0.0, 0.35, 0.0), 1.8), LEVEL],
+}
+
 HABITS = {
     "look around": [("body", (0.0, -0.1, 0.35), 1.6), ("body", (0.0, -0.1, -0.35), 1.8), LEVEL],
     "tilt the head": [("sound", "curious"), ("body", (0.22, -0.15, 0.1), 1.5), LEVEL],
     "stretch": [("sound", "idle"), ("do", "stretch", 6.0)],
     "sit": [("do", "sitdown", 7.0), ("do", "situp", 3.0), ("do", "balancestand", 1.0)],
 }
+GESTURES.update({"look": HABITS["look around"], "tilt": HABITS["tilt the head"], "sitdog": HABITS["sit"]})
 LIKES = {"sleepy": ("sit", "stretch"), "excited": ("look around", "tilt the head"), "curious": ("tilt the head", "look around")}
 
 
@@ -107,6 +156,17 @@ class Show:
     def __init__(self, now, name, steps):
         self.name, self.steps, self.i, self.until = name, steps, 0, now
         self.sitting = False
+        self.mode, self.light_t, self.light_n = None, now, 0      # a party: one of MODES
+        self.asked = name == "party"          # somebody pressed a button: people in front of him do not end it
+
+    def light(self, now):
+        """-> (colour, seconds, flash) when it is time for the next one, else None"""
+        if self.mode is None or now < self.light_t or not self.active():
+            return None
+        m = MODES[self.mode]
+        secs, self.light_n = m["beats"] * BEAT, self.light_n + 1
+        self.light_t = now + secs
+        return m["colours"][(self.light_n - 1) % len(m["colours"])], secs + 0.5, m["flash"]
 
     def active(self):
         return self.i < len(self.steps) or self.until > -math.inf

@@ -92,6 +92,90 @@ class ShowTest(Base):
             self.assertLess(abs(r.x - x), .3)
             self.assertEqual(r.body.call_args[0], (0., 0., 0.))
 
+    def test_party_modes_lights_and_room(self):
+        for mode, dance in (("classic", None), ("disco", "dance"), ("show", "dance2"), ("chill", None)):
+            for room in (3., 1.0):
+                ctl, r = self.start()
+                ctl.lights = Mock()
+                ctl._room = lambda: room
+                res = ctl.api("/api/party", {"on": True, "mode": mode})
+                self.assertEqual(res["ok"], room > 1.5 or dance is None, mode)
+                if not res["ok"]:
+                    self.assertIn("1.5 m", res["error"])
+                    continue
+                self.go(ctl, 90, lambda: not (ctl.show and ctl.show.active()))
+                self.assertFalse(ctl.show.active())
+                self.assertEqual([q for q in r.actions if q.startswith("dance")], [dance] if dance else [], mode)
+                used = [c[0][0] for c in ctl.lights.show.call_args_list]
+                self.assertEqual(set(used), set(moods.MODES[mode]["colours"]))
+                n = len(used)
+                self.go(ctl, 5)
+                self.assertEqual(len(ctl.lights.show.call_args_list), n)                # over with the party
+                self.assertEqual(r.body.call_args[0], (0., 0., 0.))
+        self.assertFalse(ctl.api("/api/party", {"on": True, "mode": "wild"})["ok"])
+
+    def test_stop_ends_the_lights_and_the_dance_needs_its_room_until_the_end(self):
+        ctl, r = self.start()
+        ctl.lights = Mock()
+        ctl._room = lambda: 3.
+        ctl.api("/api/party", {"on": True, "mode": "disco"})
+        ctl._room = lambda: 1.2                                                       # somebody came closer before the dance began
+        self.go(ctl, 90, lambda: not ctl.show.active())
+        self.assertNotIn("dance", r.actions)
+        ctl._room = lambda: 3.
+        ctl.api("/api/party", {"on": True, "mode": "disco"})
+        self.go(ctl, 3)
+        n = len(ctl.lights.show.call_args_list)
+        ctl.api("/api/stop", {})
+        self.go(ctl, 5)
+        self.assertLessEqual(len(ctl.lights.show.call_args_list), n + 1)
+
+    def test_every_gesture_plays_ends_level_and_people_do_not_end_it(self):
+        for name in moods.GESTURES:
+            ctl, r = self.start()
+            ctl._room = lambda: 3.
+            self.assertTrue(ctl.api("/api/gesture", {"name": name})["ok"], name)
+            self.assertTrue(ctl.show.asked)
+            self.go(ctl, 20, lambda: not ctl.show.active())
+            self.assertFalse(ctl.show.active(), name)
+            self.assertEqual(r.body.call_args[0] if r.body.call_args else (0., 0., 0.), (0., 0., 0.), name)
+            self.assertLessEqual(max([abs(v) for c in r.body.call_args_list for v in c[0]] or [0]), .5)
+        self.assertFalse(ctl.api("/api/gesture", {"name": "fly"})["ok"])
+        ctl.heat.state = "warm"
+        self.assertFalse(ctl.api("/api/gesture", {"name": "nod"})["ok"])
+
+    def test_excitement_goes_up_and_fades(self):
+        m = moods.Mood()
+        m.update(0., 100, False)
+        self.assertAlmostEqual(m.level, .3)
+        self.assertEqual(m.word(), "Calm")
+        for what in ("met", "party"):
+            m.excite(what)
+        self.assertEqual(m.update(1., 100, False), "excited")
+        self.assertLessEqual(m.level, 1.)
+        self.assertEqual(m.update(400., 100, False), "calm")
+        self.assertAlmostEqual(m.level, .3, delta=.02)
+        self.assertEqual(m.update(401., 20, False), "sleepy")
+        m.update(900., 20, False)
+        self.assertLess(m.level, .1)
+        self.assertEqual(m.word(), "Sleepy")
+
+    def test_light_messages(self):
+        import lights
+        got = []
+        self.assertEqual(lights.message("cyan", 2.4, 100), {"color": "cyan", "time": 2, "flash_cycle": 499})
+        self.assertRaises(ValueError, lights.message, "black", 1)
+        said, done = [], __import__("threading").Event()
+        def call(api, text):
+            got.append((api, json.loads(text)))
+            done.set()
+            return 3203
+        import json
+        l = lights.Lights(call, said.append)
+        l.show("red", 3)
+        self.assertTrue(done.wait(2))
+        self.assertEqual(got[0], (1007, {"color": "red", "time": 3}))
+
     def test_unknown_move_is_skipped(self):
         ctl, r = self.start()
         r.action = Mock(side_effect=lambda n: -1 if n == "heart" else 0)

@@ -263,7 +263,7 @@ class EndTest(TrickBase):
 
     def test_nothing_else_moves_him_until_he_is_down(self):
         ctl, r = self.begin()
-        for path, body in (("/api/action", {"name": "sit"}), ("/api/action", {"name": "hello"}), ("/api/party", {"on": True}), ("/api/home", {"on": True}), ("/api/dock", {"on": True, "target_cm": 40}),
+        for path, body in (("/api/action", {"name": "sit"}), ("/api/action", {"name": "hello"}), ("/api/party", {"on": True}), ("/api/gesture", {"name": "nod"}), ("/api/home", {"on": True}), ("/api/dock", {"on": True, "target_cm": 40}),
                            ("/api/undock", {"sure": True}), ("/api/measure", {"on": True}), ("/api/track", {"on": True}), ("/api/tricks", {"try": "front"}), ("/api/play", {"now": True})):
             self.assertFalse(ctl.api(path, body)["ok"], path)
         self.assertIsNotNone(ctl._start_come(0., self.clock.t))
@@ -666,6 +666,7 @@ class SitTest(TrickBase):
             if how == "stop":
                 self.assertFalse(ctl.api("/api/action", {"name": "hello"})["ok"])
                 self.assertFalse(ctl.api("/api/party", {"on": True})["ok"])
+                self.assertFalse(ctl.api("/api/gesture", {"name": "nod"})["ok"])
                 ctl.api("/api/auto", {"on": True})
             else:
                 r.remote = False

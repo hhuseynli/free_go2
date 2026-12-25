@@ -102,8 +102,12 @@ ACTIONS = {
     "stretch": ("Stretch", 6.0, False),
     "heart": ("Heart", 8.0, False),
     "dance": ("Dance", 25.0, False),
+    "dance2": ("Dance 2", 25.0, False),
+    "content": ("Happy", 8.0, False),
+    "scrape": ("Paws together", 10.0, False),
 }
-TRICKS = ("hello", "stretch", "heart", "dance")       # the body leaves its normal pose
+TRICKS = ("hello", "stretch", "heart", "dance", "dance2", "content", "scrape")       # the body leaves its normal pose
+ROOMY = ("dance", "dance2", "content", "scrape")      # ready moves of the Go2 of which nobody has measured how far he goes: moods.READY_ROOM
 DANCE_ROOM = 0.8       # m, robot centre to the nearest obstacle
 TRICKING = "He is doing a trick. Press STOP first"
 SITTING = "He is sitting. Stand him up first"
@@ -270,6 +274,7 @@ class Controller:
         self.status = {}
         self.motion_mode = "?"
         self.charging_last = None
+        self.lights = None                 # lights.Lights (the coloured light on his head), set in main()
         self.audio = None                  # AudioPlayer (Go2 speaker), set in main()
         self.alerts = alerts.Alerts(background=False)      # with push messages in main()
         self.links = None                  # alerts.Links, set in main()
@@ -442,7 +447,7 @@ class Controller:
         sh = self.show
         if sh is not None and sh.active() and (remote or joy_on or gen != self.show_gen or now < self.hold_until
                                                or self.home is not None and self.home.active()
-                                               or cam_snap is not None and not getattr(sh, "asked", False) and sh.name != "party" and cam_snap.get("persons")):
+                                               or cam_snap is not None and not sh.asked and cam_snap.get("persons")):
             busy = self._show_end(remote, stopped=gen != self.show_gen, now=now) or busy
             busy_name = self.busy_name
         cm = self.come
@@ -1087,6 +1092,8 @@ class Controller:
                 "walls": len(self.walls.lines), "motors": self.heat.json(), "https": self.https, "alerts": self.alerts.list(), "links": self.links.state if self.links is not None else None,
                 "push_key": self.alerts.push.key if self.alerts.push is not None else "",
                 "mood": self.mood.name if getattr(self.args, "moods", False) else "",
+                "excited": [int(round(self.mood.level * 100)), self.mood.word()] if getattr(self.args, "moods", False) else None,
+                "party": [[k, m["title"], m["secs"], m["room"]] for k, m in moods.MODES.items()],
                 "demo_gestures": getattr(self.args, "demo_gestures", False), "heard": self.heard, "listening": now < self.called_until,
                 "work": self.work.status(), "roam": self.roam, "undock_soc": getattr(self.args, "undock_soc", UNDOCK_SOC),
                 # why he stands: on the charger, told to stay there, lying down
@@ -1579,7 +1586,7 @@ class Controller:
     def _start_show(self, name, steps, now, gen=None):
         self.show = moods.Show(now, name, steps)
         self.show_gen = self.gen if gen is None else gen
-        self.log("Party!" if name == "party" else "Idle: " + name)
+        self.log("Party!" if name == "party" else name if name.startswith("Gesture") else "Idle: " + name)
 
     # ------------------------------------------------------------ tricks by himself, standing on two legs (tricks.py)
     def _tricking(self, began=False):
@@ -1872,10 +1879,24 @@ class Controller:
             self.robot.action("situp")
         return True
 
-    def _start_party(self):
+    def _start_gesture(self, name):
+        if name not in moods.GESTURES:
+            return "Unknown gesture"
+        return self._start_asked("Gesture: " + name, moods.GESTURES[name], DANCE_ROOM)
+
+    def _start_party(self, mode="classic"):
+        if mode not in moods.MODES:
+            return "Unknown party"
+        err = self._start_asked("party", moods.party_steps(mode, getattr(self.args, "demo_gestures", False)), moods.MODES[mode]["room"], mode)
+        if err is None:
+            self.mood.excite("party")
+        return err
+
+    def _start_asked(self, name, steps, room, mode=None):
+        """A party or a gesture somebody asked for in the app or by voice."""
         now = time.monotonic()
-        if self._tricking():
-            return TRICKING
+        if self._tricking() or self.sat:
+            return TRICKING if self._tricking() else SITTING
         if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come)):
             return "Busy"
         if self.robot.remote_active() or now < self.busy_until:
@@ -1883,15 +1904,16 @@ class Controller:
         st = self.robot.state
         if st is not None and not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES:
             return "He is lying down. Stand him up first"
-        if self._room() < DANCE_ROOM:
-            return "Not enough room here"
+        if self._room() < room:
+            return "Not enough room here. He needs %.1f m free all around him" % room
         if self.args.dry_run:
             return "DRY-RUN: nothing is sent to the robot"
         with self.cmd_lock:
             with self.lock:
                 self.gen += 1
             self._send_stop(force=True)
-            self._start_show("party", moods.party(getattr(self.args, "demo_gestures", False)), now)
+            self._start_show(name, steps, now)
+            self.show.asked, self.show.mode = True, mode
         return None
 
     def _cross_off(self):
@@ -1911,6 +1933,9 @@ class Controller:
     def _show_step(self, sh, gen, now):
         if self.cross_at is not None:
             self._cross_watch(sh, now)
+        colour = sh.light(now)
+        if colour is not None and self.lights is not None:
+            self.lights.show(*colour)
         for kind, what in sh.step(now):
             with self.cmd_lock:
                 self._cross_off()                        # whatever comes next
@@ -1939,6 +1964,10 @@ class Controller:
                     if self.gen != gen or self.args.dry_run:
                         return
                     self._level()
+                    if what in ROOMY and self._room() < moods.READY_ROOM:
+                        self.log("No '%s': not enough room" % what)
+                        sh.skip(now)
+                        continue
                     if what in TRICKS:
                         self.trick_until = sh.until + 0.5
                     code = self.robot.action(what)
@@ -2398,6 +2427,7 @@ class Controller:
             up = -math.radians(float(self.cam.cam.pitch_deg()))
         except (AttributeError, TypeError, ValueError):
             up = 0.0
+        self.mood.excite("play")
         self.play, self.play_gen = play.Play(now, up, wave=None if not wave else "only" if only else "play", paw=now >= self.paw_rest and self._room() >= DANCE_ROOM), self.step_gen
         self.play_temp = self._thigh()
         self.log("Waving back" if wave else "Playing with a visitor")
@@ -2503,6 +2533,8 @@ class Controller:
             return out
         if not called and getattr(self.cam, "kinds", None) is not None:      # not the button in the app: whoever calls him is a person
             self.cam.kinds.name_heard(time.time())
+        if cmd:
+            self.mood.excite("called")
         self.heard = (text if isinstance(text, str) else text[0])[:80] if cmd else ""       # only commands are kept, never what else people say
         self.log("Heard: " + self.heard + " -> " + cmd if cmd else "Heard my name, listening")
         if cmd is None:
@@ -2834,16 +2866,16 @@ class Controller:
             if (self.dockrun is not None and self.dockrun.active()) or (self.home is not None and self.home.active()):
                 return {"ok": False, "error": "He is busy with the charger. Cancel that first"}
         what = str(body.get("name", "")) if path == "/api/action" else ""
-        if self._wifi_busy() and (path in ("/api/undock", "/api/party", "/api/card") or path == "/api/tricks" and body.get("try") or path == "/api/joy" and any(body.get(k) for k in ("vx", "vy", "wz")) or path == "/api/action" and what != "sit"
+        if self._wifi_busy() and (path in ("/api/undock", "/api/party", "/api/gesture", "/api/card") or path == "/api/tricks" and body.get("try") or path == "/api/joy" and any(body.get(k) for k in ("vx", "vy", "wz")) or path == "/api/action" and what != "sit"
                                   or path in ("/api/auto", "/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on") or path == "/api/play" and body.get("now")):
             return {"ok": False, "error": self._wifi_busy()}
-        if self._tricking() and (path in ("/api/undock", "/api/party", "/api/action") or path in ("/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on")
+        if self._tricking() and (path in ("/api/undock", "/api/party", "/api/gesture", "/api/action") or path in ("/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on")
                                  or path == "/api/play" and body.get("now")):       # the joystick ends the trick, STOP and the remote too
             return {"ok": False, "error": TRICKING}
-        if self.sat and (path in ("/api/undock", "/api/party") or path in ("/api/home", "/api/dock", "/api/measure") and body.get("on") or path == "/api/play" and body.get("now")
+        if self.sat and (path in ("/api/undock", "/api/party", "/api/gesture") or path in ("/api/home", "/api/dock", "/api/measure") and body.get("on") or path == "/api/play" and body.get("now")
                          or path == "/api/tricks" and body.get("try")):
             return {"ok": False, "error": SITTING}
-        if self.heat.state != "ok" and (path == "/api/party" and body.get("on") is not False or what in TRICKS):
+        if self.heat.state != "ok" and (path == "/api/gesture" or path == "/api/party" and body.get("on") is not False or what in TRICKS):
             return {"ok": False, "error": self._too_hot() or "His legs are warm: no tricks until they cool down"}
         if self._too_hot() and (what not in ("", "sit") or path == "/api/undock"
                                 or path in ("/api/auto", "/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on")):
@@ -3023,7 +3055,11 @@ class Controller:
         elif path == "/api/party":
             if body.get("on") is False:
                 return {"ok": False, "error": "STOP ends it"}
-            err = self._start_party()
+            err = self._start_party(str(body.get("mode", "classic")))
+            if err:
+                return {"ok": False, "error": err}
+        elif path == "/api/gesture":
+            err = self._start_gesture(str(body.get("name", "")))
             if err:
                 return {"ok": False, "error": err}
         elif path == "/api/voice":
@@ -3065,14 +3101,12 @@ class Controller:
             return SITTING
         self.sat = False
         label, dur, disable_auto = ACTIONS[name]
-        if name in ("heart", "dance", "hello", "stretch"):
+        if name in TRICKS:
             st = self.robot.state
             if st is not None and not st.body_height >= 0.2:
                 return "He is lying down. Stand him up first"
-        if name == "dance":
-            v, p = self.view, self.pose
-            if v is None or p is None or float(v.dist_at(np.array(p[0]), np.array(p[1]))) < DANCE_ROOM:
-                return "Not enough room to dance here"
+        if name in ROOMY and self._room() < moods.READY_ROOM:
+            return "Not enough room here. He needs %.1f m free all around him" % moods.READY_ROOM
         if self.args.dry_run:
             self.log("[dry-run] not sent: " + label)
             return "DRY-RUN: nothing is sent to the robot"
@@ -3359,6 +3393,9 @@ def main():
     ctl = Controller(args, robot)
     if not args.sim:
         ctl.box = blackbox.BlackBox(os.path.join(HERE, "logs"))          # read-only, own thread
+    if not args.sim and not args.dry_run:
+        import lights
+        ctl.lights = lights.Lights(log=ctl.log)          # light only, own thread
     if not args.no_audio:
         # audio only, own thread; --dry-run still plays sound (it only blocks motion), --sim does not touch DDS
         from audio_player import AudioPlayer
