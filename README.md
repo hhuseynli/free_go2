@@ -161,6 +161,14 @@ cd ~/free_go2/go2_brain
 - New faces: whoever he meets and does not know appears in the app under More, Faces, "New faces", with up to 3 small pictures. Somebody can give the face a name there (only with
   consent in writing), or press Forget. Until then it is in memory only, never in a file, a log, the status or a push message, and forgotten 30 minutes after he last saw it, at the
   end of the working hours and at a restart; at most 12. Everybody who opens the page sees these pictures. Limits: top of `faces.py`.
+- The same new face in other light is joined by itself (`JOIN`), also later, when new pictures lie between two of them. Shown twice all the same? Open one of them,
+  "Same person as another new face". Two people joined by mistake can only be forgotten.
+- Who is it: 3 pictures of one person are enough at once. "New" needs 5 pictures without a match; after one match he looks on for up to 3 s, and then all pictures together decide
+  (`TOGETHER`, `TWO`). Pictures taken while he turns can show somebody he knows, never somebody new. The log has one line for each look, without names: pictures of each camera,
+  pixels between the eyes, sharpness, likeness, votes. Eyes under 25 px or sharpness under 40: the camera or the distance. Both good and the likeness under 0.46: too few photos.
+- Photos: best are 3 to 5 of each person, from the front, from different days and in different light, plus "Let him look at ..." on that person's page: 12 pictures from his own cameras, from below as he
+  sees people. If they do not resemble the photos, he asks before he keeps them. The page says who has fewer than 3 clearly different sets; one photo and its mirror are one.
+- Of several uploaded photos the good ones are kept; the app says for each other one what is wrong with it.
 - He gets better at people he knows: when he is sure (0.60, and 0.20 above the second best), at most 2 new sets of numbers per meeting are kept, 8 in all, apart from those given at
   the start (`learned` in `people.json`). They count only for a face that resembles the ones given at the start. Older versions of the program ignore them.
 - A new face is somebody he knows: open it, "This is somebody he knows", choose the person. Up to 2 sets of it are kept like learned ones, so they too count only for a face that

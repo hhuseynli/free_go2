@@ -38,7 +38,8 @@ WORK = 1280              # pixels: bigger pictures are made smaller at once
 FORGET_S, STRANGERS = 1800.0, 12         # after he last saw them; at most so many, oldest out first
 SETS, SHOWN = 12, 3      # faces as numbers and small pictures of one of them
 OTHER = 0.35             # cosine to the mean: below it two pictures show different people. LFW, faces 22 pixels wide: 0.1 % of others pass, 0.5 % of the same do not
-JOIN = 0.50              # the same stranger again: stricter than SAME, because two people in one are worse than one person shown twice. LFW, 3 pictures against 3: 0 of 62250 pairs of different people, 0 of 250 split
+JOIN = 0.54              # cosine of the means: the same new face again. LFW small, 10 kinds of made-up light, 12 people met 3 times: shown too often
+                         # 0.15 times each, 4 wrong joins in 10800 looks; before (0.50 to the three best sets, every picture above OTHER) 0.37 and 2. The app can join the rest by hand
 # He gets better at people he knows, by himself
 LEARN, CLEAR = 0.60, 0.20                # so sure (0 of 48000 strangers in LFW), and so far above the second best
 LEARNED, AT_ONCE = 8, 2  # sets kept for one person besides those given at the start; new ones from one meeting
@@ -282,7 +283,7 @@ class Strangers:
         """Two candidates -> one, with the pictures of both in turn."""
         a, b = sorted((a, b), key=lambda c: -c["t"])
         n = SETS - min(len(b["v"]), SETS // 2)                   # room for both
-        return dict(a, v=np.concatenate([a["v"][:n], b["v"][:SETS - len(a["v"][:n])]]), times=a["times"] + b["times"],
+        return dict(a, id=max((b, a), key=lambda c: c["times"])["id"], v=np.concatenate([a["v"][:n], b["v"][:SETS - len(a["v"][:n])]]), times=a["times"] + b["times"],
                     photos=sorted(a["photos"] + b["photos"], key=lambda q: -q[0])[:SHOWN])
 
     def list(self):
@@ -310,13 +311,23 @@ class Strangers:
         photos = [(sharp(img), small_photos([img])[0]) for _, img in g]
         with self.lock:
             self.tidy()
-            c = max(self.all, key=lambda c: likeness(c["v"], m), default=None)
-            if c is not None and (likeness(c["v"], m) < JOIN or min(float(c["v"].mean(0) @ v) for v, _ in g) < OTHER):
+            c = max(self.all, key=lambda c: self._like(c, m), default=None)
+            if c is not None and self._like(c, m) < JOIN:
                 c = None
             old = c or dict(id=secrets.token_hex(4), v=np.zeros((0, len(m)), np.float32), photos=[], times=0)
             new = dict(old, v=np.concatenate([[v for v, _ in g], old["v"]])[:SETS].astype(np.float32), t=time.monotonic(), times=old["times"] + 1,
                        photos=sorted(photos + old["photos"], key=lambda q: -q[0])[:SHOWN])
-            self._changed([new] + sorted((q for q in self.all if q is not c), key=lambda q: -q["t"])[:STRANGERS - 1])
+            left = [q for q in self.all if q is not c]
+            while left:                          # with these pictures it may be somebody else on the list too, met in other light
+                q = max(left, key=lambda q: self._like(q, unit(new["v"].mean(0))))
+                if self._like(q, unit(new["v"].mean(0))) < JOIN:
+                    break
+                new, left = self._one(new, q), [r for r in left if r is not q]
+            self._changed([new] + sorted(left, key=lambda q: -q["t"])[:STRANGERS - 1])
+
+    @staticmethod
+    def _like(c, m):
+        return float(unit(c["v"].mean(0)) @ m)
 
     def known(self, book):
         """Somebody was stored: he is not shown as new any more."""
@@ -471,6 +482,8 @@ class FaceID:
     """Own thread, works only after ask(). answer(): "wait", ("known", name), "new" or "unclear"."""
     LOOKS, TIME_S = 3, 3.0   # so many pictures of one person: known at once
     MANY = 5                 # not "new" before so many pictures without a match. One match: he looks on until TIME_S, then all pictures together decide
+    TOGETHER, TWO = 0.54, 0.48      # cosine of all pictures together: enough, and enough if two pictures alone say so too. Higher than SAME: a mean is above it more often, also of strangers.
+                             # LFW, looks of 6 pictures in 10 kinds of made-up light: strangers taken for somebody 1 of 8184, as before (at SAME: up to 28)
     SETTLE_S = 0.4           # after a turn he leans back to look up: pictures until then are blurred. They can show somebody he knows, never somebody new
     still_t = -1e9           # when he stands still again (monotonic)
     SHOTS, ENROLL_S, GAP_S = 12, 45.0, 0.35
@@ -767,8 +780,10 @@ class FaceID:
                 break
         names = {q for q in votes if q is not None}
         who = self._together(still)[0] if len(still) >= self.LOOKS else None
-        if who is None and len(names) == 1 and votes.count(min(names)) > 1:
-            who = min(names)
+        if who is None and len(names) == 1 and votes.count(min(names)) > 1 and still:
+            p = self.book.people.get(min(names))             # two pictures of one person, and the others do not speak against it
+            if p is not None and self.book.like(p, unit(sum(w * v for v, w in still))) >= self.TWO:
+                who = min(names)
         if who is not None and not names - {who}:
             res = ("known", who)
         else:
@@ -790,7 +805,8 @@ class FaceID:
 
     def _together(self, still):
         """(name or None, likeness) of all pictures as one"""
-        return self.book.match(sum(w * v for v, w in still))
+        who, like = self.book.match(sum(w * v for v, w in still))
+        return (who if like >= self.TOGETHER else None), like
 
     def _looked(self, res, votes, still, shots, t0):
         """One line in the log, without names: was it the camera, or does he have too few photos?"""

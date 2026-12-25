@@ -531,6 +531,22 @@ class NewFacesTest(PeopleInTheAppTest):
         self.f.new.met(look_of(A), self.f.book)
         self.assertEqual(self.new(), [])
 
+    def test_one_person_in_other_light_is_one_face(self):
+        a, b, c = np.linalg.qr(np.array([A, B, C]).T)[0].T
+        lamp, window = .7 * a + .714 * b, .7 * a + .714 * c                           # alike 0.49: too little
+        for v in (lamp, window):
+            self.f.new.met(look_of(v, .005), self.f.book)
+        self.assertEqual(len(self.f.new.all), 2)
+        first = self.f.new.all[1]["id"]
+        self.f.new.met(look_of(lamp, .005), self.f.book)
+        self.f.new.met(look_of(faces.unit(a + .3 * b + .3 * c), .005), self.f.book)   # what is between them joins them
+        q, = self.f.new.all
+        self.assertEqual((q["id"], q["times"], len(q["v"])), (first, 4, 12))
+        self.f.new.clear()
+        self.f.new.met(look_of(a, .005)[:2] + look_of(.3 * a + .954 * b, .005)[:1] + look_of(a, .005), self.f.book)
+        self.f.new.met(look_of(a, .005) + [(faces.unit(.4 * a + .917 * b), drawn())], self.f.book)      # one bad picture in a look does not make a second person
+        self.assertEqual(len(self.f.new.all), 1)
+
     def test_two_new_faces_become_one_by_hand(self):
         for v in (A, B, C):
             self.f.new.met(look_of(v), self.f.book)
