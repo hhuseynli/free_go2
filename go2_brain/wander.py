@@ -1351,6 +1351,7 @@ class Controller:
 
     # ------------------------------------------------------------ cars (cars.py)
     car_turn, car_turned = None, -1e9   # (direction to look in, since when, from where); when he last did that
+    car_held, car_helpless = None, False    # (since when, x, y) he is about here on the way home; he has asked for help
     car_ask = False                   # he would like to get off the charger, but somebody has to look behind him first
 
     def _dock_frame(self):
@@ -1411,6 +1412,15 @@ class Controller:
                 finally:
                     c.busy = False
             self._in_background(job)
+        k = self.car_held
+        if self.home is None or self.home.phase not in ("go", "explore") or k is None or math.hypot(pose[0] - k[1], pose[1] - k[2]) > .8:
+            if self.car_held is not None and self.car_helpless:
+                self.alerts.over("car help")
+            self.car_held, self.car_helpless = (now, pose[0], pose[1]), False
+        elif now - k[0] > 120. and not self.car_helpless:          # the ways between the cars are too narrow, or he cannot look where he has to go
+            self.car_helpless = True
+            self.log("On the way to the charger he does not get past the cars")
+            self.alerts.add("car help", "Neo does not get past the cars to his charger. Walk him there with the remote", urgent=True)
         q = c.inside(pose)
         busy = [n for n, k in (("home", self.home), ("dock", self.dockrun), ("come", self.come), ("greet", self.greet), ("play", self.play), ("show", self.show), ("measure", self.measure))
                 if k is not None and k.active()]

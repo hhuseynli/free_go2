@@ -343,6 +343,20 @@ class NeoTest(Base):
             self.assertFalse(a["ok"], path)
             self.assertIn("charger", a["error"])
 
+    def test_asks_for_help_on_the_way_home(self):
+        ctl, r = self.cars_world()
+        self.go(ctl, 2)
+        ctl.home = SimpleNamespace(phase="go", active=lambda: True, result="", info="")
+        obs = SimpleNamespace(xy=np.zeros((0, 2)))
+        for i in range(125):
+            self.clock.t += 1.
+            ctl._cars_watch(self.clock.t, ctl.view, ctl.pose, obs, False, False)
+        self.assertTrue(ctl.car_helpless)
+        self.assertEqual(sum("does not get past" in a["text"] for a in ctl.alerts.list()), 1)
+        ctl.home = None
+        ctl._cars_watch(self.clock.t, ctl.view, ctl.pose, obs, False, False)
+        self.assertFalse(ctl.car_helpless)
+
     def test_does_not_leave_the_charger_alone(self):
         ctl, r = self.cars_world()
         self.go(ctl, 2)

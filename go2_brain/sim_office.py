@@ -812,7 +812,7 @@ def play_cars(seed, p, plan, r, ctl, eye, clock, say, go, log):
     walked = r.odo - walked
     docked = ctl.dockrun is not None and ctl.dockrun.phase == "docked" and r._contact()
     end = ("docked" if docked else "stuck beside a car, says so" if ctl.leave is not None and ctl.leave.phase == "stuck" else "car at the charger, says so" if ctl._car_at_charger() and told("too close to the charger")
-           else "does not know where he is, says so" if ctl.cars.old and told("does not know where he is") else "stands, camera off, says so" if story == "camera" and r.odo - dead < .3 and ctl.car_why else "")
+           else "does not get past the cars, says so" if ctl.car_helpless else "does not know where he is, says so" if ctl.cars.old and told("does not know where he is") else "stands, camera off, says so" if story == "camera" and r.odo - dead < .3 and ctl.car_why else "")
     if r.car_touches:
         why = "TOUCHED A CAR " + str([h for h in r.hits if h[0] == "car"][:2])
     elif note["start"]:
