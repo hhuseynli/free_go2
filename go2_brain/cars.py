@@ -249,6 +249,22 @@ def clear_of(H, best, been):
     return H
 
 
+def ahead(line, d, pose):
+    """How far ahead an outline begins in the direction of this look; inf: it is not there at all."""
+    n = np.roll(line, -1, 0)
+    t = np.linspace(0, 1, 24, endpoint=False)[:, None, None]
+    P = (line + (n - line) * t).reshape(-1, 2) - pose[:2]
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    f, l = c * P[:, 0] + s * P[:, 1], c * P[:, 1] - s * P[:, 0]
+    g = np.arctan2(l, f)
+    k = (g < d["l"] + .1) & (g > d["r"] - .1) & (f > 0)
+    return float(f[k].min()) if k.any() else float("inf")
+
+
+def fits_not(H, d, pose):
+    return ahead(H, d, pose) > d["hi"] + max(.2, d["soft"])
+
+
 def body(x, y, a):
     """(..., n, 2) edge points of his body at these places."""
     c, s = np.cos(a)[..., None], np.sin(a)[..., None]
@@ -256,6 +272,7 @@ def body(x, y, a):
 
 
 NEAREST = .15
+JUST = 10.                                     # s: where he stood so short ago there can be no car
 LATELY = 30.                                   # s: so long he trusts that no car came to where he walked or looked
 LONG, WIDE = float(np.ptp(EDGE[:, 0])), float(np.ptp(EDGE[:, 1]))
 
@@ -287,17 +304,6 @@ class Car:
         a = _wrap_arr(np.arctan2(l, f) - m) + m
         return float(a.max()), float(a.min()), float(f.min())
 
-    def ahead(self, d, pose):
-        """How far ahead its outline begins in the direction of this look; inf: it is not there at all."""
-        n = np.roll(self.line, -1, 0)
-        t = np.linspace(0, 1, 24, endpoint=False)[:, None, None]
-        P = (self.line + (n - self.line) * t).reshape(-1, 2) - pose[:2]
-        c, s = math.cos(pose[2]), math.sin(pose[2])
-        f, l = c * P[:, 0] + s * P[:, 1], c * P[:, 1] - s * P[:, 0]
-        g = np.arctan2(l, f)
-        k = (g < d["l"] + .1) & (g > d["r"] - .1) & (f > 0)
-        return float(f[k].min()) if k.any() else float("inf")
-
     def data(self):
         return dict(kind=self.kind, best=[round(v, 3) for v in self.best], sure=self.sure, hulls=[np.round(h, 3).tolist() for h in self.hulls + ([self.part] if self.part is not None else [])])
 
@@ -309,7 +315,7 @@ class Cars:
         self.path, self.fresh, self.log = path, fresh, log
         self.on, self.list, self.old, self.back = False, [], [], []
         self.lock, self.gen, self.busy, self.took = threading.RLock(), 0, False, -1e9
-        self.steps, self.been, self.t = [], [], None              # his way, to go back on it; places he stood
+        self.steps, self.t = [], None                              # his way, to go back on it
         self.trod, self.looks = [], []                             # (time, place) of the last half minute: walked, looked from there
         self.key, self.dirty, self.saved = 0, False, -1e9
         try:
@@ -361,14 +367,14 @@ class Cars:
 
     def clear(self):
         with self.lock:
-            self.list, self.old, self.steps, self.been, self.trod, self.looks = [], [], [], [], [], []
+            self.list, self.old, self.steps, self.trod, self.looks = [], [], [], [], []
             self._changed()
 
     # ------------------------------------------------ another map (as walls.Walls)
     def lost(self, keep=True):
         with self.lock:
             gone = self.old if keep else self.list
-            self.old, self.list, self.steps, self.been = self.list if keep else self.old, [], [], []
+            self.old, self.list, self.steps = self.list if keep else self.old, [], []
             self.trod, self.looks = [], []
             self._changed()
             return len(gone)
@@ -388,7 +394,7 @@ class Cars:
                 c.views, c.away = [], []
                 c.slip = 1e9                                       # maps were laid over each other: as far off as that can be
                 c.fresh()
-            self.steps, self.been = [mapfind.apply(T, p) for p in self.steps], []
+            self.steps = [mapfind.apply(T, p) for p in self.steps]
             self.trod, self.looks = [], []
             self._changed()
 
@@ -410,10 +416,9 @@ class Cars:
         if not self.trod or now - self.trod[-1][0] > .4:
             self.trod = [q for q in self.trod if now - q[0] < LATELY] + [(now, p)]
         if self.steps and math.hypot(p[0] - self.steps[-1][0], p[1] - self.steps[-1][1]) > .8:
-            self.steps, self.been = [], []                         # carried, or the map jumped
+            self.steps = []                         # carried, or the map jumped
         if not self.steps or math.hypot(p[0] - self.steps[-1][0], p[1] - self.steps[-1][1]) > .08:
             self.steps = (self.steps + [p])[-300:]
-            self.been = (self.been + [p[:2]])[-60:]
 
     def unseen(self, now, pose, cmd, ahead=.35):
         """Backwards and sideways he walks blind, and a car may have come. True: that way leads onto floor where he has neither walked nor looked lately."""
@@ -499,7 +504,7 @@ class Cars:
                 return
             self.took, gen, cars = q["t"], self.gen, list(self.list)
             self.looks = [k for k in self.looks if q["t"] - k[0] < LATELY] + [(q["t"], tuple(q["pose"][:3]))]
-            been = np.array(self.been, float).reshape(-1, 2)
+            been = np.array([p[:2] for t, p in self.trod if q["t"] - t < JUST], float).reshape(-1, 2)
         pose, now = q["pose"], q["t"] if now is None else now
         occ = _cells(grid, pose)
         new = np.asarray(pts, float).reshape(-1, 2) if pts is not None else np.zeros((0, 2))
@@ -531,7 +536,12 @@ class Cars:
                     k = [i for i, v in enumerate(views[:-1]) if v["cl"] or v["cr"]]
                     views = [v for i, v in enumerate(views) if i != (k[0] if len(k) > 3 else 0)]
                 best, H, _ = fit(views, _of_it(occ, views[-1]), been, c.kind, c.best, _of_it(new, views[-1]))
-                H = clear_of(H, best, np.concatenate((been, [pose[:2]])))
+                here = np.concatenate((been, [pose[:2]]))
+                H = clear_of(H, best, here)
+                if fits_not(H, view, pose):                        # this look says that something is nearer: then the older ones or the map are wrong
+                    b2, H2, _ = fit([view], _of_it(new, view), been, c.kind)
+                    H2 = clear_of(H2, b2, here)
+                    views, best, H, fits = [view], b2, hull(np.concatenate((H, H2))) if fits_not(H2, view, pose) else H2, False
                 done.append((c, views, best, H, sure, fits))
             else:
                 done.append((c, c.views, c.best, None, sure, True))
@@ -572,7 +582,7 @@ class Cars:
         for c in cars:
             if c.best is None or id(c) in used:
                 continue
-            if c.line is not None and c.ahead(d, pose) > d["hi"] + max(.35, d["soft"] + .2):
+            if c.line is not None and ahead(c.line, d, pose) > d["hi"] + max(.35, d["soft"] + .2):
                 continue                                           # something stands nearer there than this one can: another car
             l, r, f = c.expects(pose)
             both = min(l, d["l"]) - max(r, d["r"])
