@@ -1647,7 +1647,7 @@ class Controller:
         if pad is not None and p[3:4] == (self.pad.src,) and math.hypot(p[0] - pad[0], p[1] - pad[1]) < tricks.CHARGER_M:
             return "beside the charger"
         near = legs and tricks.too_near(self.raw_pts, obs.ground_z, k.free, ROBOT_HALF_LEN, ROBOT_HALF_W)
-        if near or self._room() < k.free or len(obs.xy) and int((np.hypot(obs.xy[:, 0], obs.xy[:, 1]) < k.free).sum()) >= 3:
+        if near or self._room() < k.free or tricks.crowded(obs.xy, k.free):
             return "less than %.1f m free around him" % k.free
         if tricks.seen_part(self.view, p[0], p[1], k.free) < tricks.KNOWN:
             return "he has not seen all of the floor around him"

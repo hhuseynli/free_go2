@@ -68,6 +68,11 @@ def too_near(pts, ground_z, radius, half_len, half_w):
     return int(((h > .10) & (h < HIGH_M) & (np.hypot(pts[:, 0], pts[:, 1]) < radius) & ~own).sum()) >= 3
 
 
+def crowded(xy, radius):
+    """Obstacles of this moment, LiDAR and depth camera, in the circle."""
+    return len(xy) > 0 and int((np.hypot(xy[:, 0], xy[:, 1]) < radius).sum()) >= 3
+
+
 class Switches:
     """Set in the app, kept in tricks.json. Both off until somebody switches them on; the second only after a try of that stand went well."""
 
