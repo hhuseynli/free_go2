@@ -476,10 +476,10 @@ class Cars:
             for c, views, best, H, sure, fits in done:
                 c.views, c.best = views, best
                 if H is not None:
-                    if views[-1]["cl"] or views[-1]["cr"]:
-                        c.part = H
+                    if fits and len(views) >= 3 and not all(v["cl"] for v in views) and not all(v["cr"] for v in views) or not (views[-1]["cl"] or views[-1]["cr"]):
+                        c.hulls, c.part = (c.hulls + [H])[-3:], None       # both ends were seen, in one look or in several
                     else:
-                        c.hulls = (c.hulls + [H])[-3:]
+                        c.part = H
                     c.fresh()
                 if sure and not c.sure:
                     text.append("Sees a %s, %.1f m away" % (c.kind, max(float(gap(c.line, pose[:2])), 0.)))
@@ -571,7 +571,7 @@ class Cars:
 
     @staticmethod
     def _merge(cars):
-        """The same car twice: the outline of both, for the older one."""
+        """The same car twice: two cars do not stand in one place."""
         out = []
         for c in cars:
             if c.best is None:
@@ -580,8 +580,9 @@ class Cars:
                 a, b = hull(corners(o.best)), hull(corners(c.best))
                 k = cv2.intersectConvexConvex(a.astype(np.float32), b.astype(np.float32))[0]
                 if k > .1 * min(cv2.contourArea(a.astype(np.float32)), cv2.contourArea(b.astype(np.float32))):
-                    o.hulls = (o.hulls + c.hulls)[-3:]
-                    o.part = c.part if o.part is None else o.part if c.part is None else hull(np.concatenate((o.part, c.part)))
+                    if len(c.views) > len(o.views):               # the one he has looked at more often is the better one; of the other only its best guess stays for now
+                        o.best, o.hulls, o.part, o.views, o.kind, a, b = c.best, c.hulls, c.part, c.views, c.kind, b, a
+                    o.part = b if o.part is None else hull(np.concatenate((o.part, b)))
                     o.sure, o.slip, o.hits = o.sure or c.sure, min(o.slip, c.slip), o.hits + c.hits
                     o.fresh()
                     break
