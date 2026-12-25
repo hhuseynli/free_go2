@@ -104,7 +104,7 @@ ACTIONS = {
     "stretch": ("Stretch", 6.0, False),
     "heart": ("Heart", 8.0, False),
     "dance": ("Dance", 25.0, False),
-    "dance2": ("Dance 2", 25.0, False),
+    "dance2": ("Dance 2", 40.0, False),        # others measured 37 s on theirs, 17 for the first one; not measured on ours
     "content": ("Happy", 8.0, False),
     "scrape": ("Paws together", 10.0, False),
 }

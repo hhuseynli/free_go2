@@ -95,7 +95,7 @@ READY_ROOM = 1.5
 MODES = {
     "classic": {"title": "Classic", "secs": 35, "room": 0.8, "colours": ("purple", "cyan", "green", "yellow"), "beats": 4, "flash": None},
     "disco": {"title": "Disco", "secs": 40, "room": READY_ROOM, "colours": ("red", "blue", "yellow", "purple", "green", "cyan"), "beats": 4, "flash": 500},
-    "show": {"title": "Show", "secs": 45, "room": READY_ROOM, "colours": ("blue", "white", "purple"), "beats": 8, "flash": None},
+    "show": {"title": "Show", "secs": 60, "room": READY_ROOM, "colours": ("blue", "white", "purple"), "beats": 8, "flash": None},
     "chill": {"title": "Chill", "secs": 25, "room": 0.8, "colours": ("cyan", "blue"), "beats": 8, "flash": None},
 }
 
@@ -106,7 +106,7 @@ def party_steps(mode, dance=False):
     if mode == "disco":
         return [("sound", "party")] + side_to_side(8) + [LEVEL, ("do", "dance", 25.0), ("do", "balancestand", 1.0)] + crazy(8) + [LEVEL, ("sound", "happy")]
     if mode == "show":
-        return [("sound", "party"), ("do", "hello", 5.0)] + up_and_down(4) + [LEVEL, ("do", "dance2", 25.0), ("do", "balancestand", 1.0), ("do", "heart", 8.0), ("sound", "happy")]
+        return [("sound", "party"), ("do", "hello", 5.0)] + up_and_down(4) + [LEVEL, ("do", "dance2", 40.0), ("do", "balancestand", 1.0), ("do", "heart", 8.0), ("sound", "happy")]
     if mode == "chill":
         slow = [("body", (0.25 if k % 2 else -0.25, 0.0, 0.0), 2 * BEAT) for k in range(8)]
         return [("sound", "party")] + slow + [LEVEL, ("do", "stretch", 6.0), ("do", "heart", 8.0)]

@@ -57,7 +57,7 @@ function sentence(s) {
   if (s.state === "WAITING" && s.listening) return "Listening";
   if (s.pad) return "On the charger";
   if (s.state === "WAITING" && blind(s)) return "He cannot see";
-  if (["REST", "SHOW", "PLAY"].includes(s.state) && s.info) return s.info;
+  if (["REST", "SHOW", "PLAY", "TRICK"].includes(s.state) && s.info) return s.info;
   const q = window.twin && twin.d && twin.d.q;                        // his real knees: all four folded = he lies
   if (["STOPPED", "WAITING", "ACTION"].includes(s.state) && (s.lying || q && [2, 5, 8, 11].every(k => q[k] < -2.45))) return "Lying down";
   return SAY[s.state] || s.state;
@@ -154,7 +154,7 @@ $("wSave").onclick = async () => { const from = $("wFrom").value, to = $("wTo").
 function renderMore(s, busy) {
   renderAlerts(s); renderWork(s); $("sLive").checked = !!(s.auto || s.roam && !s.stay);
   if (performance.now() - sliding > 1500) for (const [r, v, k] of [["sAuto", "vAuto", "auto_speed"], ["sMan", "vMan", "manual_speed"]]) { $(r).max = s.max_speed; $(r).value = s[k]; text($(v), s[k].toFixed(2) + " m/s"); }
-  $("guard").checked = s.guard; $("sPlay").checked = !!s.play; $("camobs").checked = s.cam_obs;
+  $("guard").checked = s.guard; $("sPlay").checked = !!s.play; bigMoves(s.tricks || {}); $("camobs").checked = s.cam_obs;
   const c = s.cam, run = s.dock && s.dock.run, docking = !!(run && run.active);
   $("track").disabled = !(c && c.detector); $("track").classList.toggle("on", s.track); line("track", s.track ? "Stop following" : "Follow a person", s.track ? "He walks after somebody now" : c && c.detector ? "Whoever raises a hand" : "His camera is off");
   $("undock").hidden = !(s.charging || run && run.phase === "docked");
@@ -310,15 +310,27 @@ const busyNow = () => st && (st.home && st.home.active || st.dock && st.dock.run
 const act = n => () => post("/api/action", { name: n });
 const ges = n => () => { if (!lies()) post("/api/gesture", { name: n }); };
 const untried = (n, q) => () => { if (!lies()) ask(q + " Nobody has tried this one on Neo. Stand beside him with the remote. He needs 1.5 m of free space all around him.", "Start", act(n)); };
+const TRY = {                                            // moves he has never made: once, with the owner beside him, before he may do them by himself
+  rear: ["Rear legs", "He stands up on his rear legs for 4 seconds. He needs 1.5 m free all around him, and everybody 3 m away. The dispenser pulls him backwards: he can fall."],
+  front: ["Front legs", "He stands on his front legs for 3 seconds, upside down: cards can fall out, and he can fall on the dispenser. It is hard work for his front right leg. Try this one last. 1.5 m free, everybody 3 m away."],
+  pounce: ["Leap", "He leaps forward. STOP cannot end it once he has begun, and nobody has measured how far he goes. Nothing and nobody in front of him: 2.5 m free ahead, everybody 3 m away."],
+  classic: ["Classic walk", "He walks forward for 4 seconds in another way. 2 m free, you beside him, not in front."],
+  bound: ["Bound", "He bounds forward for 4 seconds. 2 m free, you beside him, not in front."],
+  jump: ["Jump", "He jumps forward for 4 seconds, hard on his front legs. 2 m free, you beside him, not in front."] };
+const attempt = (k, t) => () => { if (!lies()) ask(t[1] + " Soft floor that does not slip. Press STOP first, and keep the remote in your hand.", "Start", () => post("/api/tricks", { try: k })); };
+function bigMoves(t) {
+  for (const [i, [n, ...need]] of Object.entries(SWITCH)) { const e = $(i), ok = !need.length || need.some(k => (t.tried || []).includes(k)); e.checked = !!t[n]; e.disabled = !ok && !t[n];
+    const m = e.parentElement.querySelector("small"); if (!m.dataset.t) m.dataset.t = m.textContent; text(m, ok ? m.dataset.t : "First try it: Drive, the paw button, Big moves"); }
+}
 const PARTY = { classic: "Hello, a wild dance on the spot, cross step and heart, with changing lights.", disco: "His first ready dance with flashing lights. Not tried on Neo yet: stand beside him with the remote.", show: "Hello, his second ready dance and a heart. Not tried on Neo yet: stand beside him with the remote.", chill: "Slow leaning, a stretch and a heart, with blue light." };
 const MENU = {
   Party: () => [["Party"], ...(st.party || []).map(([k, name, secs, room]) => [name, () => ask(PARTY[k] + " About " + secs + " seconds. He needs " + room + " m of free space all around him.", "Start", () => post("/api/party", { on: true, mode: k }))])],
   Neo: () => [["Tricks"], ["Hello", act("hello")], ["Stretch", act("stretch")], ["Heart", act("heart")], ["Party", party], ["Play a game", () => { if (!lies()) ask("Play with him? Stand 1 to 2 m in front of him, so that he sees you from the knees up. Raise one hand, or both: he leans the same way. After a few of those he shows poses, and you copy them. Wave, and he waves back.", "Play", () => post("/api/play", { now: true })); }], ["Gestures"], ["Nod", ges("nod")], ["Shake head", ges("shake")], ["Tilt head", ges("tilt")], ["Look around", ges("look")], ["Wiggle", ges("wiggle")], ["Bow", ges("bow")], ["Sit like a dog", ges("sitdog")],
-    ["Ready moves, not tried yet"], ["Dance 1", untried("dance", "Dance 1?")], ["Dance 2", untried("dance2", "Dance 2?")], ["Happy", untried("content", "Happy?")], ["Paws together", untried("scrape", "Paws together? He may lift his front legs.")], ["Neo"], ["Lie down", act("sit")], ["Stand up", act("stand")], ...(st.charging ? [["Get off the charger", getOff]] : []),
+    ["Ready moves, not tried yet"], ["Dance 1", untried("dance", "Dance 1?")], ["Dance 2", untried("dance2", "Dance 2?")], ["Happy", untried("content", "Happy?")], ["Paws together", untried("scrape", "Paws together? He may lift his front legs.")], ["Big moves, first beside him"], ...Object.entries(TRY).map(([k, t]) => [t[0], attempt(k, t)]), ["Neo"], ["Lie down", act("sit")], ["Stand up", act("stand")], ...(st.charging ? [["Get off the charger", getOff]] : []),
     ["Give card", card, false, st.card && st.card.online ? "" : "The card dispenser does not answer"],
     ["Who leads"], ["You drive", () => post("/api/auto", { on: false }), !st.auto && !st.track], ["Let him live", () => post("/api/auto", { on: true }), st.auto], ["Follow", follow, st.track, st.cam && st.cam.detector ? "" : "His camera is off, so he cannot follow"],
     [busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), busyNow() ? "" : noCharge(st)]] };
-const MOVES = ["Tricks", "Party", "Gestures", "Ready moves, not tried yet"];
+const MOVES = ["Tricks", "Party", "Gestures", "Ready moves, not tried yet", "Big moves, first beside him"];
 function fillSheet() {
   const items = MENU[sheetFor](), blocked = busyNow(), key = sheetFor + blocked + JSON.stringify(items.map(i => [i[0], !!i[2], !!i[3]])), e = $("sheet");
   if (e.dataset.key === key) return;
@@ -374,6 +386,8 @@ $("wAdd").onclick = async () => { const r = await post("/api/wall", {}); if (r &
 $("wUndo").onclick = () => post("/api/wall", { undo: true });
 $("mClear").onclick = () => { ask("Clear the map? Neo has to learn the room and the charger again.", "Clear map", () => post("/api/map/reset")); };
 $("guard").onchange = e => { if (e.target.checked) return post("/api/guard", { on: true }); e.target.checked = true; ask("Switch the guard off? Then you can drive Neo into people and things.", "Switch off", () => post("/api/guard", { on: false })); };
+const SWITCH = { tOn: ["on"], tSit: ["sit"], tLegs: ["legs", "rear", "front"], tPounce: ["pounce", "pounce"], tGaits: ["gaits", "classic", "bound", "jump"] };
+for (const [i, [n]] of Object.entries(SWITCH)) $(i).onchange = e => post("/api/tricks", { [n]: e.target.checked });
 $("sPlay").onchange = e => post("/api/play", { on: e.target.checked });
 $("camobs").onchange = e => post("/api/camobs", { on: e.target.checked });
 for (const [r, v, k] of [["sAuto", "vAuto", "auto"], ["sMan", "vMan", "manual"]]) { $(r).oninput = e => { sliding = performance.now(); text($(v), (+e.target.value).toFixed(2) + " m/s"); }; $(r).onchange = e => post("/api/speed", { [k]: +e.target.value }); }
