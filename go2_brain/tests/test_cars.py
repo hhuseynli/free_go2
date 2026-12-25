@@ -316,6 +316,7 @@ class NeoTest(Base):
         ctl.cars.list = [a_car(px, py + 1.4)]
         ctl.cars._changed()
         self.go(ctl, .3)
+        ctl.args.sim = False
         for path in ("/api/home", "/api/dock"):
             a = ctl.api(path, {"on": True, "target_cm": 40})
             self.assertFalse(a["ok"], path)

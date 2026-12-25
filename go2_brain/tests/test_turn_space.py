@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+import cars
 import dock40
 import dock_space
 import gridnav
@@ -138,6 +139,7 @@ class SpaceTest(unittest.TestCase):
         ctl.dock_sens.latest.return_value = ([visual()] * 3, "")
         ctl.grid = SimpleNamespace(src="lidar")
         ctl.map_pending = False
+        ctl.cars = cars.Cars()
         ctl.dock_on, ctl.disp = False, None
         run = dock40.DockRun(0, log=Mock())
         with patch.object(wander.time, "monotonic", side_effect=[.05, .55]):
