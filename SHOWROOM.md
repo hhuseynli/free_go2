@@ -87,5 +87,7 @@ MIC=plughw:2,0
 | Looks down at people instead of up | `LOOK_UP` in `greet.py`: other sign |
 | In a game he leans away from the raised hand | `POSES` in `play.py`: other sign of the first number |
 | No game after the greeting | Events in the app say why ("No game: ..."). Off/on: More, Games with visitors |
+| He does no tricks by himself | they are switched on in the app; Events say why one did not begin or ended ("Trick over: ..."). Room, distances and temperatures: the table `KINDS` in `tricks.py` |
+| Alert "does not stand normally after a trick" | look at him, remote in hand. Stand up. All trick switches are off now; that trick has to be tried again |
 | Too lazy, too busy | the tables at the top of `life.py` |
 | One module makes trouble | start without its option (see `run_showroom.sh`), the rest goes on |

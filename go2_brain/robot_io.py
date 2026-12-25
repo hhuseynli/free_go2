@@ -65,7 +65,7 @@ def quat_to_rot(q):
     ], np.float32)
 
 
-TRICKS = ("hello", "stretch", "heart", "dance", "dance2", "content", "scrape", "crossstep", "crossstep_off")       # the Go2 answers these only when they are over (the cross step: not known)
+TRICKS = ("hello", "stretch", "heart", "dance", "dance2", "content", "scrape", "pounce", "crossstep", "crossstep_off")       # the Go2 answers these only when they are over (the cross step: not known)
 
 
 class RobotIO:
@@ -338,9 +338,15 @@ class RobotIO:
 
     crossing = False         # the cross step goes on until it is switched off
 
+    # modes that go on until they are switched off: standing on two legs, and other gaits
+    MODES = {"upright": "WalkUpright", "handstand": "HandStand", "classic": "ClassicWalk", "bound": "FreeBound", "jump": "FreeJump"}
+    LEGS, LEGS_MAX_S = ("upright", "handstand"), 6.0         # tricks.py ends these after 4 s; this one also when the control loop hangs
+    mode_on = None           # the one that is on, until he took the "off"
+
     def stop(self):
         if self.crossing:
             self.action("crossstep_off")
+        self._mode_end()
         return self._code("stop", nowait.call(self.sport.StopMove, refused=lambda c: self._code("stop", c)))
 
     def body(self, roll, pitch, yaw):
@@ -351,7 +357,40 @@ class RobotIO:
         fn = getattr(self.sport, "CrossStep", None)          # depends on the SDK version
         return None if fn is None else lambda: fn(on)
 
+    def _mode_end(self, only=None):
+        if self.mode_on and only in (None, self.mode_on):
+            self.action(self.mode_on + "_off")
+
+    def _mode(self, name):
+        """One of MODES on or off."""
+        kind, on = name.replace("_off", ""), not name.endswith("_off")
+        call = getattr(self.sport, self.MODES[kind], None)   # depends on the SDK version
+        if call is None:
+            return self._code(name, -1)
+        if on and self.mode_on != kind:
+            self._mode_end()                                 # never two at once
+        if on and kind in self.LEGS:
+            t = threading.Timer(self.LEGS_MAX_S, self._mode_end, (kind,))
+            t.daemon = True
+            t.start()
+        self.mode_on = kind
+
+        def refused(code):
+            if not on:
+                self.mode_on = kind                          # still on: every stop() asks again
+            self._code(name, code)
+
+        def fn():
+            return call(on)
+        fn.__name__ = name
+        code = self._code(name, nowait.call(fn, refused=refused))
+        if not on and code in (0, None):
+            self.mode_on = None
+        return code
+
     def action(self, name):
+        if name.replace("_off", "") in self.MODES:
+            return self._mode(name)
         fn = {
             "standup": self.sport.StandUp,
             "standdown": self.sport.StandDown,
@@ -364,6 +403,7 @@ class RobotIO:
             "heart": getattr(self.sport, "Heart", None),        # depends on the SDK version
             "dance": getattr(self.sport, "Dance1", None),
             "dance2": getattr(self.sport, "Dance2", None),
+            "pounce": getattr(self.sport, "FrontPounce", None),
             "content": getattr(self.sport, "Content", None),
             "scrape": getattr(self.sport, "Scrape", None),
             "crossstep": self._cross(True),

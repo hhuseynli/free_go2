@@ -175,6 +175,7 @@ class Greet:
         self.asked, self.close_t = False, -1e9
         self.paw, self.room = False, 0
         self.person = None       # of Met: who he greets
+        self.sat = False         # he sat down for this person already
         self.pat = False         # set by the caller: the sentence he said asks to be stroked
 
     def active(self):
@@ -269,3 +270,34 @@ class Greet:
         if self.phase == "level" and t > 0.8 and (self.quiet or t > self.PET_S or now - self.close_t > 1.0):
             self.phase = "done"
         return "stop", None, None
+
+
+class Sit:
+    """He sits down in front of one person to see the face: down -> look -> up -> balance -> over. step() -> "situp", "balancestand", "ask" (look for the face again) or None."""
+    NEAR_M, FAR_M, CLOSE_M = 0.8, 1.8, 0.5           # who stands there / closer than that: up again at once
+    DOWN_S, LOOK_S, ASK_S, RISE_S, SURE_S = 2.0, 8.0, 2.0, 2.6, 1.2       # LOOK_S: from the command on, all in all
+
+    def __init__(self, now):
+        self.phase, self.since, self.ask_t = "down", now, now
+
+    @staticmethod
+    def out_of_sight(camera_up, dist):
+        """The face is higher than leaning back brings the camera."""
+        return camera_up - math.atan2(1.15, dist) < LOOK_UP - 0.05
+
+    def step(self, now, close, seen, unclear):
+        t = now - self.since
+        if self.phase in ("down", "look"):
+            if close or t >= self.LOOK_S or seen and t >= self.DOWN_S:
+                self.phase, self.since = "up", now
+                return "situp"
+            if t >= self.DOWN_S and (self.phase == "down" or unclear and now - self.ask_t >= self.ASK_S):
+                self.phase, self.ask_t = "look", now
+                return "ask"
+            return None
+        if self.phase == "up" and t >= self.RISE_S:
+            self.phase, self.since = "balance", now
+            return "balancestand"
+        if self.phase == "balance" and t >= self.SURE_S:
+            self.phase = "over"
+        return None
