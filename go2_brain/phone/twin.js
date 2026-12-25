@@ -118,7 +118,6 @@ class Person {
   }
   step(p, dt) { this.glide(p, dt); this.pose(); this.mat.emissiveIntensity = .012 + .1 * this.up; }
   drop() { this.mat.dispose(); this.ring.geometry.dispose(); this.ring.material.dispose(); }
-  }
 }
 // The own figure of somebody he knows (figure.js). Loaded when it is needed, one copy, let go a minute after it was last seen.
 const own = new Map();                                     // key -> { o: the figure, bad, t: last used }
@@ -129,9 +128,10 @@ function ownFigure(key) {                                  // -> the figure, fal
 }
 function badFigure(key) { const f = own.get(key); if (f && f.o) try { f.o.userData.drop(); } catch (_) { } own.set(key, { bad: true, t: performance.now() }); }
 function tidyFigures(used) { for (const [key, f] of own) if (f.o && !used.has(key) && performance.now() - f.t > 60000) { f.o.userData.drop(); own.delete(key); } }
+const shades = (o, all) => o.traverse(q => { if (q.isMesh) q.castShadow = all || !!q.isSkinnedMesh; });      // on the map hair and buttons cast no shadow of their own: half the work
 class Friend extends Person {                              // moves like everybody else, looks like himself
   constructor(key, o) { super(key, o); }
-  step(p, dt) { this.glide(p, dt); const o = this.o, u = o.userData; if (o.parent !== this.g) { this.g.add(o); o.position.set(0, 0, 0); o.rotation.set(0, 0, 0); } u.hold = this.up > .002 ? this.up * this.up * (3 - 2 * this.up) : undefined; u.walk(this.amp, this.ph); u.step(dt); }
+  step(p, dt) { this.glide(p, dt); const o = this.o, u = o.userData; if (o.parent !== this.g) { this.g.add(o); shades(o, false); o.position.set(0, 0, 0); o.rotation.set(0, 0, 0); } u.hold = this.up > .002 ? this.up * this.up * (3 - 2 * this.up) : undefined; u.walk(this.amp, this.ph); u.step(dt); }
   drop() { this.g.remove(this.o); this.ring.geometry.dispose(); this.ring.material.dispose(); }
 }
 // A humanoid robot: hard shells, a dark visor, joints. Not a person, and that must be clear at a glance.
@@ -237,7 +237,7 @@ class Twin {
     if (!d) { if (this.guest) { this.guest.o.removeFromParent(); if (!this.guest.key) this.guest.drop(); this.guest = null; this.r.toneMappingExposure = 1.12; } this.wait = null; return false; }
     if (this.guest && this.guest.id === d.name + d.fig) return true; if (this.guest) this.meet(); const id = d.name + d.fig, f = ownFigure(d.fig), t = performance.now(); if (!this.wait || this.wait.id !== id) this.wait = { id, t };
     if (f === undefined && t - this.wait.t < 2500) return false;                            // it is on its way
-    if (!this.stage) this.stage = this.light(); const q = f ? { key: d.fig, o: f } : new Person(); if (!f) { q.o = q.g; q.k = 1; q.ring.visible = false; } Object.assign(q, { id, t: 0 }); q.o.position.set(0, 0, 0); q.o.rotation.set(0, 0, 0); this.stage.add(q.o);
+    if (!this.stage) this.stage = this.light(); const q = f ? { key: d.fig, o: f } : new Person(); if (!f) { q.o = q.g; q.k = 1; q.ring.visible = false; q.mat.emissive.set(0); } else shades(f, true); Object.assign(q, { id, t: 0 }); q.o.position.set(0, 0, 0); q.o.rotation.set(0, 0, 0); this.stage.add(q.o);
     if (f) { f.userData.hold = undefined; f.userData.walk(0, 0); f.userData.wave(); } this.guest = q; return true;
   }
   light() {
@@ -248,7 +248,7 @@ class Twin {
   }
   portrait(dt) {
     const q = this.guest, c = this.gcam; q.t += dt; try { if (q.key) q.o.userData.step(dt); else q.step({ x: 0, y: 0, a: -Math.PI / 2, hand: q.t > .3 && q.t < 4 }, dt); } catch (e) { if (!q.key) throw e; badFigure(q.key); this.meet(); return; }
-    c.aspect = this.W / this.H; c.position.set(0, 1.42, 3.1 + .9 * Math.exp(-5 * q.t)); c.lookAt(0, 1.3, 0); c.updateProjectionMatrix(); this.r.toneMappingExposure = 1; this.r.render(this.stage, c);
+    c.aspect = this.W / this.H; const up = q.key ? 0 : .16, far = 3.5 / Math.min(1, c.aspect / .92); c.position.set(0, 1.46 + up, far + .9 * Math.exp(-5 * q.t)); c.lookAt(0, 1.34 + up, 0); c.updateProjectionMatrix(); this.r.toneMappingExposure = 1; this.r.render(this.stage, c);
   }
   fly(dt) {                                               // the camera glides after Neo, or looks at the whole room
     const p = this.pose, c = this.cam, all = this.mode === "map" && !this.follow && this.box; if (!p) return; c.aspect = this.W / this.H; let x, z, y, th, ph, D;
