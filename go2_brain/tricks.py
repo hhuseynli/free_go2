@@ -32,14 +32,15 @@ class Kind:
 
 
 # free: m around his middle. He is 0.70 m long (0.76 lying). On his rear feet, 0.2 m behind his middle, body and legs reach about 0.9 m: falling over
-# backwards his nose lands 1.1 m from where his middle was. 0.3 for steps to keep the balance (nobody measured them) and 0.1 to spare: 1.5.
+# backwards his nose lands 1.1 m from where his middle was, and nobody measured his steps to keep the balance. The owner set 0.8 on 2026-12-25
+# (it was 1.5): there he can hit something when he falls. People stay 3 m away all the same.
 # The cross step stays on its feet: 0.42 to turn + 0.35 that he may wander off = 0.8, as in the party (6 to 8 % of his places in the office).
-# In the office of the maps of 2026-12 no place has more than 1.1 m: there the stands, the leap and the gaits never begin.
-# people: m. free + 1.5: somebody who walks up at 1 m/s is still outside the circle when he is down again.
+# In the office of the maps of 2026-12 no place has more than 1.1 m: there the leap and the gaits never begin.
+# people: m. Somebody who walks up at 1 m/s is still outside the circle when he is down again.
 # loaded: the thighs and calves that carry him (order as in heat.NAMES).
 KINDS = {CROSS: Kind("crossstep", 4.0, 0.8, 2.0, 40),
-         REAR: Kind("upright", 4.0, 1.5, 3.0, 50, (7, 8, 10, 11), blind=True),
-         FRONT: Kind("handstand", 3.0, 1.5, 3.0, 50, (1, 2, 4, 5), blind=True),
+         REAR: Kind("upright", 4.0, 0.8, 3.0, 50, (7, 8, 10, 11), blind=True),
+         FRONT: Kind("handstand", 3.0, 0.8, 3.0, 50, (1, 2, 4, 5), blind=True),
          # nobody writes how far he leaps ("forward" is all Unitree says), and nothing steers or stops him on the way: see AHEAD_M
          POUNCE: Kind("pounce", 3.0, 0.8, 3.0, 50, THIGHS_CALVES, once=True, blind=True),
          # a try walks 4 s at 0.3 m/s; "away" is where it ends when he runs further than told

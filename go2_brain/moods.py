@@ -91,7 +91,7 @@ def party(dance):
 
 # What the app offers. secs: about how long, room: m around his middle, colours: change every so many beats, flash: ms or None.
 # "disco" and "show" use the two dances the Go2 brings along. Nobody has measured how far he moves in them: hence the room.
-READY_ROOM = 1.0             # m around his middle: 0.42 to turn + 0.35 that he may wander off, as for the cross step, and 0.2 to spare: not measured yet. 1.5 was too much for the owner's rooms
+READY_ROOM = 0.8             # m around his middle, set by the owner on 2026-12-25: 0.42 to turn + 0.35 that he may wander off, as for the cross step
 MODES = {
     "classic": {"title": "Classic", "secs": 35, "room": 0.8, "colours": ("purple", "cyan", "green", "yellow"), "beats": 4, "flash": None},
     "disco": {"title": "Disco", "secs": 40, "room": READY_ROOM, "colours": ("red", "blue", "yellow", "purple", "green", "cyan"), "beats": 4, "flash": 500},
@@ -114,11 +114,15 @@ def party_steps(mode, dance=False):
 
 
 # single gestures for the app: only his body moves, his feet stay
+# Asked for in the app: big, and each pose long enough to get there. 14 deg for 0.45 s looked like nothing (the owner, 2026-12-25).
+# rad; the Go2 takes up to 0.75. Nose down no more than 0.45: that is weight on the front legs.
 GESTURES = {
-    "nod": [("body", (0.0, p, 0.0), 0.45) for p in (0.25, -0.15, 0.25, -0.15)] + [LEVEL],
-    "shake": [("body", (0.0, 0.0, y), 0.45) for y in (0.35, -0.35, 0.35, -0.35)] + [LEVEL],
-    "wiggle": wiggle(2.8),
-    "bow": [("body", (0.0, 0.35, 0.0), 1.8), LEVEL],
+    "nod": [("sound", "yes")] + [("body", (0.0, p, 0.0), 0.6) for p in (0.42, -0.35) * 3] + [LEVEL],
+    "shake": [("sound", "no")] + [("body", (r, 0.0, y), 0.6) for r, y in ((0.12, 0.5), (-0.12, -0.5)) * 3] + [LEVEL],
+    "wiggle": [("sound", "happy")] + [("body", (r, 0.0, y), 0.42) for r, y in ((0.42, 0.25), (-0.42, -0.25)) * 5] + [LEVEL],
+    "bow": [("sound", "hi_2"), ("body", (0.0, -0.25, 0.0), 0.7), ("body", (0.0, 0.45, 0.0), 2.4), LEVEL],
+    "look": [("sound", "curious"), ("body", (0.0, -0.25, 0.5), 1.7), ("body", (0.0, -0.25, -0.5), 2.2), ("body", (0.0, -0.4, 0.0), 1.2), LEVEL],
+    "tilt": [("sound", "curious"), ("body", (0.45, -0.2, 0.15), 1.6), ("body", (-0.45, -0.2, -0.15), 1.9), LEVEL],
 }
 
 HABITS = {
@@ -127,7 +131,7 @@ HABITS = {
     "stretch": [("sound", "idle"), ("do", "stretch", 6.0)],
     "sit": [("do", "sitdown", 7.0), ("do", "situp", 3.0), ("do", "balancestand", 1.0)],
 }
-GESTURES.update({"look": HABITS["look around"], "tilt": HABITS["tilt the head"], "sitdog": HABITS["sit"]})
+GESTURES["sitdog"] = HABITS["sit"]
 LIKES = {"sleepy": ("sit", "stretch"), "excited": ("look around", "tilt the head"), "curious": ("tilt the head", "look around")}
 
 
@@ -156,6 +160,7 @@ class Show:
     def __init__(self, now, name, steps):
         self.name, self.steps, self.i, self.until = name, steps, 0, now
         self.sitting = False
+        self.asked_lean, self.lean, self.yaw0 = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], None      # rad, most he should and did: for the log
         self.mode, self.light_t, self.light_n = None, now, 0      # a party: one of MODES
         self.asked = name == "party"          # somebody pressed a button: people in front of him do not end it
 
@@ -167,6 +172,12 @@ class Show:
         secs, self.light_n = m["beats"] * BEAT, self.light_n + 1
         self.light_t = now + secs
         return m["colours"][(self.light_n - 1) % len(m["colours"])], secs + 0.5, m["flash"]
+
+    def felt(self, rpy):
+        """How far he really leans, from his own balance sensor."""
+        self.yaw0 = rpy[2] if self.yaw0 is None else self.yaw0
+        for k, v in enumerate((rpy[0], rpy[1], math.remainder(rpy[2] - self.yaw0, 2 * math.pi))):
+            self.lean[k] = max(self.lean[k], abs(v))
 
     def active(self):
         return self.i < len(self.steps) or self.until > -math.inf
@@ -187,6 +198,8 @@ class Show:
             s = self.steps[self.i]
             self.i += 1
             out.append(s[:2])
+            if s[0] == "body":
+                self.asked_lean = [max(m, abs(v)) for m, v in zip(self.asked_lean, s[1])]
             if s[0] == "do":
                 self.sitting = s[1] == "sitdown"
             if s[0] != "sound":

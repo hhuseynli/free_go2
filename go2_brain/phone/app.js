@@ -309,10 +309,10 @@ $("stop").onclick = e => { if (e.detail === 0) stop(); };          // keyboard a
 const busyNow = () => st && (st.home && st.home.active || st.dock && st.dock.run && st.dock.run.active);
 const act = n => () => post("/api/action", { name: n });
 const ges = n => () => { if (!lies()) post("/api/gesture", { name: n }); };
-const untried = (n, q) => () => { if (!lies()) ask(q + " Nobody has tried this one on Neo. Stand beside him with the remote. He needs 1 m of free space all around him.", "Start", act(n)); };
+const untried = (n, q) => () => { if (!lies()) ask(q + " Nobody has tried this one on Neo. Stand beside him with the remote. He needs 0.8 m of free space, measured from his middle.", "Start", act(n)); };
 const TRY = {                                            // moves he has never made: once, with the owner beside him, before he may do them by himself
-  rear: ["Rear legs", "He stands up on his rear legs for 4 seconds. He needs 1.5 m free all around him, and everybody 3 m away. The dispenser pulls him backwards: he can fall."],
-  front: ["Front legs", "He stands on his front legs for 3 seconds, upside down: cards can fall out, and he can fall on the dispenser. It is hard work for his front right leg. Try this one last. 1.5 m free, everybody 3 m away."],
+  rear: ["Rear legs", "He stands up on his rear legs for 4 seconds. The dispenser pulls him backwards, and if he falls he reaches 1.1 m from where his middle was: clear what can break. He starts with 0.8 m free, and everybody 3 m away."],
+  front: ["Front legs", "He stands on his front legs for 3 seconds, upside down: cards can fall out, and he can fall on the dispenser. It is hard work for his front right leg. Try this one last. If he falls he reaches about 1.1 m: clear what can break. He starts with 0.8 m free, and everybody 3 m away."],
   pounce: ["Leap", "He leaps forward. STOP cannot end it once he has begun, and nobody has measured how far he goes. Nothing and nobody in front of him: 2.5 m free ahead, everybody 3 m away."],
   classic: ["Classic walk", "He walks forward for 4 seconds in another way. 2 m free, you beside him, not in front."],
   bound: ["Bound", "He bounds forward for 4 seconds. 2 m free, you beside him, not in front."],

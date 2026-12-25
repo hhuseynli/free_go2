@@ -94,14 +94,14 @@ class ShowTest(Base):
 
     def test_party_modes_lights_and_room(self):
         for mode, dance in (("classic", None), ("disco", "dance"), ("show", "dance2"), ("chill", None)):
-            for room in (3., 1.0, .95):
+            for room in (3., .82, .75):
                 ctl, r = self.start()
                 ctl.lights = Mock()
                 ctl._room = lambda: room
                 res = ctl.api("/api/party", {"on": True, "mode": mode})
-                self.assertEqual(res["ok"], room >= moods.READY_ROOM or dance is None, mode)
+                self.assertEqual(res["ok"], room >= .8, mode)
                 if not res["ok"]:
-                    self.assertIn("1.0 m", res["error"])
+                    self.assertIn("0.8 m", res["error"])
                     continue
                 self.go(ctl, 90, lambda: not (ctl.show and ctl.show.active()))
                 self.assertFalse(ctl.show.active())
@@ -119,7 +119,7 @@ class ShowTest(Base):
         ctl.lights = Mock()
         ctl._room = lambda: 3.
         ctl.api("/api/party", {"on": True, "mode": "disco"})
-        ctl._room = lambda: .95                                                       # somebody came closer before the dance began
+        ctl._room = lambda: .75                                                       # somebody came closer before the dance began
         self.go(ctl, 90, lambda: not ctl.show.active())
         self.assertNotIn("dance", r.actions)
         ctl._room = lambda: 3.
@@ -129,6 +129,24 @@ class ShowTest(Base):
         ctl.api("/api/stop", {})
         self.go(ctl, 5)
         self.assertLessEqual(len(ctl.lights.show.call_args_list), n + 1)
+
+    def test_gestures_are_big_enough_to_see_and_not_too_big(self):
+        for name, steps in moods.GESTURES.items():
+            poses = [(s[1], s[2]) for s in steps if s[0] == "body" and s != moods.LEVEL]
+            if not poses:
+                continue
+            self.assertGreaterEqual(max(max(map(abs, p)) for p, _ in poses), .4, name)
+            self.assertGreaterEqual(min(t for _, t in poses), .4, name)
+            self.assertLessEqual(max(max(map(abs, p)) for p, _ in poses), .6, name)
+            self.assertLessEqual(max(p[1] for p, _ in poses), .45, name)              # nose down: weight on the front legs
+
+    def test_pressed_twice(self):
+        ctl, r = self.start(demo_gestures=True)
+        self.assertTrue(ctl.api("/api/gesture", {"name": "sitdog"})["ok"])
+        self.go(ctl, 3)
+        self.assertFalse(ctl.api("/api/gesture", {"name": "sitdog"})["ok"])
+        self.go(ctl, 20, lambda: not ctl.show.active())
+        self.assertEqual([q for q in r.actions if q.startswith("sit")], ["sitdown", "situp"])
 
     def test_every_gesture_plays_ends_level_and_people_do_not_end_it(self):
         for name in moods.GESTURES:

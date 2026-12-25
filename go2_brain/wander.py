@@ -1979,6 +1979,8 @@ class Controller:
     def _start_asked(self, name, steps, room, mode=None):
         """A party or a gesture somebody asked for in the app or by voice."""
         now = time.monotonic()
+        if self.show is not None and self.show.active() and self.show.name == name and name.startswith("Gesture"):
+            return "He is doing that already"                 # pressed twice: sitting down again while he sits down, he refused, and the getting up too
         if self._tricking() or self.sat:
             return TRICKING if self._tricking() else SITTING
         if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come)):
@@ -2017,6 +2019,9 @@ class Controller:
     def _show_step(self, sh, gen, now):
         if self.cross_at is not None:
             self._cross_watch(sh, now)
+        rpy = getattr(getattr(self.robot.state, "imu_state", None), "rpy", None)
+        if rpy is not None and sh.name.startswith(("Gesture", "party")):
+            sh.felt([float(v) for v in rpy])
         colour = sh.light(now)
         if colour is not None and self.lights is not None:
             self.lights.show(*colour)
@@ -2063,6 +2068,8 @@ class Controller:
         if not sh.active():
             self._cross_off()
             self._level()
+            if any(sh.asked_lean) and any(sh.lean):
+                self.log("%s: leaned %s deg, asked for %s (side, nose, turn)" % (sh.name, *("/".join("%.0f" % math.degrees(v) for v in q) for q in (sh.lean, sh.asked_lean))))
 
     def _show_end(self, remote, stopped, now):
         """Interrupted. True while it still has to get up from sitting. After STOP it stays as it is."""

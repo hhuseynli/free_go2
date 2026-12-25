@@ -148,7 +148,7 @@ class TryTest(TrickBase):
         yield "fault", lambda c, r: setattr(c, "_check_codes", lambda d: c.faults_on.update(motor=1)), True
         yield "warm", hot(43, 7), False                                  # good enough to end it in peace
         yield "low", lambda c, r: setattr(r, "battery", 48), False
-        yield "room", lambda c, r: setattr(c, "_room", lambda: 1.3), False
+        yield "room", lambda c, r: setattr(c, "_room", lambda: .75), False
         yield "high thing", lambda c, r: setattr(self.too_near, "return_value", True), False
         yield "crowded", lambda c, r: setattr(self.crowded, "return_value", True), False
         yield "not seen", lambda c, r: setattr(self.seen_part, "return_value", .5), False
