@@ -168,3 +168,58 @@ class Spotter:
                         return
                     time.sleep(5)
             time.sleep(max(.05, PERIOD - (time.monotonic() - t0)))
+
+
+def main():
+    """Tries a model out: python3 spotter.py models/objects.engine. Moves nothing, needs no camera. get_objects.sh calls it."""
+    import argparse
+    import json
+    import sys
+    ap = argparse.ArgumentParser()
+    ap.add_argument("model")
+    ap.add_argument("--write", action="store_true", help="on the PC: note what this model finds in models/objects_check.jpg")
+    a = ap.parse_args()
+    check = os.path.join(os.path.dirname(os.path.abspath(a.model)), "objects_check")
+    img, net = cv2.imread(check + ".jpg"), Net(a.model)
+    if img is None:
+        sys.exit("No picture " + check + ".jpg")
+    found = net(img)
+    print("Finds:", ", ".join("{} {:.2f}".format(k, s) for k, _, s in found) or "nothing")
+    if a.write:
+        with open(check + ".json", "w") as f:
+            json.dump(found, f)
+        return
+    with open(check + ".json") as f:
+        want = json.load(f)
+    clear = [q for q in want if q[2] > SURE[q[0]] + .08]             # the others may fall on either side
+    lost = [q[0] for q in clear if not any(k == q[0] and _over(box, q[1])[0] > .85 and abs(s - q[2]) < .1 for k, box, s in found)]
+    more = [k for k, box, s in found if s > SURE[k] + .08 and not any(k == q[0] and _over(box, q[1])[0] > .85 for q in want)]
+    # how long, and does another thread (the control loop runs every 0.1 s) have to wait for it?
+    big, gaps, on = cv2.resize(img, (1920, 1080)), [], [True]
+
+    def tick():
+        t = time.perf_counter()
+        while on[0]:
+            time.sleep(.002)
+            t, t0 = time.perf_counter(), t
+            gaps.append(t - t0)
+    th = threading.Thread(target=tick)
+    th.start()
+    whole, chip, run = [], [], net.run
+    net.run = lambda x: (lambda t, o: (chip.append(time.perf_counter() - t), o)[1])(time.perf_counter(), run(x))
+    for _ in range(40):
+        t = time.perf_counter()
+        net(big)
+        whole.append(time.perf_counter() - t)
+        time.sleep(.05)
+    on[0] = False
+    th.join()
+    print("One look: {:.0f} ms, longest {:.0f}; of that the model {:.0f} ms. Longest wait of another thread: {:.0f} ms".format(
+        *(1000 * v for v in (np.median(whole), max(whole), np.median(chip), max(gaps)))))
+    if lost or more or not clear:
+        sys.exit("NOT the same as on the PC. Missing: {}. Too many: {}".format(lost, more))
+    print("The same as on the PC.")
+
+
+if __name__ == "__main__":
+    main()
