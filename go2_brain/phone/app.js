@@ -86,8 +86,9 @@ function render(s) {
     const h = $("home");
     text($("say"), say); $("say").classList.toggle("long", say.length > 15);
     const bad = (s.alerts || []).filter(a => a.urgent && !a.over && a.id > readAlert).pop(); $("sub").classList.toggle("warn", !!bad);
-    const bits = bad ? [bad.text] : [s.dry_run && "Test mode, he does not move", s.sim && "Simulation", why(s), low && "Battery is low", say === "Taking a nap" && "Wakes up when you say “Neo”", s.info !== say && own(s), s.mood && s.mood !== "calm" && "Feels " + s.mood].filter(Boolean);
+    const bits = bad ? [bad.text] : [s.dry_run && "Test mode, he does not move", s.sim && "Simulation", why(s), low && "Battery is low", say === "Taking a nap" && "Wakes up when you say “Neo”", s.info !== say && own(s), !s.excited && s.mood && s.mood !== "calm" && "Feels " + s.mood].filter(Boolean);
     text($("sub"), bits.slice(0, 2).join(". ") || (s.auto && !s.pad ? "Press GO to drive him yourself" : "")); $("live").hidden = !!(s.auto || s.roam && !s.stay || s.track || busy || s.remote);
+    const x = s.excited, md = $("mood"); md.hidden = !x; if (x) { md.style.setProperty("--lv", x[0] + "%"); md.setAttribute("aria-valuenow", x[0]); md.setAttribute("aria-valuetext", x[1]); text(md.lastElementChild, x[1]); }
     h.classList.toggle("low", low); h.classList.toggle("charging", !!s.charging); h.style.setProperty("--soc", s.battery == null ? 0 : s.battery);
     text($("bat"), s.battery == null ? "" : s.battery + "%"); $("bat").setAttribute("aria-label", "Battery " + (s.battery == null ? "unknown" : s.battery + "%"));
     $("tHome").classList.toggle("on", busy); text($("tHome").lastElementChild, busy ? "Cancel" : "Charge"); $("tHome").classList.toggle("why", !busy && !!noCharge(s));
@@ -266,18 +267,24 @@ $("stop").onclick = e => { if (e.detail === 0) stop(); };          // keyboard a
 // ---------------------------------------------------------------- sheets
 const busyNow = () => st && (st.home && st.home.active || st.dock && st.dock.run && st.dock.run.active);
 const act = n => () => post("/api/action", { name: n });
+const ges = n => () => { if (!lies()) post("/api/gesture", { name: n }); };
+const untried = (n, q) => () => { if (!lies()) ask(q + " Nobody has tried this one on Neo. Stand beside him with the remote. He needs 1.5 m of free space all around him.", "Start", act(n)); };
+const PARTY = { classic: "Hello, a wild dance on the spot, cross step and heart, with changing lights.", disco: "His first ready dance with flashing lights. Not tried on Neo yet: stand beside him with the remote.", show: "Hello, his second ready dance and a heart. Not tried on Neo yet: stand beside him with the remote.", chill: "Slow leaning, a stretch and a heart, with blue light." };
 const MENU = {
-  Neo: () => [["Tricks"], ["Hello", act("hello")], ["Stretch", act("stretch")], ["Heart", act("heart")], ...(st.demo_gestures ? [["Dance", () => ask("Dance? He needs 1 m of free space all around him.", "Dance", act("dance"))]] : []), ["Party", party], ["Lie down", act("sit")], ["Stand up", act("stand")], ...(st.charging ? [["Get off the charger", getOff]] : []),
+  Party: () => [["Party"], ...(st.party || []).map(([k, name, secs, room]) => [name, () => ask(PARTY[k] + " About " + secs + " seconds. He needs " + room + " m of free space all around him.", "Start", () => post("/api/party", { on: true, mode: k }))])],
+  Neo: () => [["Tricks"], ["Hello", act("hello")], ["Stretch", act("stretch")], ["Heart", act("heart")], ["Party", party], ["Gestures"], ["Nod", ges("nod")], ["Shake head", ges("shake")], ["Tilt head", ges("tilt")], ["Look around", ges("look")], ["Wiggle", ges("wiggle")], ["Bow", ges("bow")], ["Sit like a dog", ges("sitdog")],
+    ["Ready moves, not tried yet"], ["Dance 1", untried("dance", "Dance 1?")], ["Dance 2", untried("dance2", "Dance 2?")], ["Happy", untried("content", "Happy?")], ["Paws together", untried("scrape", "Paws together? He may lift his front legs.")], ["Neo"], ["Lie down", act("sit")], ["Stand up", act("stand")], ...(st.charging ? [["Get off the charger", getOff]] : []),
     ["Give card", card, false, st.card && st.card.online ? "" : "The card dispenser does not answer"],
     ["Who leads"], ["You drive", () => post("/api/auto", { on: false }), !st.auto && !st.track], ["Let him live", () => post("/api/auto", { on: true }), st.auto], ["Follow", follow, st.track, st.cam && st.cam.detector ? "" : "His camera is off, so he cannot follow"],
     [busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), busyNow() ? "" : noCharge(st)]] };
+const MOVES = ["Tricks", "Party", "Gestures", "Ready moves, not tried yet"];
 function fillSheet() {
   const items = MENU[sheetFor](), blocked = busyNow(), key = sheetFor + blocked + JSON.stringify(items.map(i => [i[0], !!i[2], !!i[3]])), e = $("sheet");
   if (e.dataset.key === key) return;
   e.dataset.key = key; e.textContent = ""; let part = "";
   for (const [n, f, on, off] of items) {
-    if (!f) { part = n; const h = document.createElement("h3"); h.textContent = n === "Tricks" && blocked ? "Busy with the charger: cancel that first" : n; e.append(h); continue; }
-    const b = document.createElement("button"); b.textContent = n; b.className = on ? "on" : off ? "why" : ""; b.disabled = blocked && part === "Tricks"; b.onclick = () => { closeSheet(); if (off) toast(off); else f(); }; e.append(b); }
+    if (!f) { part = n; const h = document.createElement("h3"); h.textContent = (n === "Tricks" || n === "Party") && blocked ? "Busy with the charger: cancel that first" : n; e.append(h); continue; }
+    const b = document.createElement("button"); b.textContent = n; b.className = on ? "on" : off ? "why" : ""; b.disabled = blocked && MOVES.includes(part); b.onclick = () => { closeSheet(); if (off) toast(off); else f(); }; e.append(b); }
 }
 function openSheet(n) { if (!st) return; release(); closeSheet(); sheetFor = n; $("sheet").dataset.key = ""; fillSheet(); $("sheet").hidden = $("shade").hidden = false; }
 // A question instead of confirm(): that one freezes the page, and STOP with it. STOP, another page or a tap beside it: the answer is no, and yes does nothing any more.
@@ -311,7 +318,7 @@ function goHome() {
   ask("Send him to the charger? He walks there by himself. STOP, the joystick or the remote cancels.", "Go charge", () => post("/api/home", { on: true }));
 }
 function follow() { if (st.track) return post("/api/track", { on: false }); ask("Follow somebody? He walks after the person who raises a hand. STOP, the joystick or the remote ends it.", "Follow", () => post("/api/track", { on: true })); }
-function party() { if (lies()) return; ask("Party? A hello, a wild dance on the spot, cross step and heart, about 35 seconds. He needs 1 m of free space all around him.", "Party", () => post("/api/party", { on: true })); }
+function party() { if (!lies()) openSheet("Party"); }
 async function card() { buzz(40); const j = await post("/api/card"); if (j && j.ok && page() !== "card") toast("Card is coming"); }
 $("live").onclick = () => post("/api/auto", { on: true });
 $("sLive").onchange = e => post("/api/auto", { on: e.target.checked });

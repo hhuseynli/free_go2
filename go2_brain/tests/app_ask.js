@@ -16,14 +16,14 @@ const g = { console, performance, setTimeout: () => 0, clearTimeout() { }, setIn
   fetch: async (path, o) => { if (o && o.method === "POST") { posts.push(path); g.last = o.body; } return { json: async () => ({ ok: true }) }; } };
 g.window = g; vm.createContext(g);
 vm.runInContext(process.argv.slice(2).map(f => fs.readFileSync(f, "utf8")).join("\n") + `
-;st = { state: "LIFE", cmd: [0, 0, 0], auto: true, roam: true, battery: 80, charging: false, guard: true, demo_gestures: true, https: 1, home: { known: true }, dock: {}, cam: { detector: true }, alerts: [], work: { mode: "manual" } };
+;st = { state: "LIFE", cmd: [0, 0, 0], auto: true, roam: true, battery: 80, charging: false, guard: true, demo_gestures: true, party: [["classic", "Classic", 35, 0.8]], https: 1, home: { known: true }, dock: {}, cam: { detector: true }, alerts: [], work: { mode: "manual" } };
 net = { on: true, right: true, no: "", port: 8080, name: "", now: { uuid: "a", ssid: "HUAWEI" }, saved: [], networks: [], job: null, disp: null };
 okT = performance.now();`, g);
 const wait = () => new Promise(r => setImmediate(() => setImmediate(r)));
 (async () => {
   const sheet = get("sheet"), sent = () => posts.filter(p => p !== "/api/stop"), run = c => vm.runInContext(c, g);
-  const all = { charge: () => get("tHome").onclick(), mapcharge: () => get("mHome").onclick(), party: () => get("tParty").onclick(), follow: () => get("track").onclick(), dock: () => get("dock").onclick(), measure: () => get("measure").onclick(),
-    clear: () => get("mClear").onclick(), getoff: () => get("undock").onclick(), guard: () => get("guard").onchange({ target: { checked: false } }), automatic: () => modes[1].onclick(), wifi: () => run(`target = null; following = null; goTo({ uuid: "b", ssid: "<b>NEO</b>", last: "" })`), dance: () => run(`MENU.Neo().find(i => i[0] === "Dance")[1]()`),
+  const all = { charge: () => get("tHome").onclick(), mapcharge: () => get("mHome").onclick(), party: () => run(`MENU.Party().find(i => i[0] === "Classic")[1]()`), paws: () => run(`MENU.Neo().find(i => i[0] === "Paws together")[1]()`), follow: () => get("track").onclick(), dock: () => get("dock").onclick(), measure: () => get("measure").onclick(),
+    clear: () => get("mClear").onclick(), getoff: () => get("undock").onclick(), guard: () => get("guard").onchange({ target: { checked: false } }), automatic: () => modes[1].onclick(), wifi: () => run(`target = null; following = null; goTo({ uuid: "b", ssid: "<b>NEO</b>", last: "" })`), dance: () => run(`MENU.Neo().find(i => i[0] === "Dance 1")[1]()`),
     join: () => { run(`folk = { on: true, rev: "r", people: [{ name: "<b>Leyla</b>", call: "", note: "", photos: [] }] }; personForm(null, { id: "c1", photos: [] })`); assert.strictEqual(get("fJoin").hidden, false); get("fJoin").onclick(); assert.strictEqual(get("fWho").hidden, false); assert.strictEqual(get("fForm").hidden, true); get("fWhoGrid").children[0].onclick(); assert.ok(sheet.children[0].textContent.includes("Is this <b>Leyla</b>?")); },
     unlearn: () => { run(`personForm({ name: "Leyla", call: "", note: "", consent: "", photos: [], learned: true })`); assert.strictEqual(get("fUnlearn").hidden, false); get("fUnlearn").onclick(); } };
   for (const [name, open] of Object.entries(all)) {
