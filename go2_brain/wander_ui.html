@@ -566,7 +566,7 @@ function refreshMap(s) {
   $("maplabel").textContent = n.goal ? "goal (" + n.goal.join(", ") + ")" : "";
 }
 $("mapReset").onclick = () => { if (confirm("Clear the map?")) post("/api/map/reset"); };
-$("partyBtn").onclick = () => { if (confirm("Party: hello, stretch, heart and more, about 30 to 60 s. Is there 1 m of free space all around the robot?")) post("/api/party", {on: true}); };
+$("partyBtn").onclick = () => { if (confirm("Party: hello, a wild dance on the spot, cross step and heart, about 35 s. Is there 1 m of free space all around the robot?")) post("/api/party", {on: true}); };
 $("cardBtn").onclick = () => post("/api/card", {});
 $("dockBtn").onclick = () => post("/api/dock_shadow", {on: !$("dockBtn").classList.contains("on")});
 $("measureBtn").onclick = () => {

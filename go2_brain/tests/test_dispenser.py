@@ -170,12 +170,37 @@ class DispenserTest(unittest.TestCase):
         self.assertEqual(self.wait_idle()["result"], "success")
         self.assertEqual(self.fake.posts, 1)
 
+    def test_the_wait_for_its_wifi_does_not_use_up_the_time_for_the_card(self):
+        self.fake.dispense_secs = 1.5
+        real, t0 = self.d.c.status, time.time()
+
+        def gone():
+            if time.time() - t0 < 1.5:
+                raise D.DispenserError("unreachable")
+            return real()
+        self.d.c.status = gone
+        self.d.give_card()
+        self.assertEqual(self.wait_idle(8.0)["result"], "success")
+
+    def test_no_power_for_a_moment(self):
+        said, self.d.log = [], lambda m: said.append(m)
+        self.fake.s["uptime_s"], self.fake.dispense_secs = 500, 1.5
+        time.sleep(.6)
+        self.d.give_card()
+        time.sleep(.6)
+        with self.fake.lock:
+            self.fake.s.update(uptime_s=3, dispense_id=0, state="idle", last_result="none")
+        self.assertEqual(self.wait_idle(8.0)["result"], "restarted")
+        self.assertEqual((self.fake.posts, self.d.restarts), (1, 1))                  # never a second card
+        self.assertEqual(sum("started again" in m for m in said), 1)
+
     def test_unreachable(self):
         self.srv.shutdown()
         self.srv.server_close()
         self.serving = False
         self.d.give_card()
         self.assertEqual(self.wait_idle()["result"], "unreachable")
+        self.assertIsInstance(self.d.status()["gone"], float)
         self.assertFalse(self.d.status()["online"])
 
 

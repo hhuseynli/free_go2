@@ -143,7 +143,7 @@ cd ~/free_go2/go2_brain
 - `--moods`: sleepy (battery at 35% or less: slower), excited (1 min after a card was taken: faster), curious (30 s after meeting somebody).
   Sounds named `<kind>_<mood>*` are preferred, e.g. `hi_sleepy1.wav`, else any `<kind>*`.
 - `--idle-habits`: every 45-100 s, when nobody was seen for 8 s and there is 0.8 m of room: look around, tilt the head, stretch or sit.
-- Party button / "Neo, party": hello, wiggle, stretch, heart; the dance too with `--demo-gestures`. Music: `party*.wav` in `sounds/`.
+- Party button / "Neo, party": hello, side to side, up and down, cross step, both at once, heart (on the beat of our tune); the dance too with `--demo-gestures`. Music: `party*.wav` in `sounds/`.
   A move the firmware does not know is skipped. STOP, joystick and remote end it.
 
 ## New and known people
@@ -151,14 +151,77 @@ cd ~/free_go2/go2_brain
 | Who | Without a raised hand | With one raised hand |
 |---|---|---|
 | New, or the face is not clear | sound, wiggle; with `--card-for-new` a card and the introduction | card and the introduction |
-| Known (`--faces`) | greeting `hello_<name>*.wav`, else `happy*` | card, once a day |
+| Known (`--faces`) | "Salam, <as written in the app>!", else the usual sound; no card | the same, no card |
 
+- As soon as somebody is stored, he first looks who it is, silent for 2 s at most after turning to the person, and then greets. Both cameras count.
+- "Salam, ...!" is spoken once by the speech program in `~/neo_tts` (`hello.py`) and kept in `go2_brain/faces/hello/`, not in git. Without it: the usual greeting.
+  The text is used exactly as written in the app. The names of these sounds are numbers, and the app's status does not list them.
 - The introduction is `intro*.wav` in `sounds/` (about 15 s, at most 25 s). It plays after the card was taken.
 - Nobody gets two cards: strangers are told apart by the colours they wear, for 20 minutes, in memory only.
-- Faces: `faces.py --get-models`, then `--enroll NAME --consent`. Only with written consent. Stored in `go2_brain/faces/` on the Jetson, not in git.
+- New faces: whoever he meets and does not know appears in the app under More, Faces, "New faces", with up to 3 small pictures. Somebody can give the face a name there (only with
+  consent in writing), or press Forget. Until then it is in memory only, never in a file, a log, the status or a push message, and forgotten 30 minutes after he last saw it, at the
+  end of the working hours and at a restart; at most 12. Everybody who opens the page sees these pictures. Limits: top of `faces.py`.
+- The same new face in other light is joined by itself (`JOIN`), also later, when new pictures lie between two of them. Shown twice all the same? Open one of them,
+  "Same person as another new face". Two people joined by mistake can only be forgotten.
+- Who is it: 3 pictures of one person are enough at once. "New" needs 5 pictures without a match; after one match he looks on for up to 3 s, and then all pictures together decide
+  (`TOGETHER`, `TWO`). Pictures taken while he turns can show somebody he knows, never somebody new. The log has one line for each look, without names: pictures of each camera,
+  pixels between the eyes, sharpness, likeness, votes. Eyes under 25 px or sharpness under 40: the camera or the distance. Both good and the likeness under 0.46: too few photos.
+- Photos: best are 3 to 5 of each person, from the front, from different days and in different light, plus "Let him look at ..." on that person's page: 12 pictures from his own cameras, from below as he
+  sees people. If they do not resemble the photos, he asks before he keeps them. The page says who has fewer than 3 clearly different sets; one photo and its mirror are one.
+- Of several uploaded photos the good ones are kept; the app says for each other one what is wrong with it.
+- He gets better at people he knows: when he is sure (0.60, and 0.20 above the second best), at most 2 new sets of numbers per meeting are kept, 8 in all, apart from those given at
+  the start (`learned` in `people.json`). They count only for a face that resembles the ones given at the start. Older versions of the program ignore them.
+- A new face is somebody he knows: open it, "This is somebody he knows", choose the person. Up to 2 sets of it are kept like learned ones, so they too count only for a face that
+  resembles the ones given at the start; a face that does not (below `OTHER`), or that is more like somebody else, is refused. Its pictures are kept (`joined`) only if that person agreed to
+  photos, and only in places the own photos leave free. The wrong person? "Forget what he learned" in that person's form removes all learned and joined sets and pictures.
+- Why he learns nothing: a line at the end of the page Faces, and at most once an hour one in the log, without names: how many pictures were not sharp enough (`SHARP`, only those
+  with nothing else wrong), nothing new, not sure enough. Counted since the last start.
+- After a greeting he stands still up to 8 s while somebody is within 1.5 m, so that people can stroke him (`PET_S` in `greet.py`).
+- Faces: YOLO (the pose model that finds people) finds eyes and nose, SFace says who it is; works with the Jetson's OpenCV 4.1. On public pictures (LFW)
+  as exact as OpenCV's own face finder: 99.4 %. `faces.py --get-models`, then `--enroll NAME --consent`. Only with written consent. Stored in `go2_brain/faces/` on the Jetson, not in git.
+
+## People and robots (`robots.py`)
+
+YOLO takes humanoid robots and shop dummies for people. `robots.py` tells them apart. A robot gets no greeting, no card and no question
+about its face, and the app shows it as a robot. For following, coming, docking and obstacles it counts as a person, as before.
+
+- Every picture: how sure YOLO is of eyes and nose, skin colour of head and hands (17 numbers).
+- While it is not decided, about 3 times a second: what SFace makes of the face (its 128 numbers are used once and forgotten; nothing is saved).
+- Several looks at the same place count together. Not decided yet: no new greeting. No SFace model: only a clear robot is a robot.
+- A raised hand (0.65 s), a wave or calling "Neo" always counts as a person, for 90 s. From where he was called is not known: everybody not decided yet counts,
+  and if he sees nobody but "robots", the nearest one. The "hold to talk" button in the app does not count.
+- A robot that he does not see any more is forgotten after 2 minutes. No robot gets the paw, a wave back or a game either.
+
+Both parts are logistic regressions; `robots.json` holds their weights. Learned from pictures with these licences: COCO val2017 (CC BY, CC BY-SA,
+no known restrictions, US government), Open Images V7 classes Robot and Mannequin (CC BY 2.0), Wikimedia Commons and Openverse/Flickr (CC, public domain).
+No picture from the office was used. Result per picture, 8-fold cross-validation, pictures not seen while learning:
+
+| | figures | taken for a person | taken for a robot | open |
+|---|---|---|---|---|
+| people, face visible | 661 | 90.6 % | 6.7 % | 2.7 % |
+| robots, face visible | 140 | 3.6 % | 92.1 % | 4.3 % |
+| dummies, face visible | 133 | 0.8 % | 97.0 % | 2.3 % |
+| dummies, wax and dolls with a lifelike face | 185 | 16.8 % | 74.1 % | 9.2 % |
+| people, no face visible | 561 | 67 % | 5.3 % | 28 % |
+| robots, no face visible | 96 | 8.3 % | 50 % | 42 % |
+| dummies, no face visible | 183 | 3.8 % | 61.7 % | 34 % |
+
+Claude labelled the pictures from contact sheets, so a few labels may be wrong. Still to be confirmed on Neo with the robots of the office, above all the ones in clothes.
+
+## What stays on the map (`memory.py`)
+
+Tables, chairs, sofas, plants, screens, bags and fridges stay in the app's map while he looks elsewhere, and after a restart if the map itself was found again
+(`maps/things.json`, 60 things at most). One goes when he saw its place clearly and empty 5 times. People and robots are never stored. The planner does not use it.
+Without an object model (`models/objects.engine`) only tables and chairs on four thin legs get a name, from the LiDAR.
+"Clear map" clears the things too; `--fresh-map` puts the old ones into the archive.
 
 ## Speaking to Neo
 
+- In the app: More, Faces: add somebody (only with written consent, wandering off), from 1 to 6 photos or standing in front of him; how he greets them, note, more photos, remove.
+  The phone makes the photos small before it sends them; the robot keeps numbers of the face and, if the person agreed to that too, 3 small photos (about 5 kB each), never the pictures sent.
+  All of it stays in `faces/people.json` on the Jetson; the app gets names, greetings, notes and the small photos. There is no login: whoever is on the Wi-Fi can see and change the list.
+- Camera in the app: phone upright = both cameras as one tall picture, shoes to face (`both.py`, `/both`); sideways = the wide front camera.
+  The angle between the cameras is fixed in `both.py`: fit it again if the upper camera is moved.
 - Hold to talk in the app (needs HTTPS): the phone sends the recording to `/api/talk`; the name "Neo" is not needed there.
 - A microphone on the robot: `./run_ears.sh --mic plughw:2,0`. Here the name is needed. It does not listen while Neo itself makes a sound.
 - Both use the same speech-to-text on the robot (see above), so they work without internet.
@@ -191,12 +254,18 @@ cd ~/free_go2/go2_brain
   rectangle = legs of a chair or table, people from the depth camera (the LiDAR keeps their place when he turns away), names from an object model. For the picture only: nothing here
   moves the robot, and the planner does not read it. Drag turns, two fingers zoom, the button at the top right shows the whole room. The LiDAR and depth pictures are still at `/classic`.
 - Neo in the app is Unitree's own Go2 model (`phone/go2.bin`, BSD-3) moved by his real joint angles (`rt/lf/lowstate`). 3D engine: three.js, served by the robot, no internet needed.
-- **Names for things** (optional): put `yolov8n.onnx` into `go2_brain/models/`. Faster, on the Jetson:
-  `/usr/src/tensorrt/bin/trtexec --onnx=models/yolov8n.onnx --saveEngine=models/yolov8n.engine --fp16`. It runs once a second, only while somebody looks at the scene.
-  A humanoid robot counts as a person for these models. YOLOv8 is AGPL-3.0: check that before selling this.
+- **Names for things** (optional): YOLO26m, 640 x 384, `spotter.py`. `./get_objects.sh pc` on a PC downloads it from Ultralytics' release page and prepares it, then copy the files it
+  names to `models/` on the Jetson and run `./get_objects.sh` there: it builds `models/objects.engine`, checks that it finds the same as on the PC and says how long a look takes.
+  It looks once a second while somebody has the app open, else every 5 s. Missing or broken file: shapes without names, nothing else changes; the log says so.
+  A name shows after 3 sure looks (2 when very sure). Furniture that the edge of the picture cuts off gives no new name and changes none. People and robots are left to the pose model and `robots.py`.
+  YOLO26 is AGPL-3.0: check that before selling this.
 - STOP repeats until the robot confirms it. Without an answer it says so: then use the remote.
 - **HTTPS** (hold to talk, push messages, full install on Android): `--tls-cert fullchain.pem --tls-key privkey.pem`, then `https://<name>:8443`.
   With Tailscale: `tailscale cert <machine>.<tailnet>.ts.net` makes both files. Keep them outside this folder.
   Without a name of your own: `./make_cert.sh` on the Jetson (phones warn once), then `https://<IP>:8443`.
 - **After a reboot**: `./start_at_boot.sh on` starts everything by itself, standing still, wandering off. `off` ends that.
 - There is no login: whoever is on the Wi-Fi can drive. Keep the robot off the guest network.
+- Wi-Fi page (More, Wi-Fi): networks of Neo and of the card dispenser. Looking works at once; changing Neo's network needs `sudo ./wifi_setup.sh` once on the robot
+  (undo: `sudo ./wifi_setup.sh undo`). It gives his user four fixed commands of a small root helper (`wifi_helper.py`), for wlan0 only. A new network gets 25 s to work, else he
+  goes back by himself, also when `wander.py` died. His address changes with the network: the app shows where to find him, and phones with alerts are told.
+  The https certificate and the app icon belong to the old address: run `./make_cert.sh` again and do `/setup` on the phone again.

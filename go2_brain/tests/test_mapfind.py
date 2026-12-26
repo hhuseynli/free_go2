@@ -5,13 +5,14 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import gridnav
 import mapfind
+import walls
 import wander
 
 
@@ -210,12 +211,118 @@ class RestartTest(unittest.TestCase):
         self.assertIsNone(c.finder)
         self.assertIsNone(self.controller().finder)
 
+    def test_reset_forgets_the_charger_and_does_not_go_on_to_it(self):
+        c = self.controller()
+        c.pad.move((1., 2., 0.), "lidar")
+        c.home = Mock(active=Mock(return_value=True))
+        with patch.object(c, "_home_cancel") as stop:
+            c.reset_map()
+        stop.assert_called_once()
+        self.assertIsNone(c.pad.pose)
+        self.assertIsNone(self.controller().pad.pose)                       # also after the next start
+
+    def test_a_fresh_map_keeps_its_own_lines_and_not_the_old_ones(self):
+        old = self.controller()
+        old.walls.add((5., 5., 0.))
+        old.pad.move((1., 2., 0.), "lidar")
+        old._save_map()
+        a = SimpleNamespace(sim=False, auto=False, speed=.3, manual_speed=.5, fresh_map=True, no_camera=True)
+        c = wander.Controller(a, Mock(motion_mode=Mock(return_value="?")))
+        self.assertEqual((c.walls.lines, c.pad.pose), ([], None))
+        self.assertEqual(len(walls.Walls(old.walls.path).lines), 1)          # nothing lost by a mere start
+        c._save_map()
+        n = self.controller()
+        self.assertEqual((n.walls.lines, n.pad.pose), ([], None))            # the new map comes without the old place
+        c.walls.add((0., 0., 0.))
+        self.assertEqual(self.controller().walls.lines, c.walls.lines)       # a line drawn on the fresh map stays
+        self.assertEqual(len([f for f in os.listdir(wander.MAP_DIR) if f.endswith("_walls.json")]), 1)
+
+    def thing(self, x, y):
+        return dict(k="table", legs=True, n=9, empty=0, look=-1e9, x=x, y=y, a=0., l=1., w=.6)
+
+    def test_lost_twice_lines_and_things_stay_with_their_own_map(self):
+        """The older map knows the charger and waits on. The new one is given up: its lines must not turn up on the older map in wrong numbers."""
+        for how in ("lost", "misfit"):
+            c = self.controller()
+            c.walls.add((1., 1., 0.)); c.things.things = [self.thing(1., 1.)]
+            self.misfit(c)
+            mine = list(c.walls.old)
+            self.assertEqual((len(mine), len(c.things.old)), (1, 1))
+            c.walls.add((9., 9., 0.)); c.things.things = [self.thing(9., 9.)]
+            if how == "lost":
+                c._lost(10.)
+            else:
+                world().save(wander.MAP_FILE)
+                self.misfit(c)
+            self.assertEqual((c.walls.lines, c.walls.old), ([], mine), how)
+            self.assertEqual((c.things.things, [t["x"] for t in c.things.old]), ([], [1.]), how)
+            c.reset_map()
+            self.assertEqual((c.walls.old, c.things.old), ([], []))
+            self.tearDown(); self.setUp()
+
+    def test_clear_map_forgets_the_things_also_after_a_restart(self):
+        c = self.controller()
+        c.things.things = [self.thing(1., 1.)]
+        c.things.save()
+        c.reset_map()
+        self.assertEqual(c.things.things, [])
+        with open(os.path.join(wander.MAP_DIR, "things.json")) as f:
+            self.assertEqual(json.load(f), {"things": [], "old": []})
+
+    def test_a_fresh_map_does_not_get_the_old_things_back(self):
+        old = self.controller()
+        old.things.things = [self.thing(5., 5.)]
+        old.things.save()
+        a = SimpleNamespace(sim=False, auto=False, speed=.3, manual_speed=.5, fresh_map=True, no_camera=True)
+        c = wander.Controller(a, Mock(motion_mode=Mock(return_value="?")))
+        self.assertEqual(c.things.things, [])
+        c.things.things, c.things.dirty = [self.thing(2., 2.)], True
+        self.assertFalse(c.things.due(1e9))                                  # not before the new map itself is on the disk
+        c.grid.__dict__.update(world().__dict__)
+        c._save_map()
+        self.assertEqual([t["x"] for t in self.controller().things.things], [2.])
+        self.assertEqual(len([f for f in os.listdir(wander.MAP_DIR) if f.endswith("_things.json")]), 1)
+
     def test_not_while_going_home(self):
         c = self.controller()
         self.misfit(c)
         c.finder.result, c.home = (0., 0., 0.), Mock(active=lambda: True)
         c._find_map((0., 0., 0., "lidar"), 1.)
         self.assertIsNotNone(c.finder)
+
+    def test_the_map_from_before_the_jump_is_looked_for(self):
+        c = self.controller()
+        c.walls.add((1., 1., 0.))
+        c.pad.move((1., 3., 0.), "lidar")
+        before = world()
+        c.trust = mapfind.Trust()                                             # too young a map: it has no copy at all
+        c._lost(10., before)
+        self.assertIs(c.finder.grid, before)
+        self.assertEqual((c.finder.pad, c.pad.pose, len(c.walls.old)), ((1., 3., 0.), None, 1))
+        self.assertFalse(os.path.exists(wander.MAP_FILE))                     # a restart must not take it for the map of this place
+        self.assertEqual(self.controller().finder.pad, (1., 3., 0.))          # but goes on looking for the place on it
+
+    def test_carried_before_the_join_was_proved(self):
+        """Not the join was wrong: the same old map again, with its lines, and the place on it is not ruled out."""
+        c = self.controller()
+        c.walls.add((1., 1., 0.))
+        self.misfit(c)
+        c.grid.__dict__.update(world(T, lambda x, y: x > 1.5).__dict__)
+        f, c.finder.result = c.finder, mapfind.inverse(T)
+        c._find_map(mapfind.apply(T, (4., 1., 1.)) + ("lidar",), 100.)
+        lines = list(c.walls.lines)
+        self.assertEqual(len(lines), 1)
+        self.assertGreater(self.controller().grid.known.sum(), 0.9 * c.grid.known.sum())      # the joined map is on the disk at once, like its charger
+        c._lost(200., world())
+        self.assertIsNone(c.joined)
+        self.assertIs(c.finder.grid, f.grid)
+        self.assertEqual((c.finder.pad, c.finder.wrong, c.walls.old, c.walls.lines), ((1., 3., 0.), [], lines, []))
+
+    def test_after_many_looks_it_goes_on_looking_only_less_often(self):
+        f = mapfind.Finder(world(), None)
+        f.t, f.at, f.tries = 100., (0., 0.), f.TRIES
+        self.assertFalse(f.due((5., 5., 0.), 110., False))
+        self.assertTrue(f.due((5., 5., 0.), 131., False))
 
 
 class TrustTest(unittest.TestCase):
@@ -263,12 +370,58 @@ class TrustTest(unittest.TestCase):
         self.assertIs(t.old, first)
         t.recent = 0.95
         t.check(none, (2., 1.9, 0.), g, 142.)
+        self.assertIs(t.old, first)                                    # carried just now? some looks have to fit first
+        t.moves += t.PROOF
+        t.check(none, (2., 1.9, 0.), g, 144.)
         self.assertIsNot(t.old, first)
 
     def test_a_new_map_is_not_judged(self):
         t = mapfind.Trust()
         self.assertFalse(t.check(np.zeros((300, 3)), (2., 1.9, 0.), world(), 0.))
         self.assertIsNone(t.fit)
+
+
+class JumpTest(unittest.TestCase):
+    """Put down somewhere else, on a map only seconds old: Trust says nothing there."""
+    def scan(self, g, at, believed, extra=None):
+        i, j = np.nonzero(g.ev > 3)
+        w = np.stack([g.ox + (i + .5) * gridnav.RES, g.oy + (j + .5) * gridnav.RES], 1)
+        q = w[np.hypot(*(w - at[:2]).T) < 3.8] if extra is None else np.concatenate([w[np.hypot(*(w - at[:2]).T) < 3.8], extra])
+        T = mapfind.between(at, believed)
+        return np.array([mapfind.apply(T, p) + (0.,) for p in q])
+
+    def looks(self, places, crowd=False):
+        """places: (where it is, where it thinks it is) each second. -> number of the look that noticed, the map it kept."""
+        g, jump, r = world(), mapfind.Jump(), np.random.RandomState(3)
+        for k, (at, believed) in enumerate(places):
+            people = None
+            if crowd:
+                a, d = r.uniform(0, 6.28, 6), r.uniform(.6, 1.3, 6)
+                people = np.array([(at[0] + d_ * math.cos(a_) + .2 * math.cos(b), at[1] + d_ * math.sin(a_) + .2 * math.sin(b)) for a_, d_ in zip(a, d) for b in np.arange(0, 6.28, .4)])
+            if jump.check(self.scan(world(), at, believed, people), believed, g, k * 1.1):
+                return k, jump
+        return None, jump
+
+    def test_walking_and_turning_is_no_jump(self):
+        self.assertIsNone(self.looks([((2. + .2 * k, 1.9, .5 * k),) * 2 for k in range(12)])[0])
+
+    def test_people_round_him_are_no_jump(self):
+        self.assertIsNone(self.looks([((2. + .1 * k, 1.9, .2 * k),) * 2 for k in range(15)], crowd=True)[0])
+
+    def test_carried_is_noticed_within_seconds_and_the_map_from_before_is_kept(self):
+        here, there = (2., 1.9, 0.), (4.9, 2.9, 2.)
+        k, jump = self.looks([(here, here)] * 5 + [(there, here)] * 10)
+        self.assertEqual(k, 5 + mapfind.Jump.LOOKS - 1)
+        self.assertEqual(jump.made, 4 * 1.1)
+
+    def test_no_look_for_a_while_is_no_jump_but_a_short_pause_does_not_hide_one(self):
+        g, here = world(), (2., 1.9, 0.)
+        for pause, found in ((20., True), (60., False)):
+            jump = mapfind.Jump()
+            jump.check(self.scan(g, here, here), here, g, 0.)
+            got = [jump.check(self.scan(g, (4.9, 2.9, 2.), here), here, g, pause + 1.1 * k) for k in range(4)]
+            self.assertEqual(any(got), found)
+
 
 if __name__ == "__main__":
     unittest.main()

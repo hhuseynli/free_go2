@@ -2,14 +2,19 @@
 import json
 import math
 import os
+import time
 
 AHEAD_M, WIDE_M, STEP_M = 0.65, 1.2, 0.05      # the line is drawn this far in front of the body centre, this wide
 
 
 class Walls:
-    def __init__(self, path=None):
+    def __init__(self, path=None, fresh=False):
+        """fresh: a new map is started. The lines on the disk belong to another one: put into the archive at the first save."""
         self.path, self.lines, self.old = path, [], []      # old: they belong to the map it is looking for (mapfind.py)
-        self.t = -1e9
+        self.back = []                                      # lines that came with the old map when it was found
+        self.t, self.fresh = -1e9, fresh
+        if fresh:
+            return
         try:
             with open(path) as f:
                 d = json.load(f)
@@ -20,6 +25,9 @@ class Walls:
     def save(self):
         if self.path:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            if self.fresh and os.path.exists(self.path):
+                os.replace(self.path, os.path.join(os.path.dirname(self.path), time.strftime("old_%Y%m%d_%H%M%S_walls.json")))
+            self.fresh = False
             with open(self.path + ".tmp", "w") as f:
                 json.dump(dict(lines=self.lines, old=self.old), f)
             os.replace(self.path + ".tmp", self.path)
@@ -43,11 +51,26 @@ class Walls:
 
     def _changed(self):
         self.t = -1e9
-        self.save()
+        self.store()
 
-    def lost(self):
-        """Another map from now on: these lines wait until the old one is found again."""
-        self.old, self.lines = self.old + self.lines, []
+    def store(self):
+        """A full disk must not end a step of wander.py in the middle: the lines count all the same, until the next start."""
+        try:
+            self.save()
+        except OSError as e:
+            print("lines not saved:", e, flush=True)
+
+    def lost(self, keep=True):
+        """Another map from now on. keep: these lines wait with the present map until it is found again. Otherwise that map was thrown away, an older one
+        and its lines wait on. Never both: each map has its own numbers. -> how many lines are gone"""
+        gone = self.old if keep else self.lines
+        self.old, self.lines = self.lines if keep else self.old, []
+        self._changed()
+        return len(gone)
+
+    def apart(self):
+        """found() was wrong: the lines of the old map wait again. Those drawn here stay, move() puts them back into the numbers from before."""
+        self.old, self.lines = [q for q in self.lines if q in self.back], [q for q in self.lines if q not in self.back]
         self._changed()
 
     def move(self, T):
@@ -56,7 +79,7 @@ class Walls:
         self.lines = [mapfind.apply(T, (q[0], q[1], 0.0))[:2] + mapfind.apply(T, (q[2], q[3], 0.0))[:2] for q in self.lines]
 
     def found(self):
-        self.lines, self.old = self.old + self.lines, []
+        self.lines, self.old, self.back = self.old + self.lines, [], self.old
         self._changed()
 
     def points(self):

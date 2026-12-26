@@ -23,3 +23,13 @@ go2_brain/push/
 
 # settings of one place
 go2_brain/showroom.env
+# working hours set in the app
+go2_brain/work.json
+# games switched on in the app
+go2_brain/play.json
+# tricks switched on in the app, and which he has tried
+go2_brain/tricks.json
+# his last address in each Wi-Fi
+go2_brain/wifi_last.json*
+# password of the app, as a hash
+go2_brain/login.json*

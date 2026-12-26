@@ -52,32 +52,48 @@ import numpy as np
 import alerts
 import dock40
 import blackbox
+import both
+import faults
+import heat
 import homing
 import life
+import figures
+import login
+import memory
 import mapfind
 import measure
 import moods
 import dock_space
 import ears
+import gestures
 import greet
+import hello
 import neo
+import play
+import robots
+import tricks
 import undock
+import work
 import walls
+import wifi
 
-from nav import ROBOT_HALF_LEN, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
+from nav import ROBOT_HALF_LEN, ROBOT_HALF_W, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
 from scene import Scene
 from sight import FRONT_H
-from gridnav import FP_OUTLINE, GridMap, GridWanderer, MapLock, check_cmd
+from gridnav import FP_OUTLINE, HALF_W, GridMap, GridWanderer, MapLock, check_cmd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAP_DIR = os.path.join(HERE, "maps")
 MAP_FILE = os.path.join(MAP_DIR, "last.npz")
 MAP_SAVE_SEC = 30.0
+PAW_CLEAR, PAW_ROOM = 0.6, 0.45      # m free ahead of him and around his middle to lift a paw
+DEAF_S = 6.0                 # s told to walk and not budging: a stop, then again. Short stalls are normal, the real ones took 16 to 80 s
 ASIDE = "aside.npz", "aside_dock.json"        # the last map that did not fit after a restart, and its charger
 
 JOY_TIMEOUT = 0.5      # s: without a signal from the web joystick for this long the manual command is cleared
 PANEL_TIMEOUT = 3.0    # s: for --need-panel
 CAM_STALE = 0.5        # s: camera results older than this are not used (following stops)
+CARD_GONE_S = 8.0        # s: the dispenser does not answer for this long: greet without a card
 LYING_MODES = (5, 6, 7)  # SportModeState.mode: 5 lieDown, 6 jointLock, 7 damping -> the robot is on the floor
 
 # name -> (name in the panel, seconds without motion commands, does it switch wandering off)
@@ -88,14 +104,23 @@ ACTIONS = {
     "stretch": ("Stretch", 6.0, False),
     "heart": ("Heart", 8.0, False),
     "dance": ("Dance", 25.0, False),
+    "dance2": ("Dance 2", 40.0, False),        # others measured 37 s on theirs, 17 for the first one; not measured on ours
+    "content": ("Happy", 8.0, False),
+    "scrape": ("Paws together", 10.0, False),
 }
-TRICKS = ("hello", "stretch", "heart", "dance")       # the body leaves its normal pose
+TRICKS = ("hello", "stretch", "heart", "dance", "dance2", "content", "scrape")       # the body leaves its normal pose
+ROOMY = ("dance", "dance2", "content", "scrape")      # ready moves of the Go2 of which nobody has measured how far he goes: moods.READY_ROOM
 DANCE_ROOM = 0.8       # m, robot centre to the nearest obstacle
+WALK_READY, BALANCE_S = 100, 1.0      # state (error_code) after every stop and walk: here the Go2 says yes to a body pose and does not move.
+                                      # In 1013, the balancing stand, he leans: his recordings of 2026-12-24 to 26. s to wait for it
+TRICKING = "He is doing a trick. Press STOP first"
+SITTING = "He is sitting. Stand him up first"
+CROSS_ROOM, CROSS_AWAY = 0.6, 0.35      # m: the cross step ends when something is this close, or when he has wandered this far off
 UNDOCK_SOC = 90        # %, then it leaves the charger and goes on wandering
 VOICE = {              # command -> (request path, body)
     "stop": ("/api/stop", {}), "walk": ("/api/auto", {"on": True}), "charge": ("/api/home", {"on": True}),
     "undock": ("/api/undock", {}),
-    "card": ("/api/card", {}), "party": ("/api/party", {"on": True}), "follow": ("/api/track", {"on": True}),
+    "card": ("/api/card", {}), "party": ("/api/party", {"on": True}), "follow": ("/api/track", {"on": True}), "play": ("/api/play", {"now": True}),
     **{k: ("/api/action", {"name": k}) for k in ("stretch", "hello", "sit", "stand", "heart", "dance")},
 }
 
@@ -160,7 +185,9 @@ class Controller:
         self.map_pending = False            # the map loaded from the disk has not been checked yet
         self.map_saved_t = now
         self.pad = homing.Pad(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "dock.json"), self.log)
-        self.walls = walls.Walls(None if getattr(args, "sim", False) or getattr(args, "fresh_map", False) else os.path.join(MAP_DIR, "walls.json"))
+        self.walls = walls.Walls(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "walls.json"), fresh=getattr(args, "fresh_map", False))
+        self.things = memory.Memory(None if getattr(args, "sim", False) else os.path.join(MAP_DIR, "things.json"), self.log,
+                                    hold=lambda: self.map_pending, fresh=getattr(args, "fresh_map", False))      # for the picture in the app only
         self.home = None                   # homing.Homing while going back to the charger
         self.low_since = None
         self.low_tries = 0
@@ -168,27 +195,60 @@ class Controller:
         self.leave_since = self.lost_since = None      # charged / charge lost since
         self.leaving = False               # getting off the charger, also between two tries
         self.leave_next = 0.0
+        self.play_set = play.Switch(None if getattr(args, "sim", False) else play.PATH)
+        self.play, self.play_gen, self.play_rest = None, 0, -1e9      # play.Play during a game; no new one before play_rest
+        self.people_now = []               # for the black box
+        self.pass_t, self.pass_said, self.no_paw = None, -1e9, None    # somebody near is not greeted: since, last told; why he keeps his paw down
+        self.trick_set = tricks.Switches(None if getattr(args, "sim", False) else tricks.PATH)
+        self.tricks = tricks.Chooser(now)  # which one next, on a stroll
+        self.trick, self.trick_gen = None, 0       # tricks.Trick: a cross step by himself or a stand on two legs, until he is back on four
+        self.gait = tricks.Gait()          # the gait he strolls in now, when it is not the normal one
+        self.open_hands, self.bow_t = gestures.Open(), -1e9      # two hands held out towards him; when he answered that last
+        self.sit, self.sat = None, False   # greet.Sit while he sits to see a face; he was left sitting (STOP, remote)
+        self.balance_t = None              # (when, gen): balance stand after he got up
+        self.trick_at, self.trick_note = None, ""  # where it began; what became of the last one, for the app
+        self.raw_pts = None
+        self.play_want = -1e9              # asked to play: until then he looks for the person
+        self.step_gen = self.gen           # gen when this step began: what the step starts belongs to it, so a STOP in the middle of the step ends it
+        self.tilt_t, self.tilt_for, self.tilt_n = None, 0.0, 0         # his head to one side while he listens
+        self.said = {}                     # the last sound of each kind: not twice the same
+        self.play_temp, self.hail, self.paw_rest = None, gestures.Wave(), -1e9      # hail: somebody waves while he walks about. paw_rest: the paw stays down until then
+        self.wave_rest = -1e9
         self.come = None                   # neo.Come while walking to the person who called
         self.come_gen = 0
         self.spot = greet.Spot()
         self.greet = None                  # greet.Greet while meeting somebody
         self.greet_gen = 0
         self.faces = None                  # faces.FaceID, set in main() with --faces
+        self.who_t, self.alone, self.hi = None, True, None      # this greeting: since when he knows the face, nobody else was in the picture; greeted by name: (time, name)
+        self.look_out = threading.Event()  # he meets somebody: the picture for the app is kept up to date, so that a name finds its person
         self.cards = greet.Cards(self._like)
+        self.met = greet.Met(self._like)   # who was greeted a while ago
+        self.card_out, self.card_said = False, -1e9        # a card waits to be taken; when he said so
         self.colours = None                # what the person in front wears
         self.greet_card = None             # result of the card for this person: None while it is under way
         self.mood = moods.Mood()
         self.idle = moods.Idle(now)
         self.life = life.Life(now)         # with --life: how a dog spends its day
+        self.heat = heat.Heat(getattr(args, "motor_hot", heat.HOT))
+        self.faults_on, self.card_fails = {}, 0      # what is in the alerts already
+        self.was_lying = True              # a step ago
+        self.down_t = -1e9                 # when it was last told to lie or sit
         self.rest = None                   # life.Rest while it sits or lies
         self.habit_t = 0.0
         self.pending = None                # a voice command that waits until it stands
         self.show = None                   # moods.Show: party mode or an idle habit
         self.show_gen = 0
         self.body_t, self.body_on, self.body_want = 0.0, False, None
+        self.poised_t = -9.0            # when the balancing stand was asked for
+        self.leaned = False              # a body pose was sent, and no stop since
+        self.deaf_t = self.deaf_at = None
+        self.deaf_last = -1e9
+        self.cross_at = None             # where the cross step began; None: it is off
         self.hold_until = 0.0              # stand still and listen before going on
         self.called_until = 0.0
         self.heard = ""
+        self.greeted = {}                 # name -> when he greeted somebody he knows, in memory only
         self.block_log_t = 0.0
         self.dock_alone = False            # docking started by its own button, not on the way home
         self.home_blind = self.dock_blind = None
@@ -205,9 +265,15 @@ class Controller:
         self.joined = None                 # the old map was taken back, but it has not charged there yet: can be undone
         if not getattr(args, "sim", False) and not getattr(args, "fresh_map", False):
             self._load_aside()
+        if not self.map_pending:           # no map from before: its things have no place either
+            self.things.lost(keep=False)
         self.trust = mapfind.Trust(self.grid if self.map_pending else None)      # notices when it is not where it thinks
         self.clear_map = False             # asked for in the app
+        self.off_pad, self.up_since = False, None      # stood up from the charger by hand, or carried: lying somewhere else is not docked
+        self.work = work.Work(None if getattr(args, "sim", False) else work.PATH)            # manual, or by itself between two times of the day
+        self.over_t = self.closed_err = None         # after working hours: since when, and why he is not on his charger
         self.stay = False                  # somebody sent it to the charger: it stays there until somebody wants it to walk
+        self.jump = mapfind.Jump()         # put down somewhere else, also on a map too young for trust
         self.home_wanted = False           # lost on the way home: go on as soon as it knows the place again
         self.pause_until = 0.0
         self.next_pause = now + random.uniform(20, 45)
@@ -216,12 +282,16 @@ class Controller:
         self.status = {}
         self.motion_mode = "?"
         self.charging_last = None
+        self.lights = None                 # lights.Lights (the coloured light on his head), set in main()
         self.audio = None                  # AudioPlayer (Go2 speaker), set in main()
         self.alerts = alerts.Alerts(background=False)      # with push messages in main()
         self.links = None                  # alerts.Links, set in main()
         self.alert_t, self.alert_since = 0.0, {}
         self.disp = None                   # Dispenser (card dispenser over Wi-Fi), set in main()
+        self.login = None                  # login.Login, set in main()
+        self.wifi = None                   # wifi.Wifi: his own network, set in main()
         self.dock_sens = None              # dock.DockSensors (front camera), made on first use
+        self.both = {}                   # both.py: one picture out of two cameras, upright and wide
         self.dock_on = False               # shadow docking: computes and shows, NEVER sends motion
         self.dockrun = None                # dock40.DockRun while docking (real motion), kept after for status
         self.measure = None                # measure.Measure: how the robot really moves (Measure button)
@@ -234,13 +304,19 @@ class Controller:
         if not getattr(args, "no_camera", True):
             from camera_worker import CameraWorker
             self.cam = CameraWorker(args, self.log, sim=getattr(args, "sim", False), scan=lambda: self.scan_xy, stand=self._stand,
-                                    busy=lambda: self.dock_sens is not None and self.dock_sens.enabled.is_set())
+                                    busy=lambda: self.dock_sens is not None and self.dock_sens.enabled.is_set(), was=self._stood)
             if not self.cam.ok:
                 self.cam = None
-        self.scene, self.spotter, self.trace = Scene(), None, collections.deque(maxlen=80)
+        if self.cam is not None and not getattr(args, "sim", False):
+            try:
+                self.cam.kinds = robots.Kinds(self.log)      # who is a person and who a robot: for greeting, faces and the app only
+            except (OSError, ValueError, KeyError) as e:
+                self.log("Person or robot: not told apart, {!r}".format(e))
+        self.scene, self.spotter, self.trace = Scene(self.things), None, collections.deque(maxlen=80)
         if self.cam is not None and not getattr(args, "sim", False):
             from spotter import Spotter
-            self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, lambda t: self._was(t) or self.grid.pose, self.cam)
+            self.spotter = Spotter(self.cam.cam, getattr(args, "objects", ""), self.log, self._stood, self.cam)
+            threading.Thread(target=self._keep_looking, name="things", daemon=True).start()
         threading.Thread(target=self._poll_motion_mode, daemon=True).start()
 
     # ------------------------------------------------------------ helpers
@@ -275,7 +351,7 @@ class Controller:
             except Exception as e:  # noqa: BLE001
                 self._dock_abort("Controller error")
                 self.log("ERROR: {!r} - stopping".format(e))
-                self.alerts.add("error", "Neo stopped because of a program error", urgent=True)
+                self.alerts.add("error", "Neo stopped because of a program error: %s" % repr(e)[:120], urgent=True)
                 self._send_stop(force=True)
                 time.sleep(0.5)
             dt = time.monotonic() - t0
@@ -299,6 +375,7 @@ class Controller:
         cam_ok = cam is not None and cam[1] < CAM_STALE
         cam_snap = cam[0] if cam_ok else None
         obs = Obstacles(raw_pts, cam_snap["pts"] if (cam_snap is not None and self.cam_obs) else None)
+        self.raw_pts = raw_pts
         remote = self.robot.remote_active()
         if remote:
             self.last_remote = now
@@ -307,7 +384,7 @@ class Controller:
         lying = sport_mode in LYING_MODES or (st is not None and st.body_height < 0.2)
 
         with self.lock:
-            gen = self.gen
+            gen = self.step_gen = self.gen
             joy, joy_t = self.joy, self.joy_t
             auto, guard, track = self.auto, self.guard, self.track
             auto_speed, man_speed = self.auto_speed, self.manual_speed
@@ -317,26 +394,31 @@ class Controller:
         joy_on = now - joy_t < JOY_TIMEOUT and max(abs(v) for v in joy) > 0.02
         if joy_on:
             self.last_manual = now
+        if joy_on or remote:
+            self.play_want = -1e9              # somebody drives him: no game out of the blue when they let go
         resume_at = max(max(self.last_manual, self.last_remote, self.busy_until) + a.resume_after, self.hold_until)
         if auto:
             self.roam = True
 
         charging = self.robot.charging()
+        self._check_heat(now, lying, remote, joy_on, busy, auto)
         if pose is not None and view is not None and not self.map_pending and pose[3] == self.grid.src:
             self.pad.learn(charging, pose, now)
         if self.joined is not None:
             self._check_joined(charging, now)
         if self.home_wanted and (remote or joy_on or not self.auto):
             self.home_wanted = False
-        elif self.home_wanted and self.finder is None and self.pad.pose is not None and self._go_home() is None:
+        elif self.home_wanted and not self._tricking() and self.finder is None and self.pad.pose is not None and self._go_home() is None:
             self.home_wanted = False
         if charging:
             self.low_tries = 0
         standing_by = (self.roam and not track and not lying and not remote and not joy_on and not busy
                        and now - max(self.last_manual, self.last_remote) > 10.0
                        and not any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)))
-        self._check_low_battery(auto or standing_by, charging, now)
-        self._check_leave(charging, lying, remote or joy_on or busy, now)
+        if not self._tricking():                   # on two legs nothing else begins: a few seconds later is soon enough
+            self._check_low_battery(auto or standing_by, charging, now)
+            self._check_work(charging, lying, remote or joy_on or busy, now)
+            self._check_leave(charging, lying, remote or joy_on or busy, now)
         if self.dock_alone and self.dockrun is not None and not self.dockrun.active():
             self.dock_alone = False            # could not dock from where it was started: go to the charger on the map
             if self.dockrun.phase == "failed" and self.dockrun.result.startswith(homing.Homing.RETRY):
@@ -346,18 +428,34 @@ class Controller:
             self._home_cancel("remote" if remote else "joystick" if joy_on else "panel action")
 
         gr = self.greet
-        if gr is not None and gr.active() and (remote or joy_on or busy or lying or not auto or gen != self.greet_gen
+        if gr is not None and gr.active() and (remote or joy_on or busy or lying and self.sit is None or not auto or gen != self.greet_gen
                                                or now < self.hold_until):
             self._greet_end(now, remote=remote)
+        if self.sat and not remote and not busy and (auto or joy_on or track):
+            busy, busy_name = self._get_up(gen, now), "Getting up"
+        if self.balance_t is not None and now >= self.balance_t[0]:
+            (_, g), self.balance_t = self.balance_t, None
+            with self.cmd_lock:
+                if g == self.gen and not remote:
+                    self.robot.action("balancestand")
         self._rest_check(auto, lying, remote, joy_on, charging, dr_docked=self.dockrun is not None and self.dockrun.phase == "docked", st=st, now=now)
         meeting = getattr(a, "greet", False) and auto and self.rest is None and not lying and not remote and not self.home_wanted
+        pl = self.play
+        if pl is not None and pl.active():
+            why = ("remote" if remote else "joystick" if joy_on else "STOP" if gen != self.play_gen else "something else to do" if busy or lying or now < self.hold_until
+                   or home is not None and home.active() else self._no_play(play.ROOM))
+            if why is not None:
+                self._play_end(now, why, remote)
         if self.cam is not None:
-            self.cam.set_seek(meeting or self.rest is not None or self.come is not None and self.come.active())
+            self.cam.set_seek(meeting or self._tricking() or auto and self.trick_set.on or pl is not None and pl.active() or now < self.play_want or self.rest is not None or self.come is not None and self.come.active())
         self.mood.update(now, getattr(self.robot, "battery", None), charging)
+        self._card_watch(now)
+        if cam_snap is not None and cam_snap.get("wears") is not None:
+            self.met.look(now, cam_snap["wears"])                # every picture: so he knows them also when they turn round
         sh = self.show
         if sh is not None and sh.active() and (remote or joy_on or gen != self.show_gen or now < self.hold_until
                                                or self.home is not None and self.home.active()
-                                               or cam_snap is not None and sh.name != "party" and cam_snap.get("persons")):
+                                               or cam_snap is not None and not sh.asked and cam_snap.get("persons")):
             busy = self._show_end(remote, stopped=gen != self.show_gen, now=now) or busy
             busy_name = self.busy_name
         cm = self.come
@@ -370,6 +468,8 @@ class Controller:
             ms.fail("remote" if remote else "joystick" if joy_on else "interrupted")
             self._measure_end()
 
+        self._trick_watch(cam_snap, cam_ok, obs, remote, joy_on, busy or lying and not self._tricking(began=True), now)
+
         cmd = None          # None -> send nothing, "stop" -> StopMove, tuple -> Move
         notes, info = [], ""
         dr = self.dockrun
@@ -380,8 +480,13 @@ class Controller:
                 dr.lidar_off = False                   # someone drives it off the pad: LiDAR at once
                 self._dock_action("lidar_on")
         if remote:
-            state, info = "REMOTE", "The remote is in use - the program sends no commands"
+            state, info = "REMOTE", "The app waits until the remote is put down"
             self.moving = False          # the remote has control, no StopMove from here
+        elif self._tricking():                                   # before the joystick and everything else: on two legs no Move
+            state, info = "TRICK", self.trick.info()
+            cmd = "stop" if self.trick.phase == "check" else None
+            if self.trick.phase == "on" and self.trick.kind.walk and view is not None:                # a try of a gait: a few steps
+                cmd, notes = check_cmd(view, pose, (self.trick.kind.walk, 0.0, 0.0), obs.xy)
         elif busy:
             state, info = "ACTION", busy_name + " in progress"
         elif joy_on:
@@ -418,13 +523,23 @@ class Controller:
         elif gr is not None and gr.active():
             state = "GREET"
             cmd, info, notes = self._greet_step(gr, cam_snap, obs, view, pose, now)
-        elif meeting and now >= resume_at and view is not None and obs.has_lidar and self._meets(cam_snap, now):
+        elif pl is not None and pl.active():
+            state, cmd, info = "PLAY", "stop", pl.info       # "stop": sent once, if he was moving
+            self._play_step(pl, cam_snap, gen, now)
+        elif now < self.play_want and not lying and self._play_start(self._partner(cam_snap), now, asked=True):
+            state, cmd, info = "PLAY", "stop", self.play.info
+        elif meeting and now >= resume_at and view is not None and obs.has_lidar and self._hands_out(cam_snap, obs, now):
+            state, cmd = "TRICK", "stop"
+            info = self.trick.info() if self._tricking() else "Play bow"
+        elif meeting and now >= resume_at and view is not None and obs.has_lidar and self._waves(cam_snap, now):
+            state, cmd, info = "PLAY", "stop", self.play.info
+        elif meeting and now >= resume_at and view is not None and obs.has_lidar and not self.hail.maybe(now) and not self._hands_coming(now) and self._meets(cam_snap, now):
             state, cmd, info = "GREET", "stop", self.greet.info
         elif track and now >= resume_at:
             if lying or (a.need_panel and not panel_ok) or cam_snap is None:
                 state, cmd = "WAITING", "stop"
                 if lying:
-                    info = "The robot is lying down - press 'Stand up'"
+                    info = "He is lying down. He has to stand up first"
                 elif cam_snap is None:
                     info = "No camera data - following stopped"
                 else:
@@ -442,14 +557,14 @@ class Controller:
         elif auto and now >= resume_at and (lying or (a.need_panel and not panel_ok) or not obs.has_lidar):
             state, cmd = "WAITING", "stop"
             if lying:
-                info = "The robot is lying down - press 'Stand up'"
+                info = "He is lying down. He has to stand up first"
             elif not obs.has_lidar:
                 info = "No LiDAR data"
             else:
                 info = "The web panel is closed (--need-panel)"
         elif auto and now >= resume_at:
             state = "WANDER"
-            if self.state not in ("WANDER", "LIFE", "SHOW", "GREET", "REST"):
+            if self.state not in ("WANDER", "LIFE", "SHOW", "GREET", "PLAY", "REST", "TRICK"):
                 self.wanderer.reset()            # the trail and the obstacle memory stay
                 self.gw.reset()
                 self.next_pause = now + random.uniform(20, 45)
@@ -457,15 +572,17 @@ class Controller:
             habit = None
             alive = getattr(a, "life", False) and view is not None and len(self.grid.trail) >= life.KNOWN and pose[3] == self.grid.src
             alive = alive and self.finder is None                    # first it has to know where it is: that takes walking
-            if alive:
+            if alive and self._own_trick(cam_snap, obs, now):
+                state, cmd, info = "TRICK", "stop", self.show.name if self.show is not None and self.show.active() else self.trick.info()
+            elif alive:
                 state = "LIFE"
                 cmd, info, notes = self._life_step(cam_snap, obs, view, pose, auto_speed, now)
             elif getattr(a, "idle_habits", False) and view is not None and not self.wanderer.busy() and self.gw.stuck_acc == 0.0:
                 habit = self.idle.pick(now, bool(cam_snap is not None and cam_snap["people"]), self.mood.name)
             if alive:
                 pass
-            elif habit is not None and self._room() >= DANCE_ROOM:
-                self._start_show(habit, moods.HABITS[habit], now)
+            elif habit is not None and self.heat.state == "ok" and self._room() >= DANCE_ROOM:
+                self._start_show(habit, moods.HABITS[habit], now, self.step_gen)
                 info, cmd = habit, "stop"
             elif not a.no_pauses and now >= self.next_pause and not self.wanderer.busy() and self.gw.stuck_acc == 0.0:
                 self.pause_until = now + random.uniform(2.0, 5.0)
@@ -490,6 +607,8 @@ class Controller:
             else:
                 state, info = "STOPPED", "Wandering is off - drive with the joystick or the remote"
 
+        if state == "STOPPED" and lying and self._too_hot():
+            info = "Cooling down"
         if isinstance(dr, undock.Undock) and self.leaving and not dr.active():
             self._left(dr, now)
         if dr is not None and dr.phase == "docked" and not remote:
@@ -499,6 +618,7 @@ class Controller:
         if view is None and (state != "WANDER" or now < self.pause_until):
             self.wanderer.observe(obs, pose, now)  # collect trail/memory while driving by hand too (old planner)
 
+        cmd = self._walk_style(cmd, state, cam_snap, obs, now)
         if isinstance(cmd, tuple) and max(abs(c) for c in cmd) < 1e-3:
             cmd = "stop"
         self.gw.sent = cmd if isinstance(cmd, tuple) else (0.0, 0.0, 0.0)
@@ -510,6 +630,8 @@ class Controller:
                 self.log("Driving by joystick")
         self.state = state
 
+        self._tilt(now, state, remote or lying)
+
         # ---- send ----
         with self.cmd_lock:
             with self.lock:
@@ -517,6 +639,8 @@ class Controller:
             if not stale:
                 if cmd == "stop":
                     self._send_stop()
+                elif cmd is not None and self._deaf(cmd, raw_pose, now):
+                    self._send_stop(force=True)              # this turn a stop, the next one walks
                 elif cmd is not None:
                     if not a.dry_run:
                         self.robot.move(*cmd)
@@ -524,6 +648,8 @@ class Controller:
 
         shown = cmd if isinstance(cmd, tuple) else (0.0, 0.0, 0.0)
         if self.box is not None:
+            guests = self._guests(cam_snap) if cam_snap is not None else []
+            self.people_now = [[round(q[0], 2), None if q[1] is None else round(q[1], 1), "greet" if q in guests else "not"] for q in (cam_snap.get("persons") or [])] if cam_snap is not None else []
             self.box.put(blackbox.frame(self, raw_pose, pose, shown, state, charging, remote))
         if now - self.alert_t >= 1.0:
             self.alert_t = now
@@ -554,9 +680,11 @@ class Controller:
                     continue
             elif cp[3:4] == (self.grid.src,):
                 lk.update(pts, cp, now, hold=docking)
-            if not self.map_pending and cp[3:4] == (self.grid.src,) and (not docking or self.dockrun.phase == "search") and self._stands() and self.trust.check(
-                    pts, cp, self.grid, now, keep=self.joined is not None):
-                self._lost(now)
+            looks = not self.map_pending and cp[3:4] == (self.grid.src,) and self._stands()
+            moved = looks and not isinstance(self.dockrun, undock.Undock) and self.jump.check(pts, cp, self.grid, now)
+            looks = looks and (not docking or self.dockrun.phase == "search")
+            if moved or looks and self.trust.check(pts, cp, self.grid, now, keep=self.joined is not None):
+                self._lost(now, self.jump.grid if moved else None)
                 self.view, self.pose = None, None                    # one step without a map, then a new start
                 return None
             self.grid.update(pts, cp, now)
@@ -594,11 +722,11 @@ class Controller:
             old = copy.copy(self.grid)                 # clear() gives the grid new arrays, these stay
             self._set_aside(old)
             self.scene.clear()
-            self.walls.lost()
             self.grid.clear()
             self.lock_map.reset()
             self.pad.forget()
             self.trust = mapfind.Trust()
+            self.jump.reset()
             self.log("The saved map does not fit here ({:.0f}%): {}".format(
                 score * 100, "looking around to find my place on it" if self.finder else "starting a new one"))
 
@@ -626,6 +754,7 @@ class Controller:
 
     def _set_aside(self, old):
         """The saved map does not fit. Keep it to look for, unless an older one that knows the charger is waiting."""
+        self._lost_places(keep=not (self.finder is not None and self.finder.pad is not None and self.pad.pose is None))
         try:
             if self.finder is not None and self.finder.pad is not None and self.pad.pose is None:
                 os.replace(MAP_FILE, os.path.join(MAP_DIR, time.strftime("old_%Y%m%d_%H%M%S.npz")))
@@ -638,13 +767,21 @@ class Controller:
         except Exception as e:  # noqa: BLE001
             print("old map not kept:", e, flush=True)
 
+    def _lost_places(self, keep):
+        """The lines and the things go with their map: it waits (keep), or it is thrown away and an older one waits on."""
+        self.things.lost(keep)
+        n = self.walls.lost(keep)
+        if n:
+            self.log("%d line%s he must not cross went with a map that is gone: draw them again" % (n, "" if n == 1 else "s"))
+
     def _stands(self):
         st = self.robot.state
         return st is None or st.body_height >= 0.2
 
-    def _lost(self, now):
+    def _lost(self, now, before=None):
         """What it sees does not fit the map any more. The old map was the wrong one: take them apart. Or somebody carried
-        it: keep the map as it was before, start a new one and look for the place on the old one while wandering."""
+        it: keep the map as it was before, start a new one and look for the place on the old one while wandering.
+        before: it changed from one second to the next (mapfind.Jump), this is the map up to then."""
         going = self.home is not None and self.home.active()
         if self.dockrun is not None and self.dockrun.active():
             going = True
@@ -652,16 +789,23 @@ class Controller:
         if self.home is not None and self.home.active():
             self._home_cancel("not where I thought")
         self.home_wanted = self.home_wanted or going
-        if self.joined is not None:
+        self.jump.reset()
+        if self.joined is not None and before is None:
             self.log("This is not the place on the old map I took it for - looking around again")
-            self._take_apart(now)
+            self._take_apart(now, walk=going or self.roam)            # after STOP he stays where he is
             return
         self.log("I am not where I thought (carried?) - looking around to find my place")
         f, pad = self.finder, self.pad.pose
-        if f is not None and f.pad is not None and pad is None:       # the older map knows the charger, this one is worth nothing
+        if self.joined is not None and self.joined["finder"].pad is not None:      # not proved by charging yet: back to the old map as it was
+            f, self.joined = self.joined["finder"], None
             self.finder = mapfind.Finder(f.grid, f.pad)
+            self._lost_places(keep=True)                              # the lines are in the numbers of that map
+        elif f is not None and f.pad is not None and pad is None:       # the older map knows the charger, this one is worth nothing
+            self.finder = mapfind.Finder(f.grid, f.pad)
+            self._lost_places(keep=False)
         else:
-            old = self.trust.grid                                     # the copy from before
+            self._lost_places(keep=True)
+            old = before if before is not None else self.trust.grid   # the copy from before
             self._drop_aside()
             try:
                 os.makedirs(MAP_DIR, exist_ok=True)
@@ -671,28 +815,35 @@ class Controller:
             except OSError as e:
                 print("old map not kept on disk:", e, flush=True)
             self.finder = mapfind.Finder(old, pad)
+        try:
+            if os.path.exists(os.path.join(MAP_DIR, ASIDE[0])):       # it waits there; with the numbers from before the carry a restart could take it for true
+                os.remove(MAP_FILE)
+        except OSError:
+            pass
         self.grid.clear()
         self.lock_map.reset()
         self.gw.reset()
         self.pad.forget()
         self.scene.clear()
-        self.walls.lost()
         self.trust = mapfind.Trust()
         if going:
             with self.lock:
                 self.auto = True
 
-    def _take_apart(self, now):
+    def _take_apart(self, now, walk=True):
         j = self.joined
         self.scene.clear()
-        self.walls.lost()                                             # all of them wait: which belong here is not known
+        self.walls.apart()
+        self.things.lost()                                            # all of them wait: what is not there is forgotten when he looks
         self._swap_map(j["new"], mapfind.inverse(j["T"]))
+        self.walls.store()
         self.pad.forget()
         self.joined, self.finder = None, j["finder"]
         self.finder.not_there(j["T"], now + 600.0)
         self.trust = mapfind.Trust()
-        with self.lock:
-            self.auto = True                                          # it has to walk to find out where it is
+        if walk:
+            with self.lock:
+                self.auto = True                                      # it has to walk to find out where it is
 
     def _in_background(self, job):
         threading.Thread(target=job, daemon=True).start()
@@ -711,6 +862,7 @@ class Controller:
         mapfind.merge(old, new, T)
         self._swap_map(old, T)
         self.walls.found()
+        self.things.found()
         self.pad.move(mapfind.apply(T, self.pad.pose) if self.pad.pose is not None else f.pad, pose[3])
         self.log("Found my place on the old map" + (": the charger is known again" if self.pad.pose is not None else ""))
         self.finder = None
@@ -718,17 +870,20 @@ class Controller:
         self.trust = mapfind.Trust(f.grid)                            # the untouched old one: does it fit wherever it walks?
         if charged or f.pad is None:                                  # nothing left to prove
             self._drop_aside()
-        self.map_saved_t = -1e9                                       # save the joined map now
+        self.map_saved_t = now
+        self._in_background(self._save_map)                           # at once: the charger on the disk is already in the numbers of this map
 
     def _swap_map(self, grid, T):
         """Another map from now on; T: numbers of the present one -> of that one."""
         version = self.grid.version
+        self.jump.reset()
         self.grid.__dict__.update(grid.__dict__)
         self.grid.version = version + 1
         fix = mapfind.apply(T, self.lock_map.fix)
         self.lock_map.reset()
         self.lock_map.fix = self.grid.fix = fix
         self.walls.move(T)
+        self.things.move(T)
         self.scene.clear()
         self.gw.reset()
 
@@ -750,7 +905,14 @@ class Controller:
     def _save_map(self):
         try:
             os.makedirs(MAP_DIR, exist_ok=True)
+            if self.walls.fresh:                     # --fresh-map: lines and charger of the old place must not come back with the new map
+                self.walls.save()
+                if self.pad.pose is None:
+                    self.pad.forget()
+            fresh = self.things.fresh
             self.grid.save(MAP_FILE)
+            if fresh or self.things.dirty:           # always those of this map, also after a power cut
+                self.things.save()
         except Exception as e:  # noqa: BLE001
             print("map not saved:", e, flush=True)
 
@@ -779,35 +941,115 @@ class Controller:
                 return a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1]), a[2] + k * d
         return None
 
+    def _stood(self, t):
+        """The same, for a picture from just now: where it stands."""
+        return self._was(t) or self.grid.pose
+
+    def _look_around(self, now):
+        last = self.cam.latest() if self.cam is not None else None
+        snap = last[0] if last is not None else None
+        if getattr(self.args, "sim", False) and hasattr(self.robot, "visitor"):
+            snap = self.robot.visitor()
+        return self.scene.look(now, self.grid, self.scan_xy, snap, getattr(self.args, "cam_x", 0.3), self.spotter.last if self.spotter is not None else None, self._was)
+
+    THINGS_S = 5.0                # nobody looks at the app: a look at the things around this often is enough
+    scene_t = -1e9                # the app asked for the picture of the room
+
+    def _keep_looking(self):
+        """So that he also knows the things he walks past while nobody has the app open. No motion, and nothing that moves him reads it."""
+        while True:
+            self.look_out.wait(self.THINGS_S)
+            self.look_out.clear()
+            while self._names_open():                        # so that a name stays with its person also while nobody looks at the app
+                time.sleep(0.25)
+            try:
+                now = time.monotonic()
+                if now - self.scene_t > 3.0 and self._stands() and not self.map_pending and self.grid.pose is not None:
+                    self.spotter.watch(1.0)
+                    self._look_around(now)
+                if self.things.due(now) and not self.map_pending:
+                    self.things.save()
+            except Exception as e:  # noqa: BLE001  a picture for the app: nothing else waits for it
+                self.log("Things: {!r}".format(e))
+
+    def _names_open(self):
+        """Somebody is being recognised, or has a name in the picture: then the picture is brought up to date here when no app asks for it."""
+        gr = self.greet
+        if self.faces is None or self.cam is None or not (gr is not None and gr.active() and gr.first or self.scene.named()):
+            return False
+        try:
+            now = time.monotonic()
+            if now - self.scene_t > 0.3:
+                self.cam.watch(1.0)
+                self._look_around(now)
+            return True
+        except Exception as e:  # noqa: BLE001  a picture for the app: nothing else waits for it
+            self.log("Names: {!r}".format(e))
+            return False
+
+    def _own(self, name):
+        """For the app, only somebody he still knows -> {"name"} and "fig", the key of the own figure, when there is one."""
+        if self.faces is None or name not in self.faces.book.people:
+            return {}
+        fig = figures.Figures.beside(self.faces.book.path).key(name)
+        return dict(name=name, **({"fig": fig} if fig is not None else {}))
+
+    def figure(self, key):
+        f = self.faces
+        return None if f is None else figures.Figures.beside(f.book.path).get(key, f.book.people)
+
+    def _who_is_there(self, gr, who, cam_snap, now):
+        """He knows this face: the person in the picture gets the name, when there is only one. For the app only."""
+        if cam_snap is not None and len(cam_snap.get("maybe", cam_snap.get("persons")) or []) > 1:
+            self.alone = False                       # whose face was it?
+        if not isinstance(who, tuple) or self.who_t is not None and now - self.who_t > 1.0:
+            return
+        self.who_t = now if self.who_t is None else self.who_t
+        near, pose = self._guest(cam_snap), self._stood(cam_snap["t"]) if cam_snap is not None and "t" in cam_snap else self.grid.pose
+        if not self.alone or near is None or near[1] is None or pose is None:
+            return
+        self.who_t = -1e9                            # once
+        self.scene.call(now, who[1], *self.scene.at(pose, getattr(self.args, "cam_x", 0.3) + near[1], near[1] * math.tan(near[0])))
+
+    HI_S = 7.0                # so long the app shows whom he greets by name
+
     def scene_json(self, have=0, me=False):
         """For the app: what is around Neo, Neo himself with his joints, his way. All in map metres. me: only himself, no camera work."""
         now = time.monotonic()
         q = self.robot.joints() if hasattr(self.robot, "joints") else None
+        hi = self._own(self.hi[1]) if self.hi is not None and now - self.hi[0] < self.HI_S else {}
+        hi = {"hi": hi} if hi else {}
         if me:
             p = self.grid.pose
-            return {"q": q, "state": self.state, "pose": None if p is None else [round(float(v), 3) for v in p[:3]]}
+            return dict({"q": q, "state": self.state, "pose": None if p is None else [round(float(v), 3) for v in p[:3]]}, **hi)
         if self.cam is not None:
             self.cam.watch()
         if self.spotter is not None:
             self.spotter.watch()
-        pts = self.scan_xy
-        snap = self.cam.latest()[0] if self.cam is not None and self.cam.latest() is not None else None
-        if getattr(self.args, "sim", False) and hasattr(self.robot, "visitor"):
-            snap = self.robot.visitor()
-        pose = self.scene.look(now, self.grid, pts, snap, getattr(self.args, "cam_x", 0.3), self.spotter.last if self.spotter is not None else None, self._was)
+        self.scene_t = now
+        pose = self._look_around(now)
         out, h, g, pad = self.scene.json(have), self.home, self.gw, self.pad.pose
+        out.update(hi, people=[dict({k: v for k, v in p.items() if k != "name"}, **(self._own(p["name"]) if "name" in p else {})) for p in out["people"]])
         path = h.path if h is not None and h.phase == "go" else g.path if g.goal is not None and self.state in ("WANDER", "LIFE") else None      # an old way is no way
         out.update(pose=None if pose is None else [round(float(v), 3) for v in pose[:3]], q=q, state=self.state,
                    charger=None if pad is None else [round(float(v), 2) for v in pad[:3]],
                    path=[[round(float(a), 2), round(float(b), 2)] for a, b in (path or [])[::3]],
                    lines=[[round(float(v), 2) for v in w] for w in self.walls.lines])
+        if pose is not None:
+            view = self.view
+            out["names"] = both.names(pose, out["people"], (self.scene.made or {}).get("things", []), (lambda a: view.ray(pose[0], pose[1], np.array(a), 5.0)) if view is not None else None)
         return out
 
     def reset_map(self):
+        if self.home is not None and self.home.active():
+            self._home_cancel("the map was cleared")
         self._drop_aside()
+        self.pad.forget()                            # its place was written in the numbers of the old map
         self.trust, self.home_wanted = mapfind.Trust(), False
+        self.jump.reset()
         self.grid.clear()
         self.walls.clear()
+        self.things.clear()
         self.scene.clear()
         self.lock_map.reset()
         self.gw.reset()
@@ -848,10 +1090,32 @@ class Controller:
             out["goal"] = [round(float(a), 2), round(float(b), 2)]
         return out
 
+    def _deaf(self, cmd, raw, now):
+        """After a body pose (Euler) the Go2 ignores every Move until it gets a StopMove: seen on 2026-12-24, ten times out of ten,
+        up to 80 s of standing. So a stop goes first, and also when it does not budge for another reason."""
+        if self.leaned:
+            self.deaf_t = None
+            return True
+        if raw is None or max(abs(cmd[0]), abs(cmd[1])) < 0.15 and abs(cmd[2]) < 0.3:
+            self.deaf_t = None
+            return False
+        at, last, self.deaf_last = self.deaf_at, self.deaf_last, now
+        if (self.deaf_t is None or now - last > 0.5 or raw[3:4] != at[3:4] or math.hypot(raw[0] - at[0], raw[1] - at[1]) > 0.04 or abs(math.remainder(raw[2] - at[2], 2 * math.pi)) > 0.06):
+            self.deaf_t, self.deaf_at = now, raw
+            return False
+        if now - self.deaf_t < DEAF_S:
+            return False
+        self.deaf_t = None
+        self.log("He does not follow the walk command: a stop, then again")
+        return True
+
     def _send_stop(self, force=False):
         if self.moving or force:
             if not self.args.dry_run:
                 self.robot.stop()
+            self.leaned = False
+            if self.gait.now is not None:                        # robot.stop() ends every gait too
+                self.gait.now, self.gait.off_t = None, time.monotonic()
         self.moving = False
 
     def _update_status(self, now, state, info, notes, cmd, obs, remote, sport_mode, resume_at, cam_snap=None):
@@ -877,7 +1141,7 @@ class Controller:
         with self.lock:
             self.status = {
                 "state": state, "info": info, "notes": notes,
-                "auto": self.auto, "guard": self.guard, "track": self.track, "cam_obs": self.cam_obs,
+                "auto": self.auto, "guard": self.guard, "track": self.track, "cam_obs": self.cam_obs, "play": self.play_set.on, "tricks": self._tricks_json(),
                 "cam": self.cam.status() if self.cam is not None else None,
                 "cpts": np.round(cxy, 2).tolist(),
                 "auto_speed": self.auto_speed, "manual_speed": self.manual_speed,
@@ -886,7 +1150,7 @@ class Controller:
                 "resume_in": round(max(0.0, resume_at - now), 1), "resume_after": self.args.resume_after,
                 "remote": remote, "battery": getattr(self.robot, "battery", None),
                 "battery_ma": getattr(self.robot, "battery_ma", None), "charging": charging,
-                "audio": self.audio.status() if self.audio is not None else None,
+                "audio": self._sounds(),
                 "card": self.disp.status() if self.disp is not None else None,
                 "dock": dock_st,
                 "measure": None if self.measure is None else {"active": self.measure.active(), "text": self.measure.result or self.measure.name()},
@@ -900,11 +1164,15 @@ class Controller:
                 "nav": self.gw.debug() if self.view is not None else self.wanderer.debug(),
                 "grid": self._viz(self.view, self.pose) if self.view is not None else None,
                 "map_v": self.grid.version,
-                "walls": len(self.walls.lines), "https": self.https, "alerts": self.alerts.list(), "links": self.links.state if self.links is not None else None,
+                "walls": len(self.walls.lines), "motors": self.heat.json(), "https": self.https, "alerts": self.alerts.list(), "links": self.links.state if self.links is not None else None,
                 "push_key": self.alerts.push.key if self.alerts.push is not None else "",
                 "mood": self.mood.name if getattr(self.args, "moods", False) else "",
+                "excited": [int(round(self.mood.level * 100)), self.mood.word()] if getattr(self.args, "moods", False) else None,
+                "party": [[k, m["title"], m["secs"], m["room"]] for k, m in moods.MODES.items()],
                 "demo_gestures": getattr(self.args, "demo_gestures", False), "heard": self.heard, "listening": now < self.called_until,
-                "roam": self.roam, "undock_soc": getattr(self.args, "undock_soc", UNDOCK_SOC),
+                "work": self.work.status(), "roam": self.roam, "undock_soc": getattr(self.args, "undock_soc", UNDOCK_SOC),
+                # why he stands: on the charger, told to stay there, lying down
+                "pad": charging is True or self.dockrun is not None and self.dockrun.phase == "docked" and not self.off_pad, "stay": self.stay, "lying": bool(self.was_lying),
             }
 
     # ------------------------------------------------------------ dock (shadow)
@@ -933,6 +1201,21 @@ class Controller:
             return None
         return self._dock_sensors().frames()
 
+    def both_frames(self, wide=False):
+        """Front camera and the camera that looks up as one picture, for the app: tall, or wide for a phone held sideways. Without the second one: the front camera."""
+        if self.cam is None:
+            return self.front_frames()
+        sensors = self._dock_sensors()
+        with self.lock:
+            if wide not in self.both:
+                self.both[wide] = both.BothStream(sensors, self.cam.cam, both.WIDE if wide else both.TALL)
+        return self.both[wide].frames()
+
+    def view_json(self, wide=False):
+        """Which direction is where in that picture, for the names in it. None: there was no picture yet."""
+        s = self.both.get(wide)
+        return s.both.layout if s is not None and s.both is not None else None
+
     def _dock_sensors(self):
         import dock
         with self.lock:
@@ -953,7 +1236,7 @@ class Controller:
             st = self.robot.state
             if (st is None or self.robot.age(self.robot.state_t) > 0.5 or not st.body_height >= 0.2
                     or self._sport_mode() in LYING_MODES):
-                return "Stand the robot up first"
+                return "He is lying down. Stand him up first"
             if self.robot.charging() is not False:
                 return "Already charging or battery data unavailable"
             if self.robot.age(self.robot._cloud_t) > 0.5:
@@ -984,14 +1267,14 @@ class Controller:
             return "Already charging" if charging else "No battery data"
         if self.pad.pose is None:
             return ("Still finding my place on the old map. Let me wander a bit first." if self.finder is not None and self.finder.pad is not None
-                    else "Charger not on the map yet. Dock once, then it knows the place.")
+                    else "He does not know where his charger is yet. Drive him in front of it, then More, Dock from here")
         if self.view is None or self.pose is None or self.map_pending or self.pose[3] != self.pad.src:
             return "No map position yet"
         if self.robot.remote_active() or time.monotonic() < self.busy_until:
             return "Stop other movement first"
         st = self.robot.state
         if st is not None and (not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES):
-            return "Stand the robot up first"
+            return "He is lying down. Stand him up first"
         with self.cmd_lock:
             with self.lock:
                 self.auto = self.track = False
@@ -1021,26 +1304,81 @@ class Controller:
         if now - self.low_since >= min(10.0 * 2 ** self.low_tries, 300.0):     # longer after every trip that failed
             err = self._go_home()
             self.stay = False                  # its own idea: back to wandering when it is charged
+            if err is None:
+                self.work.extra = False        # asked to walk after hours: until the battery is low, not all night
             self.low_since = now + 50.0        # ask again in a minute if it could not start
             if err is None:
                 self.low_tries = min(self.low_tries + 1, 6)
             self.log("Battery %d%%: " % soc + (err or "going back to the charger by itself"))
 
+    # ------------------------------------------------------------ working hours
+    def _check_work(self, charging, lying, busy, now):
+        docked = lying and self.dockrun is not None and self.dockrun.phase == "docked" and not self.off_pad
+        on = charging is True and lying or docked
+        if not self.work.off():
+            self.over_t = self.closed_err = None
+        elif on:                                                   # at home, his day is over: he stays, whatever the battery or the current says
+            self.closed_err = None
+            if self.roam or self.leaving:
+                with self.lock:
+                    self.auto = self.roam = self.leaving = False
+                    self.stay = True
+                self.log("Working hours are over: he stays on the charger")
+        self.over_t = (self.over_t or now) if self.work.off() else None
+        if self.over_t is not None and self.faces is not None:     # the day is over: whoever nobody named is forgotten
+            self.faces.new.clear()
+        busy = busy or now - max(self.last_manual, self.last_remote) < 10.0      # somebody was driving just now
+        busy = busy or self.rest is not None or self.heat.state == "hot"         # lying down to cool: that comes first
+        busy = busy or self._wifi_busy() is not None                             # nobody could press STOP in the app
+        busy = busy or self.args.dry_run or self.track or any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come, self.show, self.greet, self.play, self.trick))
+        todo = self.work.step(now, self.roam, on, busy)
+        if todo == "start":
+            with self.lock:
+                if self.work.held():                           # STOP came in between
+                    return
+                self.roam, self.stay = True, False             # _check_leave gets him off as soon as he is charged
+            self.log("Working hours: he starts when he is charged")
+        elif todo == "home":
+            looking = self.auto and (self.home_wanted or self.finder is not None)
+            if looking and now - self.over_t < 900.0:          # lost: he looks for his place first, then he goes home
+                self.home_wanted = True
+                return
+            err = self.closed_err = self._go_home()
+            if err is None:
+                self.stay = True
+                if self.work.held():                           # STOP came in between
+                    self._home_cancel("STOP")
+            else:                                              # no way home known: he does not walk on after hours
+                with self.cmd_lock:
+                    with self.lock:
+                        self.auto = False
+                        self.gen += 1
+                    self._send_stop()
+            self.log("Working hours are over: " + (err or "going to the charger"))
+
     # ------------------------------------------------------------ off the charger again
     def _check_leave(self, charging, lying, busy, now):
         """Charged: get off the pad and go on wandering. The charge current is gone although it is not full: off and dock again."""
+        up = not lying and charging is False
+        self.up_since = (self.up_since or now) if up else None
+        if charging is True or self.dockrun is None or self.dockrun.phase != "docked":
+            self.off_pad = False
+        elif up and now - self.up_since > 3.0:
+            self.off_pad = True
         if not self.roam or self.args.dry_run or any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)):
             self.leave_since = self.lost_since = None
             return
         soc, limit = getattr(self.robot, "battery", None), getattr(self.args, "undock_soc", UNDOCK_SOC)
         dr = self.dockrun
-        docked = dr is not None and dr.phase == "docked"
+        docked = dr is not None and dr.phase == "docked" and not self.off_pad
+        if self.heat.state == "hot":
+            return                                                # it is lying well where it is
         if self.leaving:
             if now >= self.leave_next and not busy:
                 self._start_undock("Trying again", now)
             return
         full = not self.stay and lying and soc is not None and soc >= limit and (charging is True or docked)
-        lost = lying and docked and charging is False and not full
+        lost = lying and docked and charging is False and not full and soc is not None and soc < limit      # full: the charger switches the current off by itself
         self.leave_since = (self.leave_since or now) if full else None
         self.lost_since = (self.lost_since or now) if lost else None
         if busy:
@@ -1114,7 +1452,7 @@ class Controller:
                 cmd, notes = check_cmd(view, pose, raw, obs.xy)
                 return cmd, "Going for a nap" if lf.now == life.NAP else "Taking a stroll", notes
             if lf.now == life.NAP and life.NAP_ROOM[0] <= self._room() <= life.NAP_ROOM[1] + 0.15 and not people:
-                self._rest_down(life.NAP, now)
+                self._rest_down(life.NAP, now, self.step_gen)
                 return "stop", "Lying down", []
             if lf.now == life.NAP:
                 lf.begin(life.LINGER, now, self.mood.name)
@@ -1130,22 +1468,79 @@ class Controller:
             if awake or self._room() < life.NAP_ROOM[0]:
                 lf.begin(life.LINGER, now, self.mood.name)
             else:
-                self._rest_down(life.SIT, now)
+                self._rest_down(life.SIT, now, self.step_gen)
             return "stop", "Sitting down", []
         if now >= self.habit_t:                                  # standing about: small things every now and then
             self.habit_t = now + random.uniform(6.0, 16.0)
             if self._room() >= DANCE_ROOM:
-                h = random.choice(["look around", "tilt the head", "look around", "stretch"])
-                self._start_show(h, moods.HABITS[h], now)
+                h = random.choice(["look around", "tilt the head", "look around"] + ["stretch"] * (self.heat.state == "ok"))
+                self._start_show(h, moods.HABITS[h], now, self.step_gen)
         return "stop", "Standing and looking", []
 
-    def _rest_down(self, kind, now):
-        if self.args.dry_run:
-            self.life.begin(life.LINGER, now)
+    def _check_heat(self, now, lying, remote, joy_on, busy, auto):
+        """Leg motors: warm - no tricks. Hot - it lies down where it is, before the Go2 switches its motors off by itself, and stays down
+        until they are cool. Somebody who drives, and the last metre onto the charger, are not interrupted."""
+        h, t = self.heat, self.robot.temps() if hasattr(self.robot, "temps") else None
+        t = t if isinstance(t, (list, tuple)) else None
+        dr = self.dockrun
+        docking = dr is not None and dr.active()
+        sank = (lying and not self.was_lying and not remote and not busy and not docking and self.rest is None and now - self.last_remote > 5.0
+                and now - self.down_t > 8.0 and not (self.show is not None and self.show.active()) and not self._tricking() and self.sit is None and not self.sat)
+        self.was_lying = lying
+        err = self.robot.faults() if hasattr(self.robot, "faults") else None
+        winding = isinstance(err, tuple) and isinstance(err[0], list) and any(isinstance(c, int) and c & 0x10 for c in err[0])       # the Go2 itself says so (motor error 0x10)
+        new = h.update(now, t, sank, winding)
+        if new is not None:
+            self.log("Motors %s: %s %s deg C%s" % (new, h.name, h.max, ", and it went down by itself" if sank else ""))
+        if h.state == "warm" and self.show is not None and self.show.active() and self.show.name == "party":
+            self.log("Party over: the leg motors are warm")
+            self._show_end(remote, stopped=False, now=now)
+        if h.state != "hot" or lying or remote or joy_on or busy or docking or self.args.dry_run or now - max(self.last_manual, self.last_remote) < 3.0 or self.rest is not None or self._tricking():
+            return                                                # on two legs: _trick_watch brings him down first, then he lies down
+        going = self.home is not None and self.home.active()
+        if going:
+            self._home_cancel("motors are hot")
+        if self.measure is not None and self.measure.active():
+            self.measure.fail("motors are hot")
+            self._measure_end()
+        if self.come is not None and self.come.active():
+            self._come_end("My legs are hot", ok=None)
+        if self.greet is not None and self.greet.active():
+            self._greet_end(now)
+        if self.play is not None and self.play.active():
+            self._play_end(now, "hot")
+        if self.show is not None and self.show.active():
+            self._show_end(False, stopped=True, now=now)
+        self._set_track(False, "motors are hot")
+        with self.lock:
+            self.gen += 1
+            auto = self.auto = auto or going and self.roam
+        if auto:                                                  # a nap: _rest_step gets it up again when they are cool
+            self.home_wanted = self.home_wanted or going
+            self._rest_down(life.NAP, now)
             return
         with self.cmd_lock:
             self._send_stop(force=True)
             self._level()
+            self.down_t = now
+            self.robot.action("standdown")
+        with self.lock:
+            self.busy_until, self.busy_name = now + 3.0, "Lying down"
+
+    def _too_hot(self):
+        return "His legs are hot. Let him lie and cool down" if self.heat.state == "hot" else None
+
+    def _rest_down(self, kind, now, gen=None):
+        """gen: not when STOP came since then. Without it (his legs are hot) he lies down in any case."""
+        if self.args.dry_run:
+            self.life.begin(life.LINGER, now)
+            return
+        with self.cmd_lock:
+            if gen is not None and self.gen != gen:
+                return
+            self._send_stop(force=True)
+            self._level()
+            self.down_t = now
             code = self.robot.action(life.Rest.DOWN[kind])
         if code != 0:
             self.log("The robot did not accept '%s' (code %s)" % (life.Rest.DOWN[kind], code))
@@ -1153,7 +1548,7 @@ class Controller:
             return
         self.life.until = now + random.uniform(*life.SECONDS[kind])
         self.life.nap_t = self.life.until if kind == life.NAP else self.life.nap_t
-        self.rest = life.Rest(kind, now, self.life.until)
+        self.rest, self.sat = life.Rest(kind, now, self.life.until), False
         self._bark("yawn" if kind == life.NAP else "sit")
 
     def _rest_check(self, auto, lying, remote, joy_on, charging, dr_docked, st, now):
@@ -1163,16 +1558,18 @@ class Controller:
             self.rest.until = now + 3.0                          # somebody took it: after that it gets up again
         elif (self.rest is None and auto and lying and getattr(self.args, "life", False) and charging is False and not dr_docked
               and not remote and not joy_on and now - self.last_remote > 3.0 and now >= self.busy_until and not self.args.dry_run
-              and not (self.dockrun is not None and self.dockrun.active()) and not (self.show is not None and self.show.active())
+              and not (self.dockrun is not None and self.dockrun.active()) and not (self.show is not None and self.show.active()) and not self._tricking() and self.sit is None and not self.sat
               and st is not None and max(abs(float(st.imu_state.rpy[0])), abs(float(st.imu_state.rpy[1]))) < 0.5):
             self.rest = life.Rest(life.NAP, now, now)            # it lies on the floor and should live: get up
 
     def _rest_step(self, cam_snap, gen, now):
         r = self.rest
         soc = getattr(self.robot, "battery", None)
-        someone = r.notice(now, (cam_snap.get("persons") or []) if cam_snap is not None else [])
+        someone = r.notice(now, self._guests(cam_snap, "maybe") if cam_snap is not None else [])
         wake = (now < self.hold_until or self.pending is not None or isinstance(soc, (int, float)) and soc < life.WAKE_SOC
                 or someone and now - self.spot.last > self.spot.AGAIN_S)
+        if self.heat.state == "hot":
+            wake, r.until = False, max(r.until, now + 1.0)         # whoever comes or calls: it stays down
         with self.cmd_lock:
             if self.gen != gen:
                 return
@@ -1187,6 +1584,31 @@ class Controller:
                 threading.Thread(target=self._command, args=todo, daemon=True).start()
 
     # ------------------------------------------------------------ alerts
+    def _check_codes(self, d):
+        """Every error code goes to the app: refused commands, motors, LiDAR, battery, dispenser."""
+        rb = self.robot
+        no = rb.take_refused() if hasattr(rb, "take_refused") else None
+        for name, code in no if isinstance(no, list) else ():
+            if name == "stop" and code == -1:                # lying or just getting up it has nothing to stop: seen 2026-12-23
+                v = rb.velocity()
+                if not self._stands() or isinstance(v, tuple) and math.hypot(*v[:2]) < 0.1 and abs(v[2]) < 0.2:
+                    self.log("Go2 did not take a stop, it stands or lies still anyway")
+                    continue
+            self.alerts.add("code:%s:%s" % (name, code), faults.refused(name, code), False)
+        f = rb.faults() if hasattr(rb, "faults") else None
+        on = faults.active(*f) if isinstance(f, tuple) else {}
+        for kind in set(self.faults_on) - set(on):
+            self.log("Over: " + self.faults_on[kind])
+            self.alerts.over(kind)
+        for kind, text in on.items():
+            self.alerts.add(kind, text, urgent=not kind.startswith("lidar"))
+        self.faults_on = on
+        n, why = d.get("failed") or 0, (d.get("last") or {}).get("result")
+        if n > self.card_fails and why not in ("empty", "no_card_out"):       # those two have their own alert
+            self.alerts.over("card:%s" % why)
+            self.alerts.add("card:%s" % why, "No card: %s (%s)" % (faults.CARD.get(why, "error in the dispenser"), why), False)
+        self.card_fails = n
+
     def _check_alerts(self, now, obs, charging, lying, st):
         """Once a second: what a person has to do something about, after it lasted for a while."""
         soc = getattr(self.robot, "battery", None)
@@ -1194,22 +1616,41 @@ class Controller:
         d = self.disp.status() if self.disp is not None else None
         d = d if isinstance(d, dict) else {}
         dev = d.get("device") or {}
+        try:
+            self._check_codes(d)
+        except Exception as e:  # noqa: BLE001  only messages: they must never stop the robot
+            self.alerts.add("codes", "Error codes cannot be read: %s" % repr(e)[:120], False)
+        cam = self.cam.status() if self.cam is not None and hasattr(self.cam, "status") else None
+        cam_err = cam.get("error") if isinstance(cam, dict) else None
+        sound = self.audio.status() if self.audio is not None else None
+        sound_err = sound.get("error") if isinstance(sound, dict) else None
+        mode = str(self.motion_mode or "")
         rpy = getattr(getattr(st, "imu_state", None), "rpy", None)
         try:
             fell = rpy is not None and max(abs(float(rpy[0])), abs(float(rpy[1]))) > 1.0 and now >= self.trick_until      # Heart: on its hind legs
         except (TypeError, ValueError, IndexError):
             fell = False
+        code = getattr(st, "error_code", None)                    # 2000 and more: standing up or down, a trick - also from the remote (2011, 2026-12-23)
+        trick = isinstance(code, int) and 2000 <= code < 3000
         home = self.home
         for kind, bad, secs, urgent, text in (
-                ("fell", fell, 2, True, "Neo fell over"),
-                ("battery", soc is not None and soc <= 15 and charging is False, 20, True, "Battery at %s%% and not charging" % soc),
+                ("fell", fell, 15 if trick else 2, True, "Neo fell over"),
+                ("hot", self.heat.state == "hot", 0, True, "His legs are hot, so he lies down. He needs at least 5 minutes"),
+                ("warm", self.heat.state == "warm", 0, False, "His legs are getting warm: no tricks until they cool down"),
+                ("battery", soc is not None and soc <= 15 and charging is False, 20, True, "Battery %s%%: %s" % (soc, "he is on his way to the charger" if home is not None and home.active() else "tap Charge or carry him to the charger")),
                 ("home", home is not None and home.phase in ("wait", "failed") and charging is not True
-                 and not str(home.result).startswith("Aborted"), 60, True, "Neo cannot get to its charger"),
-                ("leaving", self.leaving and self.leave_next > now and self.dockrun is None, 1, True, "Neo cannot leave its charger: something is behind it"),
-                ("lidar", self.roam and not obs.has_lidar and not lying, 15, True, "No LiDAR data: Neo stands still"),
-                ("empty", dev.get("cards_available") is False, 5, False, "The card dispenser is empty"),
-                ("jam", (d.get("last") or {}).get("result") == "no_card_out", 1, False, "A card is stuck in the dispenser"),
-                ("cards", d.get("online") is False, 60, False, "The card dispenser is not reachable")):
+                 and not str(home.result).startswith("Aborted"), 60, True, "He cannot reach his charger. Clear the way, then tap Charge"),
+                ("closing", self.closed_err is not None, 0, True, "Working hours are over, but Neo is not on his charger: %s" % self.closed_err),
+                ("no temps", self.roam and not (hasattr(self.robot, "temps") and self.robot.temps() is not None), 10, False, "He cannot feel how warm his legs are. Restart him if this stays"),
+                ("leaving", self.leaving and self.leave_next > now and self.dockrun is None, 1, True, "Something is behind him. Clear 1.5 m so he can get off the charger"),
+                ("lidar", self.roam and not obs.has_lidar and not lying, 15, True, "He cannot see around him, so he stands still. Restart him if this stays"),
+                ("empty", dev.get("cards_available") is False, 5, False, "No cards left. Fill the dispenser"),
+                ("jam", (d.get("last") or {}).get("result") == "no_card_out", 1, False, "A card is stuck. Open the dispenser and take it out"),
+                ("cards", d.get("online") is False, 60, False, "The card dispenser does not answer. Is it switched on and in the Wi-Fi?"),
+                ("cam", bool(cam_err), 10, False, "Depth camera: %s" % cam_err),
+                ("sound", bool(sound_err), 3, False, "Speaker: %s" % sound_err),
+                ("mode", mode.startswith("error:"), 20, True, "He cannot walk now. Restart him if this stays (motion service: %s)" % mode[6:].strip()),
+                ("stt", self.links is not None and self.links.state.get("stt") is False, 60, False, "He does not understand speech now. Use the buttons in the app")):
             if not bad:
                 if self.alert_since.pop(kind, None) is not None:
                     self.alerts.over(kind)
@@ -1221,42 +1662,404 @@ class Controller:
         v, p = self.view, self.pose
         return 0.0 if v is None or p is None else float(v.dist_at(np.array(p[0]), np.array(p[1])))
 
-    def _start_show(self, name, steps, now):
-        self.show = moods.Show(now, name, steps)
-        self.show_gen = self.gen
-        self.log("Party!" if name == "party" else "Idle: " + name)
+    def _beside(self):
+        """m free around his body where he stands: for what he does with his feet on the spot. _room() counts from his middle, all around."""
+        v, p = self.view, self.pose
+        if v is None or p is None:
+            return 0.0
+        x = np.linspace(HALF_W - 0.39, 0.33 - HALF_W, 5)         # his middle line: body and legs reach from -0.39 to 0.33 (gridnav.FOOTPRINT)
+        return float(np.min(v.dist_at(p[0] + x * math.cos(p[2]), p[1] + x * math.sin(p[2])))) - HALF_W
 
-    def _start_party(self):
+    def _start_show(self, name, steps, now, gen=None):
+        self.show = moods.Show(now, name, steps)
+        self.show_gen = self.gen if gen is None else gen
+        self.log("Party!" if name == "party" else name if name.startswith("Gesture") else "Idle: " + name)
+
+    # ------------------------------------------------------------ tricks by himself, standing on two legs (tricks.py)
+    def _tricking(self, began=False):
+        t = self.trick
+        return t is not None and (t.began() if began else t.active())
+
+    def _own_trick(self, cam_snap, obs, now):
+        """On a stroll, now and then. -> True when one begins."""
+        c = self.tricks
+        if (not self.trick_set.on or self.life.now != life.STROLL or cam_snap is None or cam_snap.get("persons") or cam_snap.get("people")
+                or self.pending is not None or now < max(self.called_until, self.hold_until, self.play_want) or self.gw.stuck_acc != 0.0):
+            c.people(now)                                        # somebody is there, waits for him, or he has other worries
+            return False
+        def may(k):
+            return (self._no_trick(k, cam_snap, True, obs, now) is None if k in tricks.KINDS
+                    else self.heat.state == "ok" and self._room() >= DANCE_ROOM and not self.args.dry_run)
+        k = c.pick(now, self.trick_set.may("legs") if self.trick_set.legs else [], may)
+        if k is None:
+            return False
+        if k in tricks.SMALL:
+            self._start_show(k, tricks.SMALL[k], now, self.step_gen)
+        else:
+            self.trick, self.trick_gen = tricks.Trick(now, k), self.step_gen
+        return True
+
+    def _try_trick(self, name):
+        """The buttons in the app: each big one once, somebody watches. -> error or None. The conditions are checked in step()."""
+        now, k = time.monotonic(), tricks.TRY.get(name)
+        if k is None:
+            return "Unknown trick"
+        if self.auto or self.track or self.roam:
+            return "Press STOP first, so that he stands still"
+        if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come, self.show, self.greet, self.play, self.trick)) or self.leaving or self.rest is not None:
+            return "He is busy. Press STOP first"
+        if self.robot.remote_active() or now < self.busy_until:
+            return "Stop other movement first"
+        if not self._stands() or self._sport_mode() in LYING_MODES:
+            return "He is lying down. Stand him up first"
+        if self.args.dry_run:
+            return "DRY-RUN: nothing is sent to the robot"
+        with self.cmd_lock:
+            with self.lock:
+                self.gen += 1
+                self.trick_gen = self.gen
+            self._send_stop(force=True)
+            self._level()
+            self.trick, self.trick_note = tricks.Trick(now, k, asked=True), ""
+        return None
+
+    def _no_trick(self, name, cam_snap, cam_ok, obs, now, during=False, asked=False, stroll=False):
+        """Why he does not do one of tricks.KINDS now, or has to end it. None: nothing against it. stroll: he walks about in this gait.
+        during: on two legs LiDAR and cameras look elsewhere, so then only what still means something."""
+        k, h, soc, p, pad = tricks.KINDS[name], self.heat, getattr(self.robot, "battery", None), self.pose, self.pad.pose
+        st = self.robot.state
+        t = self.robot.temps() if hasattr(self.robot, "temps") else None
+        if st is None or hasattr(self.robot, "state_t") and self.robot.age(self.robot.state_t) > tricks.FRESH_S:
+            return "no data from his balance sensor"
+        if self.args.dry_run or not (getattr(self.args, "sim", False) or self.motion_mode == "mcf"):
+            return "his motion service is not ready for it (%s)" % self.motion_mode
+        if not obs.has_lidar:
+            return "no fresh LiDAR"
+        if not isinstance(t, (list, tuple)) or len(t) < 12 or h.over is None:
+            return "the temperature of his legs is not known"
+        if h.state != "ok" or h.over > -(tricks.HEATING if during else tricks.COOL) or any(t[i] > h.limit - (tricks.HEATING if during else tricks.COOL_LOADED) for i in k.loaded):
+            return "his legs are not cool enough (%s %s deg C)" % (h.name, h.max)
+        if self.faults_on:
+            return "he reports a fault"
+        if not isinstance(soc, (int, float)) or soc < k.soc - 5 * (during and not stroll) or self.robot.charging() is not False:
+            return "battery"
+        if self.cam is None or not self.cam.can_track():
+            if not asked:                                        # the person who asked looks around instead
+                return "his camera does not see people"
+        elif not cam_ok or cam_snap is None:
+            return "no fresh camera picture"
+        if cam_snap is not None and any(q[1] is None or q[1] < k.people for q in cam_snap.get("persons") or []):
+            return "somebody is near"
+        if during and k.blind:
+            return None
+        if self.view is None or p is None or self.map_pending or self.finder is not None or p[3:4] != (self.grid.src,):
+            return "he does not know where he is"
+        if during and not stroll:
+            at = self.trick_at
+            away = math.hypot(p[0] - at[0], p[1] - at[1]) if at is not None and at[3:4] == p[3:4] else 9.0
+            return "he moved %.2f m" % away if away > k.away else "not enough room" if self._room() < tricks.CROSS_ROOM else None
+        if pad is not None and p[3:4] == (self.pad.src,) and math.hypot(p[0] - pad[0], p[1] - pad[1]) < tricks.CHARGER_M:
+            return "beside the charger"
+        if stroll:                                               # a little more to begin than to go on: no switching back and forth
+            v, sent = self.robot.velocity(), self.gw.sent
+            if during and (v is None or math.hypot(*v[:2]) > max(math.hypot(*sent[:2]), 0.3) + 0.4):
+                return "he runs faster than told"
+            if self.disp is not None and self.disp.status().get("phase") not in ("idle", None):
+                return "a card is under way"
+            return "less than %.1f m free around him" % k.free if self._room() < k.free + 0.2 * (not during) or tricks.crowded(obs.xy, k.free) else None
+        near = k.blind and tricks.too_near(self.raw_pts, obs.ground_z, k.free, ROBOT_HALF_LEN, ROBOT_HALF_W)
+        if near or self._room() < k.free or tricks.crowded(obs.xy, k.free):
+            return "less than %.1f m free around him" % k.free
+        if tricks.seen_part(self.view, p[0], p[1], k.free) < tricks.KNOWN:
+            return "he has not seen all of the floor around him"
+        if (k.walk or name == tricks.POUNCE) and not tricks.way_ahead(self.view, p, self.raw_pts, obs.ground_z, ROBOT_HALF_LEN):
+            return "less than %.1f m free in front of him" % tricks.AHEAD_M
+        return None
+
+    def _trick_watch(self, cam_snap, cam_ok, obs, remote, joy_on, other, now):
+        """Every step while a trick is on, also with the remote in use and after STOP: he has to come down."""
+        t = self.trick
+        if t is None or not t.active():
+            return
+        why = ("remote" if remote else "STOP" if self.gen != self.trick_gen else "joystick" if joy_on else "something else to do" if other or now < self.hold_until
+               or self.home is not None and self.home.active() or not t.asked and not (self.auto and self.trick_set.allows(t.name))
+               else None if t.kind.once and t.phase == "on"                       # in the air: nothing ends it, and he comes closer to people by leaping
+               else self._no_trick(t.name, cam_snap, cam_ok, obs, now, during=t.phase == "on", asked=t.asked))
+        st, v = self.robot.state, self.robot.velocity()
+        fresh = st is not None and not (hasattr(self.robot, "state_t") and self.robot.age(self.robot.state_t) > tricks.FRESH_S)
+        try:
+            lean = tricks.tilt(st.imu_state.rpy) if fresh else None
+        except (AttributeError, TypeError, ValueError, IndexError):
+            lean = None
+        up = lean is not None and st.body_height >= tricks.NORMAL_H
+        still = up and lean[0] < tricks.FLAT and isinstance(v, tuple) and math.hypot(*v[:2]) < 0.06 and abs(v[2]) < 0.1 and not self.moving
+        for what in t.step(now, why, still, lean, up and lean[0] < tricks.NORMAL, remote):
+            self._trick_send(t, what, now)
+        if t.kind.blind and t.began():
+            self.trick_until = max(self.trick_until, now + 1.0)                 # on two legs: the map stays as it was
+        if not t.active():
+            self._trick_over(t, now)
+
+    def _trick_send(self, t, what, now):
+        with self.cmd_lock:
+            if what == "on":
+                if self.gen != self.trick_gen:                   # STOP in the middle of this step
+                    t.phase, t.why = "over", "STOP"
+                    return
+                self._level()
+                self.trick_at = self.pose
+                if t.kind.blind:
+                    self.trick_until = now + 1.0
+                code = self.robot.action(t.kind.on)
+                self.log("Trick: %s, motors %s" % (t.name, self.robot.temps()))
+                if code != 0:
+                    if t.kind.off:
+                        self.robot.action(t.kind.off)
+                    t.end("he did not accept it (code %s)" % code, now)
+                return
+            code = self.robot.action(t.kind.off if what == "off" else "balancestand")          # no motion: it ends one. So also after STOP
+            if what == "off" and t.kind.walk:
+                self._send_stop(force=True)
+        if what == "off":
+            self.log("Trick ends: %s (leaned %.0f deg, motors %s)" % (t.why, math.degrees(t.most), self.robot.temps()))
+        if code != 0:
+            self.log("The robot did not accept '%s' (code %s)" % (t.kind.off if what == "off" else "balancestand", code))
+
+    def _trick_over(self, t, now):
+        self.tricks.people(now)
+        if t.result is None:
+            self.trick_note = "Not done: " + t.why
+        elif t.result == "ok":
+            self.trick_note = "Went well" if t.good() else "Ended early: " + t.why
+            if t.good() and t.asked and t.name not in self.trick_set.tried:
+                if self.cam is None:
+                    self.trick_note = "Went well, but without the camera on his back. Try again with it"
+                else:
+                    self._keep_tricks(tried=self.trick_set.tried + [t.name])
+        else:
+            self.trick_note = "He did not come back to normal standing"
+            with self.cmd_lock:
+                with self.lock:
+                    self.auto = self.roam = False
+                    self.work.pause()                            # as after STOP: the working hours do not start him either
+                    self.gen += 1
+                self._send_stop(force=True)
+            self._keep_tricks(on=False, **dict.fromkeys(tricks.GROUPS, False), tried=[k for k in self.trick_set.tried if k != t.name])
+            self.alerts.add("trick", "Neo does not stand normally after a trick (%s). He stays where he is, tricks are off. Look at him, then Stand up" % t.name, urgent=True)
+        self.log("Trick over: %s. %s" % (t.name, self.trick_note))
+
+    def _keep_tricks(self, **new):
+        try:
+            self.trick_set.save(**new)
+        except OSError as e:                                     # disk full: it counts until the next start
+            self.log("The trick switches could not be saved: {!r}".format(e))
+
+    def _tricks_json(self):
+        s = self.trick_set
+        return dict({n: getattr(s, n) for n in s.NAMES}, tried=[k for k, v in tricks.TRY.items() if v in s.tried], now=self.trick.info() if self._tricking() else "",
+                    note=self.trick_note, gait=self.gait.now or "")
+
+    # ------------------------------------------------------------ two open hands, livelier gaits, sitting down to see a face
+    def _hands_out(self, cam_snap, obs, now):
+        """Somebody holds two open hands out to him: he leaps towards them when there is room for that, else a play bow. -> True when he answers."""
+        s = self.trick_set
+        if cam_snap is None or not (s.on or s.pounce) or not self.open_hands.look(now, cam_snap.get("hands")) or now - self.bow_t < tricks.Bow.AGAIN_S:
+            return False
+        who = self._guest(cam_snap)
+        if who is None or who[1] is None or abs(who[0]) > play.ASIDE or self.heat.state != "ok" or self.args.dry_run:
+            return False
+        self.bow_t = now
+        why = self._no_trick(tricks.POUNCE, cam_snap, True, obs, now) if s.allows(tricks.POUNCE) else "switched off"
+        if why is None:
+            self.trick, self.trick_gen = tricks.Trick(now, tricks.POUNCE), self.step_gen
+            return True
+        self.log("Two open hands: a bow, no leap (%s)" % why)
+        self._start_show("play bow", tricks.Bow.STEPS, now, self.step_gen)
+        self.show.asked = True                                   # the person in front of him does not end it
+        return True
+
+    def _hands_coming(self, now):
+        """Two open hands are held out, but not for a second yet: the greeting waits that long."""
+        since = self.open_hands.since
+        return since is not None and now - since < 1.5 and now - self.bow_t >= tricks.Bow.AGAIN_S
+
+    def _walk_style(self, cmd, state, cam_snap, obs, now):
+        """The gait for this step. Only on a stroll, never while something else goes on. -> the command, "stop" while he changes back."""
+        g, s = self.gait, self.trick_set
+        if g.now is None and not s.gaits:
+            return cmd
+        stroll = state == "LIFE" and self.life.now == life.STROLL and isinstance(cmd, tuple)
+        self.no_gait = "something else to do"
+
+        def suits(run):
+            if stroll:
+                self.no_gait = self._no_trick(g.now if run else tricks.JUMP, cam_snap, cam_snap is not None, obs, now, during=run, stroll=True)
+            return stroll and self.no_gait is None
+        level = getattr(self.mood, "level", 0.0)
+        want = g.pick(now, level, s.may("gaits") if s.gaits else [], suits)
+        if want == g.now:
+            return "stop" if want is None and isinstance(cmd, tuple) and now - g.off_t < 1.0 else cmd
+        if g.now is not None:
+            self.log("Normal walk again: %s, excitement %.2f" % (self.no_gait or "calmer", level))
+            with self.cmd_lock:
+                self.robot.action(tricks.KINDS[g.now].off)       # also with the remote in use: it is no motion, it ends one
+                g.now, g.off_t = None, now
+            return cmd if cmd is None else "stop"
+        with self.cmd_lock:
+            if self.gen != self.step_gen:                        # STOP in the middle of this step
+                return cmd
+            code = self.robot.action(tricks.KINDS[want].on)
+            if code == 0:
+                g.now = want
+            else:
+                self.robot.action(tricks.KINDS[want].off)
+                g.off_t = now + 60.0
+        self.log("Gait: %s, excitement %.2f (code %s)" % (want, level, code))
+        return cmd
+
+    def _sit_down(self, gr, who, cam_snap, now):
+        """In the middle of a greeting: one person close by whose face the camera does not get. -> True when he sits down."""
+        if not self.trick_set.sit or gr.phase != "look" or gr.sat or gr.asked or gr.quiet or self.faces is None or cam_snap is None or isinstance(who, tuple) or who == "new":
+            return False
+        there, near = cam_snap.get("persons") or [], self._guest(cam_snap)
+        if (len(there) != 1 or near is None or near[1] is None or not greet.Sit.NEAR_M <= near[1] <= greet.Sit.FAR_M or self.heat.state != "ok" or self.args.dry_run
+                or self._room() < PAW_ROOM or not (who == "unclear" or greet.Sit.out_of_sight(gr.camera_up, near[1]))):
+            return False
+        gr.sat = True
+        with self.cmd_lock:
+            if self.gen != self.greet_gen:
+                return False
+            self._send_stop(force=True)
+            self._level()
+            self.down_t, code = now, self.robot.action("sitdown")
+        if code != 0:
+            self.log("The robot did not accept 'sitdown' (code %s)" % code)
+            return False
+        self.sit = greet.Sit(now)
+        self.log("Sitting down to see the face")
+        return True
+
+    def _sit_step(self, gr, who, cam_snap, now):
+        close = cam_snap is not None and any(q[1] is not None and q[1] < greet.Sit.CLOSE_M for q in cam_snap.get("persons") or [])
+        act = self.sit.step(now, close, isinstance(who, tuple) or who == "new", who == "unclear")
+        if act == "ask":
+            self.faces.ask()
+        elif act is not None:
+            with self.cmd_lock:
+                if self.gen != self.greet_gen:
+                    return                                       # STOP: the next step ends the greeting
+                self.down_t = now
+                self.robot.action(act)
+        if self.sit.phase == "over":
+            self.sit = None
+            gr.since = now - gr.LOOK_S                           # he has said hello long ago: on with the greeting
+
+    def _get_up(self, gen, now):
+        """He was left sitting, now he has to walk. -> True: busy."""
+        with self.cmd_lock:
+            if self.gen != gen:
+                return False
+            self.sat, self.down_t = False, now
+            with self.lock:
+                self.busy_until, self.busy_name = now + 4.0, "Getting up"
+            self.balance_t = now + greet.Sit.RISE_S, self.gen
+            self.robot.action("situp")
+        return True
+
+    def _start_gesture(self, name):
+        if name not in moods.GESTURES:
+            return "Unknown gesture"
+        return self._start_asked("Gesture: " + name, moods.GESTURES[name], DANCE_ROOM)
+
+    def _start_party(self, mode="classic"):
+        if mode not in moods.MODES:
+            return "Unknown party"
+        err = self._start_asked("party", moods.party_steps(mode, getattr(self.args, "demo_gestures", False)), moods.MODES[mode]["room"], mode)
+        if err is None:
+            self.mood.excite("party")
+        return err
+
+    def _start_asked(self, name, steps, room, mode=None):
+        """A party or a gesture somebody asked for in the app or by voice."""
         now = time.monotonic()
+        if self.show is not None and self.show.active() and self.show.name == name and name.startswith("Gesture"):
+            return "He is doing that already"                 # pressed twice: sitting down again while he sits down, he refused, and the getting up too
+        if self._tricking() or self.sat:
+            return TRICKING if self._tricking() else SITTING
         if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come)):
             return "Busy"
         if self.robot.remote_active() or now < self.busy_until:
             return "Stop other movement first"
         st = self.robot.state
         if st is not None and not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES:
-            return "Stand the robot up first"
-        if self._room() < DANCE_ROOM:
-            return "Not enough room here"
+            return "He is lying down. Stand him up first"
+        if self._room() < room:
+            return "Not enough room here. He needs %.1f m free all around him" % room
         if self.args.dry_run:
             return "DRY-RUN: nothing is sent to the robot"
         with self.cmd_lock:
             with self.lock:
                 self.gen += 1
             self._send_stop(force=True)
-            self._start_show("party", moods.party(getattr(self.args, "demo_gestures", False)), now)
+            self._start_show(name, steps, now)
+            self.show.asked, self.show.mode = True, mode
         return None
 
+    def _cross_off(self):
+        if self.cross_at is not None:
+            self.cross_at = None
+            if self.robot.action("crossstep_off") not in (0, None) and not self.args.dry_run:
+                self._send_stop(force=True)                  # asks for it again (robot_io.stop)
+
+    def _cross_watch(self, sh, now):
+        """He steps on the spot by himself: nobody checks a speed. So watch the place and the room."""
+        p, at = self.pose, self.cross_at
+        away = math.hypot(p[0] - at[0], p[1] - at[1]) if p is not None and p[3:4] == at[3:4] else None
+        if away is None or away > CROSS_AWAY or self._room() < CROSS_ROOM:
+            self.log("Cross step ended early: " + ("no position" if away is None else "moved %.2f m, %.2f m of room" % (away, self._room())))
+            sh.skip(now)
+
     def _show_step(self, sh, gen, now):
+        if self.cross_at is not None:
+            self._cross_watch(sh, now)
+        rpy = getattr(getattr(self.robot.state, "imu_state", None), "rpy", None)
+        if rpy is not None and sh.name.startswith(("Gesture", "party")):
+            sh.felt([float(v) for v in rpy])
+        colour = sh.light(now)
+        if colour is not None and self.lights is not None:
+            self.lights.show(*colour)
         for kind, what in sh.step(now):
+            with self.cmd_lock:
+                self._cross_off()                        # whatever comes next
             if kind == "sound":
                 self._bark(what)
             elif kind == "body":
+                if max(map(abs, what)) > 0.25:
+                    self.trick_until = max(self.trick_until, sh.until + 0.5)      # leaning that far the LiDAR sees the floor as a wall
                 self._lean(what, now)
+            elif kind == "cross":
+                with self.cmd_lock:
+                    if self.gen != gen or self.args.dry_run:
+                        return
+                    self._level()
+                    if self.pose is None or self._room() < DANCE_ROOM:
+                        self.log("No cross step: not enough room")
+                        sh.skip(now)
+                        continue
+                    self.cross_at, code = self.pose, self.robot.action("crossstep")
+                    if code != 0:
+                        self._cross_off()
+                        self.log("The robot did not accept the cross step (code %s)" % code)
+                        sh.skip(now)
             else:
                 with self.cmd_lock:
                     if self.gen != gen or self.args.dry_run:
                         return
                     self._level()
+                    if what in ROOMY and self._room() < moods.READY_ROOM:
+                        self.log("No '%s': not enough room" % what)
+                        sh.skip(now)
+                        continue
                     if what in TRICKS:
                         self.trick_until = sh.until + 0.5
                     code = self.robot.action(what)
@@ -1266,14 +2069,20 @@ class Controller:
                     sh.skip(now)
         self._lean(None, now)
         if not sh.active():
+            self._cross_off()
             self._level()
+            if any(sh.asked_lean) and any(sh.lean):
+                self.log("%s: leaned %s deg, asked for %s (side, nose, turn)" % (sh.name, *("/".join("%.0f" % math.degrees(v) for v in q) for q in (sh.lean, sh.asked_lean))))
 
     def _show_end(self, remote, stopped, now):
         """Interrupted. True while it still has to get up from sitting. After STOP it stays as it is."""
         sh, self.show = self.show, None
         sh.end()
+        if sh.name == "party" and self.audio is not None:
+            self.audio.stop()
         self.trick_until = 0.0
-        self._level(remote or stopped)
+        self._cross_off()                                    # also when the remote took over: it is no motion, it ends one
+        self._level(remote or stopped and (sh.name != "party" or now < self.busy_until))            # an action (sit) is no STOP; after STOP he stands straight, not leaning far over
         if not sh.sitting or remote or stopped or self.args.dry_run:
             return False
         with self.lock:
@@ -1282,66 +2091,313 @@ class Controller:
         return True
 
     # ------------------------------------------------------------ meeting people
+    @staticmethod
+    def _guests(cam_snap, key="guests"):
+        """The people to greet. Robots and dummies are not among them (robots.py), but they stay in "persons": he is careful with them all the same."""
+        return cam_snap.get(key, cam_snap.get("persons")) or []
+
+    @staticmethod
+    def _guest(cam_snap):
+        """(angle, distance) of the nearest person, never a robot."""
+        return cam_snap.get("guest", cam_snap.get("near")) if cam_snap is not None else None
+
+    @staticmethod
+    def _partner(cam_snap):
+        """(angle, distance) of the person he plays with, never a robot. Is somebody else closer than he moves his body for, a robot too: that one, then he keeps still."""
+        if cam_snap is None:
+            return None
+        near, guest = cam_snap.get("near"), cam_snap.get("guest", cam_snap.get("near"))
+        return near if guest is not None and near is not None and near[1] is not None and near[1] < play.PAW_M else guest
+
+    def _spot(self, cam_snap, now):
+        persons, wears = self._guests(cam_snap), cam_snap.get("wears")
+        if wears is None:                                        # nobody can be told apart (simulator)
+            return self.spot.look(now, persons)
+        self.met.look(now, wears)
+        known = [self.met.knows(q[0], q[1]) for q in persons]
+        why = self.spot.look(now, persons, known)
+        if why is None:
+            self._passed_by(persons, known, now)
+        return why
+
+    def _passed_by(self, persons, known, now):
+        """Somebody is right there and gets no greeting: one line a minute says why. Otherwise nobody can tell from the log."""
+        there = [(q[1], k) for q, k in zip(persons, known) if q[1] is not None and q[1] < greet.SEE_M]
+        self.pass_t = (now if self.pass_t is None else self.pass_t) if there else None
+        if not there or now - self.pass_t < 3.0 or now - self.pass_said < 60.0:
+            return
+        self.pass_said = now
+        d, k = min(there, key=lambda q: q[0])
+        self.log("Somebody %.1f m away, not greeted: %s" % (d, "greeted a few minutes ago" if k else "%.0f s since the last greeting" % (now - self.spot.last)
+                                                           if now - self.spot.last < self.spot.AGAIN_S else "too far to the side"))
+
+    def _card_watch(self, now):
+        """The card is really out and waits: he says so. Not before, not when it failed; silent without such a sound."""
+        out = self.disp is not None and (self.disp.status() or {}).get("phase") == "waiting_take"
+        if out and not self.card_out and self._bark("card"):
+            self.card_said = now
+        self.card_out = out
+
     def _meets(self, cam_snap, now):
-        why = self.spot.look(now, cam_snap.get("persons") or []) if cam_snap is not None else None
+        why = self._spot(cam_snap, now) if cam_snap is not None else None
         if why is None:
             return False
         try:
             up = -math.radians(float(self.cam.cam.pitch_deg()))
         except (AttributeError, TypeError, ValueError):
             up = 0.0
-        self.greet = greet.Greet(now, why, camera_up=up)
+        self.greeted = {n: t for n, t in self.greeted.items() if now - t < greet.Greet.RECENT_S}
+        self.greet = greet.Greet(now, why, camera_up=up, recent=tuple(self.greeted) if why == "near" else (),
+                                 first=self.faces is not None and bool(self.faces.book.people))
+        self.look_again = True
+        self.who_t, self.alone = None, True
+        self.look_out.set()
         self.colours = None
         if self.faces is not None:
             self.faces.ask()
-        self.greet_gen, self.greet_card = self.gen, None
+        self.greet_gen, self.greet_card = self.step_gen, None
         self.mood.met(now)
         self.log("Meeting somebody" + (" with a raised hand" if why == "hand" else ""))
         return True
 
     def _greet_step(self, gr, cam_snap, obs, view, pose, now):
-        near = cam_snap.get("near") if cam_snap is not None else None
+        near = self._guest(cam_snap)
         if cam_snap is not None and cam_snap.get("colours") is not None:
             self.colours = cam_snap["colours"]
+        if near is None and cam_snap is not None and cam_snap.get("only_robot") and gr.phase in ("turn", "check", "off", "look"):
+            self.log("That is a robot: no greeting")
+            self._greet_end(now)
+            self.spot.last = now - self.spot.AGAIN_S + 3.0        # a person who comes now does not have to wait
+            return "stop", gr.info, []
+        if cam_snap is not None and cam_snap.get("wears") is not None and not gr.asked and not gr.quiet:       # who comes later has not heard it; quiet: nothing was said, _known_until counts
+            gr.person = self.met.greeted(now, cam_snap["wears"], near) or gr.person
         who = self.faces.answer() if self.faces is not None else None
+        self._who_is_there(gr, who, cam_snap, now)
+        if gr.phase == "check" and who == "unclear" and self.look_again:       # while he turned he saw no face well: once more, now that he stands
+            self.look_again = False
+            self.faces.ask()
+            who = "wait"
+        if self.sit is not None:
+            self._sit_step(gr, who, cam_snap, now)
+            return None, "Looking at your face", []              # sends nothing else while he sits
+        if self._sit_down(gr, who, cam_snap, now):
+            return None, "Looking at your face", []
         talking = self.audio is not None and gr.phase == "intro" and self.audio.status().get("playing") is True
-        raw, lean, event = gr.step(now, near, who=who, card=self.greet_card, talking=talking)
+        gr.paw = self._paw_free(self._partner(cam_snap), obs)
+        was = gr.phase
+        if was == "turn" and self.faces is not None:             # those pictures are blurred: nobody is "new" because of them
+            self.faces.moves()
+        raw, lean, event = gr.step(now, near, who=who, card=self.greet_card if now - self.card_said >= gr.LOOK_S else None, talking=talking)
+        if event == "hello":
+            self.hi = now, gr.name
         if event == "decide":
             self._decide(gr, who, now)
         elif event == "intro":
             self._bark("intro")
-        elif event == "hi":
-            self._bark("hi")
-        elif event == "happy":
+        elif event == "hi" or event == "hello" and not self._hello(gr.name):
+            gr.pat = self._bark("hi") and self.said.get("hi", "").startswith("hi_pat")
+        if event == "paw":
+            self._paw(gr, now)
+        elif was == "off" and gr.phase == "look":
+            self.log("Greeting without the paw: " + (self.no_paw or "no clear look at the room"))
+        if event == "happy":
             if gr.want_card:
                 self.mood.card_taken(now)
-                self.cards.gave(now, gr.name, self.colours)
-            self._bark("hello_" + gr.name.lower() if gr.name else "happy")
+                self.cards.gave(now, self.colours)
+            self._bark("happy")
         elif event == "sorry":
-            self._bark("no")
+            self._bark("sorry")
+        elif event == "again":
+            self.log("Met %s again: no new greeting yet" % gr.name)
+            self._known_until(gr)
         elif event == "card" and not self._ask_card(gr):
             self.greet_card = False
         self._lean(lean, now)
         if not gr.active():
             self._greet_end(now)
+            if not gr.quiet:
+                self._play_start(self._partner(cam_snap), now)
         if raw == "stop" or view is None:
             return "stop", gr.info, []
         cmd, notes = check_cmd(view, pose, raw, obs.xy)
         return cmd, gr.info, notes
+
+    def _paw_free(self, near, obs):
+        """May he lift his paw to greet? Nobody and nothing right in front of it, a little room behind (he rocks back 10 cm), legs not warm."""
+        d = near[1] if near is not None else None
+        self.no_paw = ("legs warm" if self.heat.state != "ok" else "dry run" if self.args.dry_run else "lifted a moment ago" if time.monotonic() < self.paw_rest
+                       else "somebody %.1f m in front" % d if d is not None and d < greet.Greet.PAW_M else "no LiDAR" if not obs.has_lidar
+                       else "%.2f m free ahead" % obs.clear(0.0) if obs.clear(0.0) < PAW_CLEAR else "%.2f m free around" % self._room() if self._room() < PAW_ROOM else None)
+        return self.no_paw is None
+
+    def _paw(self, gr, now):
+        with self.cmd_lock:
+            if self.gen != self.greet_gen:                       # STOP came in between
+                return
+            self._level()
+            self.trick_until, self.paw_rest = now + gr.PAW_S, now + play.PAW_REST_S
+            code = self.robot.action("hello")
+        if code != 0:
+            self.trick_until = 0.0
+            self.log("The robot did not accept the wave (code %s)" % code)
+            gr.no_paw(now)
 
     @staticmethod
     def _like(a, b):
         from perception import hist_sim
         return hist_sim(a, b)
 
+    def people(self, short=False):
+        """For the app: who he knows. Never the face numbers. short: without the people and their photos, to see if anything changed."""
+        f = self.faces
+        if f is None:
+            return {"on": False, "people": [], "job": None, "rev": ""}
+        f.new.tidy()
+        out = {"on": True, "rev": f.book.rev, "new_rev": f.new.rev, "job": dict(f.job) if f.job is not None else None, "learning": f.learning()}
+        return out if short else dict(out, people=f.book.list())
+
+    def new_faces(self):
+        """People he met and does not know, with small pictures: asked for by the page Faces only, while it is open."""
+        return self.faces.new.list() if self.faces is not None else {"rev": "", "new": []}
+
+    def _people(self, body):
+        """Store (standing in front of him, or from pictures), change, remove. -> error or None. No motion."""
+        f, do = self.faces, body.get("do")
+        if f is None:
+            return "Face recognition is not set up on the robot"
+        name, new, note, call = (" ".join(str(body.get(k) or "").split()) for k in ("name", "new", "note", "call"))
+        if do == "cancel":
+            f.cancel()
+            return None
+        if do == "forget":
+            f.new.forget(str(body.get("id")))
+            return None
+        if do == "same":                                            # two new faces are one person: still nobody's name, nothing is stored
+            return f.new.merge(str(body.get("id")), str(body.get("with")))
+        if do == "remove":
+            if not f.book.delete(name):
+                return "He does not know %s" % name
+            self.greeted.pop(name, None)
+            self.scene.rename(name)
+            f.changed()
+            return None
+        if do == "join":                                            # a new face is somebody he knows: that person agreed already
+            return f.join_new(str(body.get("id")), name)
+        if do == "unlearn":
+            return f.book.unlearn(name)
+        if do == "sure":
+            return f.sure(name)
+        if do not in ("add", "edit", "upload", "name"):
+            return "Unknown request"
+        for q in (name, new) if do == "edit" else (name,):
+            if not 1 <= len(q) <= 30 or not all(c.isalnum() or c in " -'." for c in q):
+                return "A name has 1 to 30 letters"
+        if len(note) > 60:
+            return "The note is too long"
+        if len(call) > 30 or not all(c.isalnum() or c in " -'." for c in call):
+            return "How he greets somebody has up to 30 letters"
+        if do == "edit":
+            err = f.book.edit(name, new, note, call if "call" in body else None)
+            if err is None:
+                self.scene.rename(name, new)
+                f.changed()
+            return err
+        more = do in ("upload", "add") and body.get("more") is True           # of somebody he knows: that person agreed already
+        if not more and body.get("consent") is not True:
+            return "First this person has to agree in writing"
+        if do == "name":                                            # he met this person already: no camera needed, he may walk on
+            return f.name_new(str(body.get("id")), name, note, call, body.get("photo") is True)
+        if self.auto or self.track:
+            return "Press STOP first, so that he stands still"
+        if do == "upload":
+            return f.upload(name, note, call, body.get("pictures"), body.get("photo") is True, more)
+        return f.enroll(name, note, body.get("photo") is True, call, more)
+
+    # ------------------------------------------------------------ Wi-Fi page (wifi.py, dispenser.py). No motion
+    def _wifi_busy(self):
+        """While a network changes nobody can stop him from the app: he starts nothing then."""
+        if self.wifi is not None and self.wifi.busy():
+            return "He is changing his Wi-Fi. Wait until he is back"
+        return None
+
+    def _wifi_no(self):
+        """Why the networks stay as they are now, or None. Only while he stands or lies, with nothing going on."""
+        now = time.monotonic()
+        if self.robot.remote_active():
+            return "The remote is in use"
+        if self.auto or self.track or self.roam:
+            return "Press STOP first, so that he stands still and stays there"
+        if any(q is not None and q.active() for q in (self.home, self.dockrun)) or self.leaving:
+            return "He is busy with the charger. Wait or press STOP first"
+        if (any(q is not None and q.active() for q in (self.measure, self.come, self.show, self.greet, self.play, self.trick)) or self.moving
+                or now < self.busy_until or now - self.joy_t < 2.0 and any(self.joy)):
+            return "He is moving. Wait or press STOP first"
+        if self.disp is not None and self.disp.status()["phase"] != "idle":
+            return "A card is under way. Try again in a moment"
+        return self._wifi_busy()
+
+    def wifi_json(self):
+        if self.wifi is None:
+            return {"on": False}
+        return dict(self.wifi.view(), on=True, no=self._wifi_no() or "", disp=self.disp.wifi() if self.disp is not None else None)
+
+    def wifi_done(self, ok, ip):
+        """Also as a push message: his address is another one now, and the app at the old one cannot say so."""
+        self.alerts.add("wifi", "His Wi-Fi was changed. " + ("Open http://%s:%d in the same network" % (ip, self.args.port) if ip else "His address is not known yet")
+                        if ok else "The new Wi-Fi did not work out. Open More, Wi-Fi to see why" + (". His address: http://%s:%d" % (ip, self.args.port) if ip else ""), False)
+        self.alerts.over("wifi")               # nobody has to do anything about it, and the next one is news again
+
+    def _wifi(self, body):
+        """-> error or None. The body may hold a password: it goes on to one of the two workers and nowhere else."""
+        do, w, d = body.get("do"), self.wifi, self.disp
+        if w is None:
+            return "Not available here"
+        no = self._wifi_no()
+        if no:
+            return no
+        if do in ("disp_scan", "disp"):
+            if d is None:
+                return "No card dispenser is connected"
+            if do == "disp_scan":
+                return None if d.wifi_scan() else "The card dispenser is busy"
+            name, password = body.get("name"), body.get("password")
+            if not isinstance(name, str) or not 1 <= len(name.encode("utf-8", "replace")) <= 32 or "\0" in name:
+                return "The name of a network has 1 to 32 letters"
+            err = wifi.bad_password(password) if password else None
+            return err or (None if d.wifi_join(name, password or "") else "The card dispenser is busy")
+        if d is not None and (d.wifi(look=False)["job"] or {}).get("state") == "trying":
+            return "The card dispenser is changing its network. Wait until it is done"
+        if do == "scan":
+            return w.scan()
+        if do == "use":
+            return w.use(body.get("uuid"))
+        if do == "join":
+            return w.join(body.get("net"), body.get("password") or "", body.get("hidden") is True, body.get("take") is True)
+        return "Unknown request"
+
     def _decide(self, gr, who, now):
-        """New: a card and the introduction. Known: a greeting by name; a card only for a raised hand, once a day."""
-        gr.name = who[1] if isinstance(who, tuple) else None
-        had = self.cards.had(now, gr.name, self.colours)
-        wants = gr.why == "hand" or gr.name is None and getattr(self.args, "card_for_new", False)
+        """New: a card and the introduction. Known: a greeting by name and never a card, also with a raised hand."""
+        if isinstance(who, tuple):
+            gr.name = who[1]
+        if gr.name is not None:
+            self.greeted[gr.name] = now
+            self._known_until(gr)
+        had = self.cards.had(now, self.colours)
+        wants = gr.name is None and (gr.why == "hand" or getattr(self.args, "card_for_new", False))
         gr.want_card = wants and not had and self.disp is not None
-        gr.want_intro = gr.want_card and gr.name is None
-        self.log("Met " + (gr.name or "somebody new") + (" · had a card already" if wants and had else ""))
+        gone = (self.disp.status() or {}).get("gone") if gr.want_card else None
+        if isinstance(gone, float) and time.time() - gone > CARD_GONE_S:      # it would stand there for half a minute, for nothing
+            gr.want_card = False
+            self.log("No card: the dispenser has not answered for {:.0f} s".format(time.time() - gone))
+        gr.want_intro = gr.want_card
+        like = getattr(self.faces, "like", None)
+        self.log("Met " + (gr.name or {"new": "somebody new", "unclear": "somebody, face not seen well enough"}.get(who, "somebody"))
+                 + (" (likeness %.2f, %.2f is needed)" % (like, __import__("faces").SAME) if isinstance(like, float) else "") + (" · had a card already" if wants and had else ""))
+
+    def _known_until(self, gr):
+        """Somebody he knows has an own rule: greeted by name again after RECENT_S, not later."""
+        if gr.person is not None:
+            gr.person["until"] = self.greeted[gr.name] + gr.RECENT_S
 
     def _lean(self, lean, now):
         """Body pose. It waits until the robot really stands (a pose together with Move is lost)."""
@@ -1349,14 +2405,23 @@ class Controller:
             self.body_want = lean
         if self.body_want is None or self.moving or self.args.dry_run or now - self.body_t < 0.25:
             return
+        if self.body_want != (0.0, 0.0, 0.0) and getattr(self.robot.state, "error_code", None) == WALK_READY:
+            if now - self.poised_t > 2 * BALANCE_S:
+                self.poised_t = now
+                self.robot.action("balancestand")
+                return
+            if now - self.poised_t < BALANCE_S:
+                return                                           # the pose waits for it
         lean, self.body_want = self.body_want, None
         self.body_t, self.body_on = now, lean != (0.0, 0.0, 0.0)
         self.robot.body(*lean)
+        self.leaned = True
 
     def _level(self, remote=False):
         """Before it walks again."""
         if self.body_on and not remote and not self.args.dry_run:
             self.robot.body(0.0, 0.0, 0.0)
+            self.leaned = True
         self.body_on, self.body_want = False, None
 
     def _ask_card(self, gr):
@@ -1374,21 +2439,186 @@ class Controller:
             self.life.met(self.pose)
         self.life.begin(life.LINGER, now, self.mood.name)        # stays with the person for a while
         self.greet.phase = "done"
+        if self.sit is not None:                                 # cut short: _get_up when he may move again. After STOP he stays as he is
+            self.sit, self.sat = None, self.sit.phase in ("down", "look", "up")
         self.spot.met(now)
         self._level(remote)
 
+    def _hello(self, name):
+        """"Salam, ...!" -> False: no such sound (hello.py), the usual greeting then."""
+        call = self.faces.book.people.get(name, {}).get("call")
+        if not call or self.audio is None:
+            return False
+        sound = hello.key(call)
+        if sound not in self.audio.status().get("names", []) or not self.audio.play(sound):
+            return False
+        self.log("Sound: greeting by name")
+        return True
+
+    def _sounds(self):
+        """For the app: without the greetings by name."""
+        if self.audio is None:
+            return None
+        s = self.audio.status()
+        mine = lambda n: str(n).startswith("hello_")  # noqa: E731
+        return dict(s, names=[n for n in s.get("names", []) if not mine(n)], last="a greeting" if mine(s.get("last", "")) else s.get("last", ""))
+
+    # ------------------------------------------------------------ games with a visitor (play.py)
+    def _no_play(self, room):
+        """Why he does not play now, or None."""
+        soc, p, pad = getattr(self.robot, "battery", None), self.pose, self.pad.pose
+        if not self.play_set.on:
+            return "switched off"
+        if self.heat.state != "ok" or hasattr(self.robot, "temps") and self.robot.temps() is None:
+            return "legs are warm, or their temperature is not known"
+        if self.args.dry_run or not isinstance(soc, (int, float)) or soc < play.MIN_SOC or self.robot.charging() is not False:
+            return "battery"
+        free = self._beside()
+        if free < room:
+            return "not enough room (%.2f m free beside his body, %.2f needed)" % (max(free, 0.0), room)
+        if pad is not None and p is not None and p[3:4] == (self.pad.src,) and math.hypot(p[0] - pad[0], p[1] - pad[1]) < play.CHARGER_M:
+            return "beside the charger"
+        return None
+
+    def _waves(self, cam_snap, now):
+        """Somebody waves while he walks about: he waves back. Who he has not greeted yet is greeted after that."""
+        if not self.play_set.on or cam_snap is None:
+            return False
+        if not self.hail.look(now, cam_snap.get("hands")):
+            if self.hail.maybe(now):
+                self._spot(cam_snap, now)       # its clock runs on: a hand that is only raised does not wait twice
+            return False
+        met = now - self.spot.last <= self.spot.AGAIN_S
+        if now >= self.wave_rest and self._play_start(self._partner(cam_snap), now, wave=True):      # with the paw, or a wiggle while paw_rest lasts
+            self.wave_rest, self.play.met = now + play.WAVE_REST_S, met
+            if not met:
+                self.met.forget(self._guest(cam_snap))            # waves again after a while: greeted again
+            return True
+        if met:
+            self.spot.met(now)                                   # greeted a moment ago: waving on does not ask for the greeting again
+        return False
+
+    def _ask_play(self, now):
+        """Somebody says "Neo, let's play": he looks for that person. -> error or None."""
+        if not self.play_set.on:
+            return "Games are switched off in the app"
+        if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure, self.come, self.play)) or self.robot.remote_active() or now < self.busy_until:
+            return "Stop other movement first"
+        why = self._no_play(play.START_ROOM) or ("resting" if now < self.play_rest - play.REST_S + play.ASKED_REST_S else None)
+        if self.cam is None or not self._stands() or why is not None:
+            return "No game now: " + (why or "he has to stand and see people")
+        self.play_want = now + 6.0
+        self.hold_until = max(self.hold_until, now + 6.0)
+        return None
+
+    def _tilt(self, now, state, no):
+        """Called by his name he puts his head to one side while he listens. no: somebody else has him, or he lies."""
+        listens = now < self.called_until and state in ("WAITING", "STOPPED") and not no
+        if self.tilt_t is not None and (not listens or now - self.tilt_t > play.TILT_S):
+            self.tilt_t = None
+            self._level(no)
+        elif self.tilt_t is None and listens and self.tilt_for != self.called_until and self._no_play(play.ROOM) is None:
+            self.tilt_t, self.tilt_for, self.tilt_n = now, self.called_until, self.tilt_n + 1
+            self._lean(play.TILTS[self.tilt_n % 2], now)
+        elif self.tilt_t is not None:
+            self._lean(None, now)
+
+    def _play_start(self, person, now, wave=False, asked=False):
+        """-> True when a game begins. person: (angle, distance) of who is in front."""
+        if not self.play_set.on:
+            return False
+        a, d = person if person is not None else (0., None)
+        only = wave and (now - self.spot.last > self.spot.AGAIN_S or now < self.play_rest or d is None or d > play.FAR_M)
+        why = (self._no_play(play.START_ROOM) or ("resting" if now < self.play_rest and not wave and not asked else None)
+               or ("legs are warm" if self.heat.over is not None and self.heat.over > -play.COOLER else None)
+               or ("nobody in the right place" if d is None or not (play.PAW_M if wave else play.NEAR_M) <= d <= (play.PAW_FAR_M if wave else play.FAR_M) or abs(a) > play.ASIDE else None))
+        if why is not None:
+            if not asked:                                        # there it is tried again ten times a second
+                self.log("No game: " + why)
+            return False
+        if asked:
+            self.play_want, self.hold_until = -1e9, now
+        try:
+            up = -math.radians(float(self.cam.cam.pitch_deg()))
+        except (AttributeError, TypeError, ValueError):
+            up = 0.0
+        self.mood.excite("play")
+        self.play, self.play_gen = play.Play(now, up, wave=None if not wave else "only" if only else "play", paw=now >= self.paw_rest and self._room() >= DANCE_ROOM), self.step_gen
+        self.play_temp = self._thigh()
+        self.log("Waving back" if wave else "Playing with a visitor")
+        return True
+
+    def _thigh(self):
+        t = self.robot.temps() if hasattr(self.robot, "temps") else None
+        return t[1] if isinstance(t, (list, tuple)) and len(t) >= 12 else None      # front right thigh: gets hot first
+
+    def _play_step(self, pl, cam_snap, gen, now):
+        snap = cam_snap or {}
+        pl.paw = pl.paw and self._room() >= DANCE_ROOM
+        person = self._partner(cam_snap)
+        for kind, what in pl.step(now, person, snap.get("hands") if person is not None else None):      # the arms of a robot are no game
+            if self.gen != gen:
+                return
+            if kind == "say":
+                self._play_say(what)
+            elif kind == "do":
+                with self.cmd_lock:
+                    if self.gen != gen or self.args.dry_run:
+                        return
+                    self._level()
+                    self.paw_rest, self.trick_until = now + play.PAW_REST_S, pl.until + 0.5
+                    code = self.robot.action(what)
+                if code != 0:
+                    self.trick_until = 0.0
+                    self.log("The robot did not accept '%s' (code %s)" % (what, code))
+                    pl.skip(now)
+            elif kind == "body":
+                if max(abs(what[0]), abs(what[1])) > 0.25:
+                    self.trick_until = max(self.trick_until, now + pl.HOLD_S + 0.5)      # leaning that far the LiDAR sees the floor as a wall
+                self._lean(what, now)
+        self._lean(None, now)
+        if not pl.active():
+            self._play_end(now, pl.why)
+
+    def _play_say(self, kind):
+        """Silent as long as there is no such sound."""
+        names = self.audio.status().get("names", []) if self.audio is not None else []
+        kind = next((k for k in (kind, play.INSTEAD.get(kind)) if k and any(n.startswith(k) for n in names)), None)
+        if kind is not None:
+            self._bark(kind)
+
+    def _play_end(self, now, why, remote=False):
+        pl, t = self.play, self._thigh()
+        pl.phase = "over"
+        self.hail.clear()
+        if not pl.short:
+            self.play_rest = now + play.REST_S
+        if not pl.short or pl.met:                               # only waved back to somebody new: who is greeted now
+            self.spot.met(now)
+        if pl.trick and why not in ("remote", "joystick", "STOP", "hot"):
+            with self.lock:                                      # called in the middle of a trick: first the paw comes down
+                self.busy_until, self.busy_name = max(self.busy_until, pl.until), "Hello"
+        else:
+            self.trick_until = min(self.trick_until, now + 0.8)
+        self.life.begin(life.LINGER, now, self.mood.name)
+        self._level(remote)
+        self.log("Game over after %.0f s: %s (%s)%s" % (now - pl.began, why, pl.saw(), ", front right thigh %s -> %s deg C" % (self.play_temp, t) if t is not None else ""))
+
     # ------------------------------------------------------------ Neo: voice commands
     def _bark(self, kind):
-        """A sound from the bank whose name starts with `kind`, else any bark. No sound is no error."""
-        names = self.audio.status().get("names", []) if self.audio is not None else []
+        """A sound from the bank whose name starts with `kind`, else any bark. No sound is no error. -> True when it plays."""
+        minute = self.work.clock()
+        names = [n for n in self.audio.status().get("names", []) if moods.in_time(n, minute)] if self.audio is not None else []
         pick = ([n for n in names if getattr(self.args, "moods", False) and n.startswith(kind + "_" + self.mood.name)]
                 or [n for n in names if n.lower().startswith(kind)] or [n for n in names if n.startswith("bark")])
-        if kind in ("party", "intro") and not any(n.startswith(kind) for n in names):
-            return                                       # no music, no introduction: a bark in its place would be odd
-        if kind.startswith("hello_") and not any(n.lower().startswith(kind) for n in names):
-            kind = "happy"
+        if kind in ("party", "intro", "sit", "idle", "curious", "card") and not any(n.startswith(kind) for n in names):
+            return False                                 # no music, no introduction, a quiet habit: a bark in its place would be odd
         if pick:
-            self.audio.play(random.choice(pick))
+            name = self.said[kind] = random.choice([n for n in pick if n != self.said.get(kind)] or pick)
+            ok = self.audio.play(name)
+            self.log("Sound: " + name if ok else "Sound NOT played: " + name)
+            return bool(ok)
+        return False
 
     def talk(self, audio):
         """A recording from the "hold to talk" button (WAV, 16 kHz, mono): always meant for Neo, the name is not needed."""
@@ -1416,8 +2646,12 @@ class Controller:
         out = {"ok": True, "command": cmd, "to_me": to_me}
         if not to_me:
             return out
-        self.heard = (text if isinstance(text, str) else text[0])[:80]
-        self.log("Heard: " + self.heard + (" -> " + cmd if cmd else ""))
+        if not called and getattr(self.cam, "kinds", None) is not None:      # not the button in the app: whoever calls him is a person
+            self.cam.kinds.name_heard(time.time())
+        if cmd:
+            self.mood.excite("called")
+        self.heard = (text if isinstance(text, str) else text[0])[:80] if cmd else ""       # only commands are kept, never what else people say
+        self.log("Heard: " + self.heard + " -> " + cmd if cmd else "Heard my name, listening")
         if cmd is None:
             self.called_until = now + neo.LISTEN_S
             self.hold_until = max(self.hold_until, now + neo.LISTEN_S)       # stands still and listens
@@ -1426,6 +2660,11 @@ class Controller:
         self.called_until = 0.0
         if cmd == "speak":
             self._bark("bark")
+            return out
+        if self._too_hot() and cmd not in ("stop", "card", "sit", "speak"):
+            self.log("Cannot do that: " + self._too_hot())
+            self._bark("no")
+            out.update(ok=False, error=self._too_hot())
             return out
         if self.rest is not None and cmd not in ("stop", "card"):
             self._bark("yes")                                    # it gets up first, then does it
@@ -1450,15 +2689,19 @@ class Controller:
         return err
 
     def _start_come(self, bearing, now):
+        if self._wifi_busy() or self._tricking() or self.sat:
+            return self._wifi_busy() or (TRICKING if self._tricking() else SITTING)
         if self.cam is None or not self.cam.can_track():
-            return "I cannot see people: no camera or no pose model"
+            return "His camera is off, so he cannot find you"
+        if self._too_hot():
+            return self._too_hot()
         if any(q is not None and q.active() for q in (self.home, self.dockrun, self.measure)):
             return "Busy with the charger"
         if self.robot.remote_active() or now < self.busy_until:
             return "Stop other movement first"
         st = self.robot.state
         if st is None or not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES:
-            return "Stand the robot up first"
+            return "He is lying down. Stand him up first"
         self.cam.set_seek(True)
         with self.cmd_lock:
             with self.lock:
@@ -1482,6 +2725,8 @@ class Controller:
         else:
             raw = cm.step(now, self.robot.yaw(), cam_snap.get("near"), speed, pose if mapped else None)
         if not cm.active():
+            if cm.phase == "done":
+                self.met.forget(self._guest(cam_snap))            # who calls him is greeted again
             self._come_end(cm.result, ok=cm.phase == "done")
         if raw == "stop":
             return raw, cm.info, []
@@ -1540,7 +2785,7 @@ class Controller:
             return "Not ready: position, remote or another action"
         st = self.robot.state
         if st is None or not st.body_height >= 0.2 or self._sport_mode() in LYING_MODES:
-            return "Stand the robot up first"
+            return "He is lying down. Stand him up first"
         with self.cmd_lock:
             with self.lock:
                 self.auto = self.track = False
@@ -1597,6 +2842,9 @@ class Controller:
         charging = self.robot.charging()
         notes = []
         if dr.phase in ("lie", "getup"):
+            if isinstance(dr, undock.Undock) and (not obs.has_lidar or self.robot.age(self.robot._cloud_t) > 0.5
+                                                  or self.robot.age(self.robot.lidar_pose_t) > 0.5):
+                pose = None                               # the LiDAR was off on the charger: it waits, never backs out on an old picture
             cmd, act, info = dr.step(now, None, None, charging, pose=pose, view=view)
         elif not obs.has_lidar or self.robot.age(self.robot._cloud_t) > 0.5:
             if self.dock_blind is None:
@@ -1731,7 +2979,22 @@ class Controller:
         self.heartbeat = now
         if (path in ("/api/auto", "/api/track") and body.get("on")) or path == "/api/action":
             if (self.dockrun is not None and self.dockrun.active()) or (self.home is not None and self.home.active()):
-                return {"ok": False, "error": "Abort docking first"}
+                return {"ok": False, "error": "He is busy with the charger. Cancel that first"}
+        what = str(body.get("name", "")) if path == "/api/action" else ""
+        if self._wifi_busy() and (path in ("/api/undock", "/api/party", "/api/gesture", "/api/card") or path == "/api/tricks" and body.get("try") or path == "/api/joy" and any(body.get(k) for k in ("vx", "vy", "wz")) or path == "/api/action" and what != "sit"
+                                  or path in ("/api/auto", "/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on") or path == "/api/play" and body.get("now")):
+            return {"ok": False, "error": self._wifi_busy()}
+        if self._tricking() and (path in ("/api/undock", "/api/party", "/api/gesture", "/api/action") or path in ("/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on")
+                                 or path == "/api/play" and body.get("now")):       # the joystick ends the trick, STOP and the remote too
+            return {"ok": False, "error": TRICKING}
+        if self.sat and (path in ("/api/undock", "/api/party", "/api/gesture") or path in ("/api/home", "/api/dock", "/api/measure") and body.get("on") or path == "/api/play" and body.get("now")
+                         or path == "/api/tricks" and body.get("try")):
+            return {"ok": False, "error": SITTING}
+        if self.heat.state != "ok" and (path == "/api/gesture" or path == "/api/party" and body.get("on") is not False or what in TRICKS):
+            return {"ok": False, "error": self._too_hot() or "His legs are warm: no tricks until they cool down"}
+        if self._too_hot() and (what not in ("", "sit") or path == "/api/undock"
+                                or path in ("/api/auto", "/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on")):
+            return {"ok": False, "error": self._too_hot()}
         if path == "/api/joy":
             try:
                 j = tuple(clip(float(body.get(k, 0.0)), -1.0, 1.0) for k in ("vx", "vy", "wz"))
@@ -1747,18 +3010,28 @@ class Controller:
                 changed = self.auto != on
                 self.auto = self.roam = on
                 self.stay = self.stay and not on
+                (self.work.asked if on else self.work.pause)()
                 if not on:
                     self.gen += 1
+                    self.play_want = -1e9
             if not on:
                 with self.cmd_lock:
                     self._send_stop()
             if changed:
                 self.log("Wandering " + ("ON" if on else "OFF") + " (web panel)")
+        elif path == "/api/work":
+            was = self.work.set["mode"]
+            try:
+                self.work.change(body)
+            except (ValueError, TypeError, OSError) as e:
+                return {"ok": False, "error": str(e)}
+            if was != "manual" and self.work.set["mode"] == "manual" and self.roam:            # from now on only when somebody asks him to
+                return self.api("/api/auto", {"on": False})
+            self.log("Work: %(mode)s, %(from)s to %(to)s" % self.work.set)
         elif path == "/api/track":
             on = bool(body.get("on"))
             if on and (self.cam is None or not self.cam.can_track()):
-                return {"ok": False, "error": "Cannot follow: " + (
-                    "no camera" if self.cam is None else "pose model not loaded")}
+                return {"ok": False, "error": "His camera is off, so he cannot follow" if self.cam is None else "He cannot recognise people now, so he cannot follow"}
             if on:
                 with self.lock:
                     was_auto, self.auto = self.auto, False
@@ -1774,12 +3047,16 @@ class Controller:
             self._set_track(False, None)
             with self.lock:
                 self.auto = self.roam = self.leaving = False
+                self.play_want, self.called_until = -1e9, 0.0
+                self.work.pause()
                 self.joy, self.joy_t = (0.0, 0.0, 0.0), 0.0
                 self.gen += 1
             with self.cmd_lock:
                 self._send_stop(force=True)
             self._home_cancel("STOP")
             self._dock_abort("STOP")
+            if self.audio is not None:
+                self.audio.stop()                                    # music, a long sentence
             self.log("STOP - wandering off")
         elif path == "/api/speed":
             with self.lock:
@@ -1791,6 +3068,24 @@ class Controller:
             with self.lock:
                 self.guard = bool(body.get("on"))
             self.log("Obstacle guard for manual driving " + ("ON" if self.guard else "OFF"))
+        elif path == "/api/play" and body.get("now"):
+            err = self._ask_play(now)
+            if err:
+                return {"ok": False, "error": err}
+        elif path == "/api/play":
+            self.play_set.set(body.get("on") is True)
+            self.log("Games with visitors " + ("ON" if self.play_set.on else "OFF"))
+        elif path == "/api/tricks":
+            if body.get("try"):
+                err = self._try_trick(str(body["try"]))
+                if err:
+                    return {"ok": False, "error": err}
+            else:
+                new = {n: body[n] is True for n in tricks.Switches.NAMES if n in body}
+                if any(v and n in tricks.GROUPS and not self.trick_set.may(n) for n, v in new.items()):
+                    return {"ok": False, "error": "Try it once first, next to him with the remote"}
+                self.trick_set.save(**new)
+                self.log("Tricks: " + (", ".join("%s %s" % (n, "ON" if v else "OFF") for n, v in new.items()) or "nothing changed"))
         elif path == "/api/wall":
             if body.get("undo"):
                 if not self.walls.undo():
@@ -1818,6 +3113,7 @@ class Controller:
                     return {"ok": False, "error": err}
                 self.dock_alone = True
                 self.stay = True
+                self.work.parked()
             else:
                 self._home_cancel("panel")
                 self._dock_abort("panel")
@@ -1834,6 +3130,7 @@ class Controller:
                 err = self._go_home()
                 if err is None or self.robot.charging() is True:
                     self.stay = True
+                    self.work.parked()
                 if err:
                     return {"ok": False, "error": err}
             else:
@@ -1853,13 +3150,31 @@ class Controller:
             if not self.disp.give_card("panel"):
                 return {"ok": False, "error": "The card dispenser is busy"}
             self.log("Card requested (web panel)")
+        elif path == "/api/people":
+            err = self._people(body)
+            if err:
+                return {"ok": False, "error": err}
+        elif path == "/api/wifi":
+            err = self._wifi(body)
+            if err:
+                return {"ok": False, "error": err}
         elif path == "/api/push":
             if self.alerts.push is None or not self.alerts.push.key:
                 return {"ok": False, "error": "Push messages are not set up on the robot"}
+            if body.get("test"):
+                if not self.alerts.push.test():
+                    return {"ok": False, "error": "No phone gets alerts yet"}
+                return {"ok": True}
             if not self.alerts.push.add(body):
                 return {"ok": False, "error": "Not a push address"}
         elif path == "/api/party":
-            err = self._start_party()
+            if body.get("on") is False:
+                return {"ok": False, "error": "STOP ends it"}
+            err = self._start_party(str(body.get("mode", "classic")))
+            if err:
+                return {"ok": False, "error": err}
+        elif path == "/api/gesture":
+            err = self._start_gesture(str(body.get("name", "")))
             if err:
                 return {"ok": False, "error": err}
         elif path == "/api/voice":
@@ -1897,15 +3212,16 @@ class Controller:
             return "Unknown action: " + name
         if self.robot.remote_active():
             return "The remote is in use"
+        if self.sat and name not in ("stand", "sit"):
+            return SITTING
+        self.sat = False
         label, dur, disable_auto = ACTIONS[name]
-        if name in ("heart", "dance", "hello", "stretch"):
+        if name in TRICKS:
             st = self.robot.state
             if st is not None and not st.body_height >= 0.2:
-                return "Stand the robot up first"
-        if name == "dance":
-            v, p = self.view, self.pose
-            if v is None or p is None or float(v.dist_at(np.array(p[0]), np.array(p[1]))) < DANCE_ROOM:
-                return "Not enough room to dance here"
+                return "He is lying down. Stand him up first"
+        if name in ROOMY and self._room() < moods.READY_ROOM:
+            return "Not enough room here. He needs %.1f m free all around him" % moods.READY_ROOM
         if self.args.dry_run:
             self.log("[dry-run] not sent: " + label)
             return "DRY-RUN: nothing is sent to the robot"
@@ -1919,12 +3235,14 @@ class Controller:
         if disable_auto:
             self._set_track(False, None)
         with self.cmd_lock:
+            self._level()                                        # called while he leans: a trick starts from standing straight
             self._send_stop(force=True)
             if name in TRICKS:
                 self.trick_until = time.monotonic() + dur
             if name == "stand":
                 code = self.robot.action("recovery")
             elif name == "sit":
+                self.down_t = time.monotonic()
                 code = self.robot.action("standdown")
             elif name == "hello":
                 code = self.robot.action("hello")
@@ -1952,14 +3270,18 @@ class Controller:
 PHONE = {              # the phone app: only these files are served
     "/": ("phone/index.html", "text/html; charset=utf-8"), "/index.html": ("phone/index.html", "text/html; charset=utf-8"),
     "/classic": ("wander_ui.html", "text/html; charset=utf-8"),
+    "/setup": ("phone/setup.html", "text/html; charset=utf-8"), "/login": ("phone/login.html", "text/html; charset=utf-8"),
     "/app.css": ("phone/app.css", "text/css; charset=utf-8"), "/app.js": ("phone/app.js", "text/javascript; charset=utf-8"),
     "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("phone/manifest.webmanifest", "application/manifest+json"),
-    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"), "/human.bin": ("phone/human.bin", "application/octet-stream"),
+    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three", "faces", "wifi", "figure")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"), "/human.bin": ("phone/human.bin", "application/octet-stream"),
     **{"/%s.webp" % n: ("phone/%s.webp" % n, "image/webp") for n in ("logo", "scene", "neo-stand")},
     "/font-latin.woff2": ("phone/font-latin.woff2", "font/woff2"), "/font-latin-ext.woff2": ("phone/font-latin-ext.woff2", "font/woff2"),
     **{"/icon-%s.png" % n: ("phone/icon-%s.png" % n, "image/png") for n in ("180", "192", "512", "maskable")},
 }
+
+
+MOST = {"/api/talk": 4_000_000, "/api/people": 12_200_000}       # bytes in one request: a recording; 6 pictures of 1.5 MB as base64
 
 
 class TLSServer(ThreadingHTTPServer):
@@ -1981,8 +3303,14 @@ def serve(ctl, port, tls=None):
         def log_message(self, *a):
             pass
 
-        def _send(self, code, ctype, data):
+        def _inside(self):
+            """Logged in, or a program on Neo himself (ears.py). ctl.login is None only in tests and simulations."""
+            return ctl.login is None or self.client_address[0] == "127.0.0.1" or ctl.login.inside(self.headers.get("Cookie"))
+
+        def _send(self, code, ctype, data, cookie=None):
             self.send_response(code)
+            if cookie is not None:
+                self.send_header("Set-Cookie", login.cookie(cookie))
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -1991,28 +3319,61 @@ def serve(ctl, port, tls=None):
 
         def do_GET(self):
             file = PHONE.get(self.path.split("?")[0])
-            if file is not None:
+            if self.path.split("?")[0] == "/classic" and not self._inside():      # the old panel has no login page of its own
+                self.send_response(302)
+                self.send_header("Location", "/login")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            elif file is not None:                                  # the app's own files: nothing private in them
                 with open(os.path.join(HERE, file[0]), "rb") as f:
                     self._send(200, file[1], f.read())
+            elif self.path == "/neo-ca.crt" and tls is not None:            # public: what a phone has to trust, see make_cert.sh
+                try:
+                    with open(os.path.join(os.path.dirname(tls[0]), "neo-ca.crt"), "rb") as f:
+                        self._send(200, "application/x-x509-ca-cert", f.read())
+                except OSError:
+                    self._send(404, "text/plain", b"Run ./make_cert.sh on the robot first")
+            elif self.path == "/api/login":
+                self._send(200, "application/json", json.dumps({"set": ctl.login is None or ctl.login.is_set(), "in": self._inside()}).encode())
+            elif not self._inside():                                # everything below: cameras, map, names, status
+                self._send(401, "application/json", b'{"ok": false, "error": "Please log in", "login": true}')
             elif self.path in ("/api/status", "/api/status?panel=1"):      # ?panel=1: panels opened before 2026-12-22
                 self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
             elif self.path == "/api/status?app=1":        # the phone, 4-5 times a second: without what only the old panel draws (76 of 80 KB)
                 d = ctl.api("/api/status", {})
                 d = dict(d, status={k: v for k, v in (d.get("status") or {}).items() if k not in ("grid", "pts", "cpts")})
                 self._send(200, "application/json", json.dumps(d).encode())
+            elif self.path in ("/api/people", "/api/people?short=1"):              # names are not in the status, that everybody asks for all the time
+                self._send(200, "application/json", json.dumps(ctl.people(self.path.endswith("=1"))).encode())
+            elif self.path == "/api/wifi":
+                self._send(200, "application/json", json.dumps(ctl.wifi_json()).encode())
+            elif self.path == "/api/people/new":
+                self._send(200, "application/json", json.dumps(ctl.new_faces()).encode())
+            elif self.path.startswith("/api/figure?"):              # the likeness of somebody he knows: like the photos, and only while that person is stored
+                data = ctl.figure(parse_qs(self.path.partition("?")[2]).get("of", [""])[0])
+                if data is None:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                for k, v in (("Content-Type", "application/octet-stream"), ("Content-Encoding", "gzip"), ("Content-Length", str(len(data))), ("Cache-Control", "no-store")):
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(data)
             elif self.path.startswith("/api/map.png"):
                 self._send(200, "image/png", ctl.map_png())
             elif self.path.startswith("/api/scene.json"):
                 q = parse_qs(self.path.partition("?")[2])
                 have = q.get("have", ["0"])[0]
                 self._send(200, "application/json", json.dumps(ctl.scene_json(int(have) if have.isdigit() else 0, "me" in q)).encode())
-            elif self.path.startswith("/front") and not getattr(ctl.args, "sim", False):
+            elif self.path.startswith("/api/view.json"):
+                self._send(200, "application/json", json.dumps(ctl.view_json("wide" in self.path)).encode())
+            elif self.path.startswith(("/front", "/both")) and not getattr(ctl.args, "sim", False):
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 try:
-                    for j in ctl.front_frames():
+                    for j in ctl.both_frames("wide" in self.path) if self.path.startswith("/both") else ctl.front_frames():
                         self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                                          + str(len(j)).encode() + b"\r\n\r\n" + j + b"\r\n")
                 except (BrokenPipeError, ConnectionResetError, OSError):
@@ -2039,7 +3400,11 @@ def serve(ctl, port, tls=None):
                 self.close_connection = True      # some other web page open on that phone tries to drive the robot
                 self.send_error(403)
                 return
-            if not 0 <= n <= (4_000_000 if self.path == "/api/talk" else 100_000):
+            if self.path not in ("/api/login", "/api/stop") and not self._inside():       # STOP works for everybody
+                self.close_connection = True      # what was sent is not read
+                self._send(401, "application/json", b'{"ok": false, "error": "Please log in", "login": true}')
+                return
+            if not 0 <= n <= (4000 if self.path == "/api/login" else MOST.get(self.path, 100_000)):
                 self.close_connection = True
                 self.send_error(413)
                 return
@@ -2056,6 +3421,18 @@ def serve(ctl, port, tls=None):
                     body = {}
             except ValueError:
                 body = {}
+            if self.path == "/api/login":
+                res, token = ctl.login.ask(body, self.client_address[0], self.headers.get("Cookie")) if ctl.login is not None else ({"ok": True}, None)
+                self._send(200, "application/json", json.dumps(res).encode(), token)
+                return
+            if self.path == "/api/stop":            # he stops first. Only then, whoever is not logged in is told nothing about him
+                res = ctl.api("/api/stop", {})
+                try:
+                    inside = self._inside()
+                except Exception:  # noqa: BLE001  a damaged login must not get in the way of STOP
+                    inside = False
+                self._send(200, "application/json", json.dumps(res if inside else {"ok": bool(res.get("ok"))}).encode())
+                return
             try:
                 res = ctl.api(self.path, body)
             except (TypeError, ValueError) as e:
@@ -2105,7 +3482,7 @@ def main():
     ap.add_argument("--rate", type=float, default=10.0, help="control rate, Hz")
     ap.add_argument("--no-camera", action="store_true", help="do not open the RealSense camera (no following)")
     ap.add_argument("--no-cam-obstacles", action="store_true", help="do not use camera points as obstacles")
-    ap.add_argument("--objects", default=os.path.join(HERE, "models", "yolov8n.engine"), help="object model for the names in the app (.engine or .onnx); optional")
+    ap.add_argument("--objects", default=os.path.join(HERE, "models", "objects.engine"), help="object model for the names in the app, made by get_objects.sh; optional")
     ap.add_argument("--model", default=os.path.join(HERE, "models", "yolov8n-pose.engine"),
                     help="YOLOv8-pose model (.engine on the Jetson, .onnx on a PC)")
     ap.add_argument("--follow-dist", type=float, default=1.5, help="distance kept to the person while following, m")
@@ -2115,10 +3492,11 @@ def main():
     ap.add_argument("--cam-x", type=float, default=0.30, help="how far the camera is ahead of the body centre, m")
     ap.add_argument("--volume", type=int, default=None,
                     help="Go2 speaker volume 0-10, only at the start (the robot beeps when it changes); untouched if not given")
+    ap.add_argument("--motor-hot", type=float, default=heat.HOT, help="leg motors, deg C: it lies down to cool (hips 8 more)")
     ap.add_argument("--undock-soc", type=int, default=UNDOCK_SOC, help="leave the charger at this battery level, %%")
     ap.add_argument("--lidar-on-charging", action="store_true", help="leave the LiDAR on while charging (default: off below 85%%)")
     ap.add_argument("--greet", action="store_true",
-                    help="while wandering: greet people, give a card to who raises a hand (off by default)")
+                    help="while wandering: greet people, give a card to strangers who raise a hand (off by default)")
     ap.add_argument("--stt", default="http://127.0.0.1:8769", help="speech-to-text (GigaAM, started by run_ears.sh), for hold to talk in the app")
     ap.add_argument("--card-for-new", action="store_true", help="with --greet: new people get a card without raising a hand")
     ap.add_argument("--faces", action="store_true", help="with --greet: recognise people stored with faces.py")
@@ -2142,23 +3520,33 @@ def main():
     ctl = Controller(args, robot)
     if not args.sim:
         ctl.box = blackbox.BlackBox(os.path.join(HERE, "logs"))          # read-only, own thread
+    if not args.sim and not args.dry_run:
+        import lights
+        ctl.lights = lights.Lights(log=ctl.log)          # light only, own thread
     if not args.no_audio:
         # audio only, own thread; --dry-run still plays sound (it only blocks motion), --sim does not touch DDS
         from audio_player import AudioPlayer
         ctl.audio = AudioPlayer(args.iface, os.path.join(HERE, "sounds"), args.volume,
                                 log=ctl.log, dry_run=args.sim).start()
     if not args.sim:
+        ctl.login = login.Login(log=ctl.log)
+        ctl.log("Login: " + ("needed for the app" if ctl.login.is_set() else "NO PASSWORD YET. Open the app and choose one"))
         ctl.links = alerts.Links(args.stt, ctl.log)
     ctl.alerts = alerts.Alerts(None if args.sim else alerts.Push(log=ctl.log), ctl.log)
-    if args.faces and not args.sim:
-        from faces import FaceID
-        from sight import FaceEyes
-        ctl.faces = FaceID(ctl.log, camera=FaceEyes(ctl.cam.cam, ctl.cam.front) if ctl.cam is not None else None)
+    if args.faces and not args.sim and ctl.cam is not None:
+        from faces import Eyes, FaceID
+        ctl.faces = FaceID(ctl.log, camera=Eyes(ctl.cam))
         ctl.log("Faces: {} people known".format(len(ctl.faces.book.people)))
+        if ctl.audio is not None:
+            hellos = hello.Hellos(os.path.join(HERE, "faces", "hello"), ctl.audio, ctl.log)
+            ctl.faces.changed = lambda: hellos.want([p["call"] for p in ctl.faces.book.list()])
+            ctl.faces.changed()
     if not args.no_dispenser and not args.sim:
         # Wi-Fi only, own thread; --dry-run blocks robot motion, NOT the dispenser
         from dispenser import Dispenser
         ctl.disp = Dispenser(args.dispenser_host, log=ctl.log).start()
+    if not args.sim:
+        ctl.wifi = wifi.Wifi(ctl.log, ctl.disp, ctl.wifi_done, args.port).start()              # looks only while its page is open
     # pkill/systemd send SIGTERM: turned into KeyboardInterrupt so that StopMove goes out in the finally block
     # (otherwise the robot is left with the last Move command)
     def _on_term(*_):

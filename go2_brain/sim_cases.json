@@ -1,5 +1,5 @@
 {
- "next_seed": 6001100,
+ "next_seed": 6003300,
  "cases": [
   {
    "seed": 50084,
@@ -270,6 +270,131 @@
    "seed": 6001075,
    "kind": "nasty",
    "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6001266,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6001267,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6001277,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6001316,
+   "kind": "restart",
+   "note": "old map not found"
+  },
+  {
+   "seed": 6001422,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6001424,
+   "kind": "nasty",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6001455,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6001719,
+   "kind": "nasty",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6001771,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6001865,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6001922,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6001974,
+   "kind": "nasty",
+   "note": "timeout in explore/-"
+  },
+  {
+   "seed": 6002118,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6002168,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002201,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002207,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002264,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002457,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6002670,
+   "kind": "nasty",
+   "note": "timeout in -/-"
+  },
+  {
+   "seed": 6002722,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002919,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002994,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002934,
+   "kind": "nasty",
+   "note": "Tag 0 not found"
+  },
+  {
+   "seed": 6002832,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002874,
+   "kind": "nasty",
+   "note": "timeout in go/-"
   }
  ]
 }

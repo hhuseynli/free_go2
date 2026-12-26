@@ -13,7 +13,8 @@ import time
 import cv2
 import numpy as np
 
-from sight import FrontEye, View, front_place, merge, shift
+import gestures
+from sight import FrontEye, View, from_here, front_place, one, pairs, points_there, shift, step_between
 from nav import OBS_MAX_H, OBS_MIN_H, ROBOT_HALF_LEN, ROBOT_HALF_W
 
 SKELETON = [(5, 7), (7, 9), (6, 8), (8, 10), (5, 6), (5, 11), (6, 12), (11, 12),
@@ -98,14 +99,23 @@ class SimCamera(View):
 
 
 class CameraWorker:
+    face_until = -1e9
+    study_q = None                 # an uploaded picture waiting for the detector
+    watch_t = -1e9
     STALE = 0.5   # s: camera results older than this are not used
+    kinds = None  # robots.Kinds: who is a person and who a robot. None: everybody is a person
+    was = staticmethod(lambda t: None)
+    _front_judged = 0.0
+    last_seen, last_front = None, None        # newest look of each camera for the app: {"t", "list"}. It asks less often than the pictures come
 
-    def __init__(self, args, log, sim=False, scan=lambda: None, stand=lambda: (0.0, None), busy=lambda: False):
-        """scan(): LiDAR obstacles now, robot coordinates. stand(): (nose up in rad, height of the front camera or None). busy(): docking."""
+    def __init__(self, args, log, sim=False, scan=lambda: None, stand=lambda: (0.0, None), busy=lambda: False, was=lambda t: None):
+        """scan(): LiDAR obstacles now, robot coordinates. stand(): (nose up in rad, height of the front camera or None). busy(): docking.
+        was(time.time()): where he stood then, on the map."""
+        self.was = was
         self.log, self.scan, self.stand = log, scan, stand
         self.cam_x = getattr(args, "cam_x", 0.30)
         self.front = None if sim or getattr(args, "no_front_camera", False) else FrontEye(log, busy=busy)
-        self.front_t, self.front_people = 0.0, []       # [(direction, distance, hands up, colours)] of the newest front picture
+        self.front_t, self.front_people = 0.0, []       # [(direction, distance, hands up, colours, gestures.read, mark)] of the newest front picture
         self.lock = threading.Lock()
         self.cam = None
         self.detector = None
@@ -116,6 +126,8 @@ class CameraWorker:
         self._watched = 0.0
         self.seek, self._near_box = False, None      # "come here": the nearest person, hand raised or not
         self.snap = None
+        self.faces = {}                # newest face of each camera for faces.py: "top" or "front" -> (time.time(), 112 x 112 picture, pixels between the eyes)
+        self.study_lock = threading.Lock()
         self.viewers = 0
         self.jpeg, self.jpeg_n = None, 0
         self.jcond = threading.Condition()
@@ -157,6 +169,48 @@ class CameraWorker:
 
     def watch(self, seconds=3.0):
         self.watch_t = time.monotonic() + seconds
+
+    def want_face(self, seconds=1.0):
+        self.face_until = time.monotonic() + seconds
+        self.watch_t = max(self.watch_t, self.face_until)        # both cameras look for people, also while he does nothing
+
+    def study(self, img, wait=6.0):
+        """The face in an uploaded picture -> (face, "") or (None, why). Called from other threads: the detector may only run in the camera thread."""
+        if self.cam is None or self.detector is None:
+            raise RuntimeError("The camera or its model is not running")
+        with self.study_lock:                                     # one at a time
+            job = self.study_q = dict(img=img, done=threading.Event())
+            if not job["done"].wait(wait):
+                self.study_q = None
+                raise RuntimeError("The camera does not answer")
+        if "error" in job:
+            raise RuntimeError("The picture could not be searched")
+        return job["res"]
+
+    def _study(self):
+        """In the camera thread, one picture between two camera pictures."""
+        job, self.study_q = self.study_q, None
+        if job is None:
+            return
+        try:
+            from faces import only_face
+            job["res"] = only_face(job["img"], self.detector)
+        except Exception as e:  # noqa: BLE001
+            job["error"] = e
+            self.log("Faces: {!r}".format(e))
+        job["done"].set()
+
+    def _keep_face(self, img, people, t, cam="top"):
+        if people and time.monotonic() < self.face_until:
+            from faces import find
+            try:
+                face, eyes = find(img, [p for p in people if is_body(p)], self.detector, size=True)
+            except Exception as e:  # noqa: BLE001  names are a nicety: finding people must go on
+                self.face_until = -1e9
+                self.log("Faces: {!r}".format(e))
+                return
+            if face is not None:
+                self.faces[cam] = (t, face, eyes)
 
     def _nearest(self, people):
         """The biggest person in the picture; once chosen, stay with that one."""
@@ -235,6 +289,7 @@ class CameraWorker:
         told, started = False, time.time()
         while self.running:
             try:
+                self._study()
                 color, depth, t = self.cam.latest()
                 if color is None or t == last_t:
                     time.sleep(0.005)
@@ -275,29 +330,46 @@ class CameraWorker:
             self.det_ms = 0.8 * self.det_ms + 0.2 * (time.time() - t1) * 1000
             if tracking:
                 target = self.tracker.update(people, color, time.time())
-        near = self._nearest([p for p in people if is_body(p)]) if seek else None
-        colours = None
+        bodies = [p for p in people if is_body(p)]
+        near = self._nearest(bodies) if seek else None
+        k = next((i for i, p in enumerate(bodies) if p is near), None)
+        colours, top, arms = None, [], []
         if near is not None:
             from perception import torso_hist
             colours = torso_hist(color, near["box"])
-            near = place(cam, depth, near)
-        persons = []
-        if seek:
-            from perception import hands_up
-            persons = [place(cam, depth, p) + (hands_up(p["kp"], p["box"]),) for p in people if is_body(p)]
-        seen = None                    # for the app only (scene.py). Everything that moves the robot reads "persons", "near", "people"
         if looked:
             from perception import hands_up
-            seen = [person_place(cam, depth, p) + (hands_up(p["kp"], p["box"]) > 0,) for p in people if is_body(p)]
-        front = None
+            top = [place(cam, depth, p) + (hands_up(p["kp"], p["box"]),) for p in bodies]
+            arms = [gestures.read(p, t) for p in bodies]
+        # "seen" and "front" are for the app only (scene.py). Everything that moves the robot reads "persons", "near", "people"
         if self.front is not None and self.detector is not None and (seek or mono < self.watch_t):
-            front = self._look_front()
-            if seek and time.time() - self.front_t < .6:
-                far = [q for q in self.front_people if q[1] is not None]
-                persons = merge(persons, [q[:3] for q in self.front_people])
-                if near is None and far:             # too far or too small for the camera that looks up
-                    q = min(far, key=lambda q: q[1])
-                    near, colours = (q[0], q[1]), q[3]
+            self._look_front()
+        far = self._front_now(t) if self.front is not None and time.time() - self.front_t < .6 else []       # [(direction, distance, hands up, colours, arms, mark, number)]
+        P = pairs(top, [q[:3] for q in far])                                  # everybody once: those of the upper camera first, in their order
+        both = [one(top[i] if i is not None else None, far[j][:3] if j is not None else None) for i, j in P]
+        arms = [gestures.join(arms[i] if i is not None else None, far[j][4] if j is not None else None) for i, j in P]
+        persons = both if seek else []
+        wears = None                             # [(direction, distance, colours, camera)]: to know who was greeted already (greet.Met). The numbers are those of "persons"
+        if seek:
+            from perception import torso_hist
+            wears = ([both[n][:2] + (torso_hist(color, bodies[i]["box"]), "top") for n, (i, _) in enumerate(P) if i is not None]
+                     + [both[n][:2] + (far[j][3], "front") for n, (_, j) in enumerate(P) if j is not None])
+        if seek and k is None:                   # too far or too small for the camera that looks up
+            k = min((n for n, q in enumerate(both) if q[1] is not None), key=lambda n: both[n][1], default=None)
+            colours = far[P[k][1]][3] if k is not None else None
+        near, hands = (both[k][:2], arms[k]) if k is not None else (None, None)
+        who, meet = [None] * len(top), dict(guests=persons, guest=near, maybe=persons, only_robot=False)
+        if self.kinds is not None and (looked or far):
+            try:
+                who, meet, colours, hands = self._who(color, bodies, far, P, both, arms, k, colours, t, seek)
+            except Exception as e:  # noqa: BLE001  seeing people must go on
+                self._no_kinds(e)
+        if seek:                                 # nobody is taken for a robot that stood there
+            real = {q[:2] for q in meet["maybe"]}
+            wears = [w for w in wears if w[:2] in real]
+        if looked:
+            self._keep_face(color, [p for p, k in zip(bodies, who) if k != "robot"], t)
+            self.last_seen = {"t": t, "list": [person_place(cam, depth, p) + (q[2] > 0, None if k is None else k == "robot") for p, q, k in zip(bodies, top, who)]}
         if watch and not (tracking or viewing or seek):
             people = []                # as before: without a reason to look, it knows of nobody
         ang = dist = search = None
@@ -309,32 +381,89 @@ class CameraWorker:
         keep = (pts[:, 2] > OBS_MIN_H) & (pts[:, 2] < OBS_MAX_H) & \
                ~((np.abs(pts[:, 0]) < ROBOT_HALF_LEN) & (np.abs(pts[:, 1]) < ROBOT_HALF_W))
         snap = {"t": t, "pts": pts, "obs_xy": pts[keep, :2], "n_obs": int(keep.sum()),
-                "ang": ang, "dist": dist, "search": search, "near": near, "colours": colours, "persons": persons, "seen": seen, "front": front, "people": max(len(people), len(persons)),
+                "ang": ang, "dist": dist, "search": search, "near": near, "hands": hands, "colours": colours, "wears": wears, "persons": persons,
+                "seen": self.last_seen, "front": self.last_front, "people": max(len(people), len(persons)),
                 "state": self.tracker.state if tracking else "", "msg": self.tracker.msg if tracking else ""}
+        snap.update(meet)
         with self.lock:
             self.snap = snap
         if publish:
             self._publish(self._render(color, depth, people, target, dist, tracking))
 
     def _look_front(self):
-        """People in the newest front picture -> {"t", "list"} for the app, None without a new one."""
+        """People in the newest front picture, once per picture: as seen from where he stood when it was taken."""
         self.front.want()
         img, t = self.front.latest()
         if img is None or t == self.front_t:
-            return None
+            return
         from perception import hands_up, torso_hist
         h, w = img.shape[:2]
         up, height = self.stand()
-        pts, res = self.scan(), []
-        for p in self.detector(img):
+        pts, res = points_there(self.scan(), step_between(self.was(t), self.was(time.time()))), []       # the LiDAR is newer than the picture
+        people, real = self.detector(img), []
+        for p in people:
             if not is_body(p):
                 continue
             a, d, _ = front_place(p["box"], w, h, pts, up, height)
             if d is not None:
                 a, d = shift(a, d + .08, self.cam_x)
-            res.append((a, d, hands_up(p["kp"], p["box"]), torso_hist(img, p["box"])))
+            if self.kinds is None or not self.kinds.is_robot(self.was(t), a, d):
+                real.append(p)
+            res.append((a, d, hands_up(p["kp"], p["box"]), torso_hist(img, p["box"]), gestures.read(p, t), self._mark(img, p)))
+        self._keep_face(img, real, t, "front")
         self.front_t, self.front_people = t, res
-        return {"t": t, "list": [(a, d, up > 0) for a, d, up, _ in res]}
+        self.last_front = {"t": t, "list": [(q[0], q[1], q[2] > 0, None) for q in res]}
+
+    def _no_kinds(self, e):
+        self.kinds = None
+        self.log("Person or robot: {!r}. Everybody counts as a person now".format(e))
+
+    def _mark(self, img, p):
+        try:
+            return self.kinds.mark(img, p) if self.kinds is not None else None
+        except Exception as e:  # noqa: BLE001
+            self._no_kinds(e)
+
+    def _who(self, img, bodies, far, P, both, arms, k, colours, t, seek):
+        """Who is a person, who a robot (robots.py)? P, both, arms: everybody once; k: which of them is the nearest.
+        -> (kind of everybody in bodies, {guests: people to greet, guest: the nearest of them, maybe: also those he is not sure about,
+        only_robot: the nearest is a robot and there is nobody to greet}, colours of the guest, arms of the guest, else of the nearest).
+        "persons" and "near" stay as they are: he is as careful with a robot as with a person."""
+        new = self.front_t != self._front_judged
+        marks = [self._mark(img, p) for p in bodies]
+        kinds = self.kinds.judge(t, self.was(t), [(q[0], q[1], ([marks[i]] if i is not None else []) + ([far[j][5]] if j is not None and new else []), q[2] > 0, h)
+                                                  for q, h, (i, j) in zip(both, arms, P)])
+        if new and far:
+            self._front_judged = self.front_t
+            of = {far[j][6]: kind == "robot" for kind, (_, j) in zip(kinds, P) if j is not None and kind is not None}
+            self.last_front = {"t": self.front_t, "list": [(q[0], q[1], q[2] > 0, of.get(n)) for n, q in enumerate(self.front_people)]}
+        who = [kind for kind, (i, _) in zip(kinds, P) if i is not None]
+        if not seek:
+            return who, dict(guests=[], guest=None, maybe=[], only_robot=False), colours, None
+        guests = [n for n, kind in enumerate(kinds) if kind == "person"]
+        g = k
+        if k is not None and k not in guests:                                 # the nearest one is a robot, or it is not clear yet
+            g = min((n for n in guests if both[n][1] is not None), key=lambda n: both[n][1], default=k)
+        if g != k:
+            i, j = P[g]
+            if i is not None:
+                from perception import torso_hist
+                colours = torso_hist(img, bodies[i]["box"])
+            else:
+                colours = far[j][3]
+        guest = both[g][:2] if g is not None and kinds[g] != "robot" else None        # not clear yet: a greeting that runs goes on, a new one waits ("guests")
+        return who, dict(guests=[both[n] for n in guests], guest=guest, maybe=[q for q, kind in zip(both, kinds) if kind != "robot"],
+                         only_robot=k is not None and not guests and kinds[k] == "robot"), colours if guest is not None else None, arms[g] if g is not None else None
+
+    def _front_now(self, t):
+        """The people of the last front picture as seen from where he stands at time t: he may have turned 15 degrees since."""
+        step = step_between(self.was(self.front_t), self.was(t))
+        out = []
+        for n, q in enumerate(self.front_people):
+            at = from_here(q[0], q[1], step, self.cam_x)
+            if at is not None:
+                out.append(at + tuple(q[2:]) + (n,))
+        return out
 
     # ------------------------------------------------------------ picture
     def _render(self, color, depth, people, target, dist, tracking):

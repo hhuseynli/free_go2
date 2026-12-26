@@ -19,5 +19,6 @@ fi
 export OMP_NUM_THREADS=1
 # for --mic dog: the same library as in run_wander.sh
 export LD_LIBRARY_PATH=$HOME/cyclonedds_ws/install/cyclonedds/lib:$LD_LIBRARY_PATH
-nohup python3 -u ears.py "$@" > ears.log 2>&1 < /dev/null &
+# the voice detector needs the onnxruntime and numpy that came with the speech-to-text; for this program only
+PYTHONPATH="$STT/pylib" nohup python3 -u ears.py "$@" > ears.log 2>&1 < /dev/null &
 echo "listening, PID $!  (log: $(pwd)/ears.log)"

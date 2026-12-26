@@ -74,7 +74,7 @@ class Base(unittest.TestCase):
         ctl.dock_sens = Mock()
         ctl.dock_sens.latest.return_value = ([], "")
         ctl.audio = Mock()
-        ctl.audio.status.return_value = {"names": ["bark_1", "yes_1", "no_1", "happy_1"]}
+        ctl.audio.status.return_value = {"names": ["bark_1", "yes_1", "no_1", "sorry_1", "happy_1"]}
         return ctl, r
 
     def go(self, ctl, secs, until=lambda: False):
@@ -196,9 +196,13 @@ class VoiceTest(Base):
         ctl.robot.action.assert_called_with("stretch")
         ctl.audio.play.assert_called_with("yes_1")
         self.clock.t += 10
+        ctl._room = lambda: .7
+        self.assertIn("0.8 m", str(ctl.api("/api/voice", {"text": "Neo, dance"})))      # this room is too small for a dance nobody has measured
+        ctl._room = lambda: 3.
         self.assertTrue(ctl.api("/api/voice", {"text": "Neo, dance"})["ok"])
         ctl.robot.action.assert_called_with("dance")
         self.clock.t += 30
+        del ctl._room
         ctl.view = None
         self.assertFalse(ctl.api("/api/voice", {"text": "Neo, dance"})["ok"])
         ctl.audio.play.assert_called_with("no_1")
@@ -260,6 +264,41 @@ class VoiceTest(Base):
             self.assertEqual(r.collisions, 0)
             ctl.cam.set_seek.assert_called_with(False)
 
+    def test_writes_down_commands_only(self):
+        ctl, r = self.world()
+        ctl.log = Mock()
+        ctl.api("/api/voice", {"text": "Neo, my phone number is a secret"})
+        self.assertEqual(ctl.heard, "")
+        ctl.api("/api/voice", {"text": "Neo, stretch"})
+        self.assertEqual(ctl.heard, "Neo, stretch")
+        self.assertNotIn("secret", str(ctl.log.call_args_list))
+
+    def test_stop_silences_it(self):
+        ctl, r = self.world()
+        ctl.api("/api/stop", {})
+        ctl.audio.stop.assert_called_once()
+
+    def test_keeps_the_spot_it_is_walking_to(self):
+        """A spot nearer than 0.5 m does not count: it dropped the one it had nearly reached, and circled for 60 s (7 of 497 runs, 2026-12-23)."""
+        gone = []
+
+        def route(grid, pose, spots, now, shut=()):
+            free = [q for q in spots if q not in gone]
+            return [pose[:2], free[0]] if free else []
+        gw = Mock()
+        gw.step.return_value = (.3, 0., 0.)
+        c = neo.Come(0., 0.)
+        c.phase, c.person = "around", (3., 0.)
+        with patch("neo.homing.route", route):
+            c.around(1., None, gw, None, (0., 0., 0.), 0., None)
+            spot = c.path[-1]
+            c.around(4., None, gw, None, (spot[0] - .4, spot[1], 0.), 0., None)      # nearly there, and time to plan again
+            self.assertEqual(c.path[-1], spot)
+            gone.append(spot)                                                          # now something stands there: another one
+            c.around(7., None, gw, None, (spot[0] - .4, spot[1], 0.), 0., None)
+            self.assertNotEqual(c.path[-1], spot)
+            self.assertEqual(c.phase, "around")
+
     def test_the_microphone_shows_the_side(self):
         ctl, r = self.come((-2., -1.), bearing=math.atan2(-1., -2.))
         self.assertEqual(ctl.come.phase, "done")
@@ -279,6 +318,15 @@ class VoiceTest(Base):
         self.go(ctl, .3)
         self.assertFalse(ctl.come.active())
         self.assertEqual(ctl.state, "STOPPED")
+
+    def test_who_calls_is_a_person(self):
+        ctl, r = self.world((0., 0., 0.))
+        ctl.cam = Mock()
+        ctl.voice("it is raining")
+        ctl.voice("Neo", called=True)                              # the button in the app: whoever holds the phone may be anywhere
+        ctl.cam.kinds.name_heard.assert_not_called()
+        ctl.voice("Neo")
+        ctl.cam.kinds.name_heard.assert_called_once()
 
     def test_camera_stays_with_one_person(self):
         w = CameraWorker.__new__(CameraWorker)

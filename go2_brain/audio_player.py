@@ -44,6 +44,10 @@ API_MEGA_ENTER, API_MEGA_EXIT, API_MEGA_CHUNK = 4001, 4002, 4003
 APIS = (API_LIST, API_PLAY, API_PAUSE, API_SET_MODE, API_GET_MODE, API_UPLOAD,
         API_MEGA_ENTER, API_MEGA_EXIT, API_MEGA_CHUNK)
 STATE_TOPIC = "rt/audiohub/player/state"
+RETIRED = {"hi_neo"}      # replaced sounds: the robot keeps them for ever, and an old file may still lie here ("sigalla" is "sigallayin" since 2026-12-24)
+# The robot's own player stops a stored clip after 0.3-1 s or is barely heard, at volume 6 and 10 (14 of 14, heard with its microphone, 2026-12-23).
+# Streamed, every sound came out in full (13 of 13). 16 kHz in few big pieces starts 1 s after the command instead of 2.2 s.
+SAY_RATE, SAY_CHUNK = 16000, 60000
 CHUNK = 16384          # base64 characters per request, as in unitree_webrtc_connect
 RATE = 44100           # the rate the reference uploader converts to; others not tested yet
 
@@ -164,6 +168,8 @@ class AudioPlayer:
         self._state = {}
         self._play_t = 0.0              # time of the last play command (audio thread only)
         self._clip_end = 0.0            # when the last clip should end, from its file length
+        self.cut, self.cut_t = threading.Event(), 0.0       # stop(): ends the sound that is being streamed, and those asked for before
+        self.files = {}                 # bank clip name -> its WAV here: streamed, not played from the robot
         self.durations = {}             # bank clip name -> length in s (from the local WAV)
         self._st = {"ok": False, "error": "", "last": "", "last_t": 0.0, "played": 0,
                     "dropped": 0, "failed": 0, "megaphone": False, "busy": False}
@@ -176,7 +182,7 @@ class AudioPlayer:
 
     def play(self, name):
         """Queue a stored clip by bank name. Returns False if the clip is unknown or the queue is full."""
-        if self.status()["ok"] and name not in self.clips:
+        if self.status()["ok"] and name not in self.clips and name not in self.files:
             self.log("[audio] unknown clip: " + name)
             return False
         return self._put(("play", name))
@@ -186,6 +192,8 @@ class AudioPlayer:
         return self._put(("say", wav_path))
 
     def stop(self):
+        self.cut_t = time.time()
+        self.cut.set()
         return self._put(("stop", None))
 
     def set_volume(self, v):
@@ -197,10 +205,10 @@ class AudioPlayer:
             d = dict(self._st)
             # the robot's state topic sometimes says idle while the clip is still audible, so the
             # clip length from the bank file decides; the state only helps for unknown clips
-            d["playing"] = time.time() < self._clip_end or bool(self._state.get("is_playing"))
+            d["playing"] = d["megaphone"] or time.time() < self._clip_end or bool(self._state.get("is_playing"))
             d["clip"] = self._state.get("current_audio_custom_name", "")
-            d["clips"] = len(self.clips)
-            d["names"] = sorted(self.clips)   # self.clips is only ever replaced, never mutated
+            d["clips"] = len(set(self.clips) | set(self.files))
+            d["names"] = sorted(set(self.clips) | set(self.files))   # both are only ever replaced or grow at the start
             d["queued"] = self.q.qsize()
             return d
 
@@ -235,6 +243,14 @@ class AudioPlayer:
             raise RuntimeError("audiohub api %d -> code %s" % (api, code))
         return data
 
+    def _call_twice(self, api):
+        """Once in a while the robot does not answer in time, mostly after a long sound (2026-12-23)."""
+        try:
+            self._call(api)
+        except RuntimeError as e:
+            self.log("[audio] %s, again" % e)
+            self._call(api)
+
     def _connect(self):
         if self.dry_run:
             self.hub = _DryHub(self.log)
@@ -258,7 +274,7 @@ class AudioPlayer:
         out = {}
         for it in data.get("audio_list", []):
             out.setdefault(str(it.get("CUSTOM_NAME", "")), str(it.get("UNIQUE_ID", "")))
-        return out
+        return {n: i for n, i in out.items() if n not in RETIRED}
 
     def _upload(self, name, path):
         data, dur = wav_bytes(path, self.rate)
@@ -276,10 +292,11 @@ class AudioPlayer:
         if self.bank_dir and os.path.isdir(self.bank_dir):
             for fn in os.listdir(self.bank_dir):
                 name, ext = os.path.splitext(fn)
-                if ext.lower() == ".wav":
+                if ext.lower() == ".wav" and name not in RETIRED:
                     try:
                         w = wave.open(os.path.join(self.bank_dir, fn))
                         self.durations[name] = w.getnframes() / float(w.getframerate())
+                        self.files[name] = os.path.join(self.bank_dir, fn)
                         w.close()
                     except (wave.Error, OSError, EOFError):
                         pass
@@ -287,7 +304,7 @@ class AudioPlayer:
             return
         for fn in sorted(os.listdir(self.bank_dir)):
             name, ext = os.path.splitext(fn)
-            if ext.lower() != ".wav" or name in self.clips:
+            if ext.lower() != ".wav" or name in RETIRED or name in self.clips or name in self.files:         # ours are streamed: no need for them on the robot
                 continue
             try:
                 self._upload(name, os.path.join(self.bank_dir, fn))
@@ -310,8 +327,8 @@ class AudioPlayer:
             time.sleep(0.05)
 
     def _say(self, path):
-        data, dur = wav_bytes(path, self.rate, normalize_db=-3.0)
-        parts = _chunks(data)
+        data, dur = wav_bytes(path, SAY_RATE, normalize_db=-3.0)
+        parts = _chunks(data, SAY_CHUNK)
         tw = time.time()
         self._wait_clip_end()
         if time.time() - tw > 0.1:
@@ -319,16 +336,19 @@ class AudioPlayer:
         self._set(megaphone=True)
         t0 = time.time()
         try:
-            self._call(API_MEGA_ENTER)
+            self._call_twice(API_MEGA_ENTER)
+            t0 = time.time()
             for i, ch in enumerate(parts, 1):
+                if self.cut.is_set():
+                    break
                 self._call(API_MEGA_CHUNK, {"current_block_size": len(ch), "block_content": ch,
                                             "current_block_index": i, "total_block_number": len(parts)})
             # the robot plays while chunks arrive, but starts a little late; leaving megaphone mode
             # stops playback, so wait for the audio length plus a tail (0.5 s cut the end off)
-            time.sleep(max(0.0, t0 + dur + self.tail - time.time()))
+            self.cut.wait(max(0.0, t0 + dur + self.tail - time.time()))
         finally:
             try:
-                self._call(API_MEGA_EXIT)
+                self._call_twice(API_MEGA_EXIT)           # or it stays in this mode
             finally:
                 self._set(megaphone=False)
         return time.time() - t0, dur
@@ -356,7 +376,7 @@ class AudioPlayer:
             try:
                 self._setup()
                 self._set(ok=True, error="")
-                self.log("[audio] ready: %d clips on the robot" % len(self.clips))
+                self.log("[audio] ready: %d sounds of ours, %d on the robot" % (len(self.files), len(self.clips)))
                 self.ready.set()
                 break
             except Exception as e:  # noqa: BLE001
@@ -373,8 +393,15 @@ class AudioPlayer:
                     self._st["dropped"] += 1
                 continue
             self._set(busy=True)
+            if kind in ("play", "say"):
+                self.cut.clear()
+                if t <= self.cut_t:                       # stopped before its turn came
+                    self._set(busy=False)
+                    continue
             try:
-                if kind == "play":
+                if kind == "play" and arg in self.files:
+                    self._say(self.files[arg])
+                elif kind == "play":
                     uid = self.clips.get(arg)
                     if uid is None:
                         raise RuntimeError("unknown clip " + arg)
@@ -391,7 +418,7 @@ class AudioPlayer:
                     self._volume_once(arg)
                 if kind in ("play", "say"):
                     with self.lock:
-                        self._st.update(last=str(arg), last_t=time.time())
+                        self._st.update(last=str(arg), last_t=time.time(), error="")       # it speaks again
                         self._st["played"] += 1
             except Exception as e:  # noqa: BLE001
                 with self.lock:

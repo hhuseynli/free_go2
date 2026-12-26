@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Neo: log in</title>
+<style>*{box-sizing:border-box}body{background:#17181A;color:#F1F3F4;font:17px/1.45 system-ui,sans-serif;margin:0 auto;max-width:26rem;min-height:100vh;padding:max(48px,env(safe-area-inset-top)) 24px 32px;display:flex;flex-direction:column}
+h1{font-size:28px;line-height:1.2;margin:0 0 8px}p{margin:0 0 20px;color:#C9CBCE}label{display:block;margin:0 0 6px}input{width:100%;height:54px;margin:0 0 16px;padding:0 16px;border:1.5px solid rgba(241,243,244,.4);border-radius:18px;background:#222426;color:inherit;font:inherit}
+button{width:100%;min-height:54px;border:0;border-radius:18px;font:700 17px system-ui,sans-serif;cursor:pointer}#go{background:linear-gradient(100deg,#02FF02,#2AFFFF);color:#17181A}button:disabled{opacity:.5}#say{min-height:52px;margin:14px 0 0;color:#FFC93C}
+#stop{margin-top:auto;background:#EC3A4A;color:#fff;min-height:64px;font-size:20px}a{color:#2AFFFF;display:inline-block;padding:10px 0}[hidden]{display:none!important}:focus-visible{outline:3px solid #2AFFFF;outline-offset:2px}</style></head><body>
+<h1 id="h">Log in to Neo</h1><p id="p">One moment</p>
+<form id="f" hidden><input type="text" name="username" value="neo" autocomplete="username" hidden>
+<label for="a" id="la">Password</label><input id="a" type="password" maxlength="128" required>
+<div id="two" hidden><label for="b" id="lb">The same again</label><input id="b" type="password" maxlength="128" autocomplete="new-password"></div>
+<button id="go">Log in</button></form><p id="say" role="status"></p><a id="back" href="/" hidden>Back to Neo</a>
+<button id="stop" type="button">STOP</button>
+<script>"use strict";
+const $ = i => document.getElementById(i), change = location.search === "?change"; let mode = "";
+async function ask(path, data, ms) {
+  const c = new AbortController(), h = setTimeout(() => c.abort(), ms || 6000);
+  try { return await (await fetch(path, data ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data), signal: c.signal } : { cache: "no-store", signal: c.signal })).json(); }
+  catch (_) { return null; } finally { clearTimeout(h); }
+}
+async function look() {
+  const j = await ask("/api/login"); if (!j) { $("p").textContent = "Neo does not answer. Is this phone in his Wi-Fi?"; setTimeout(look, 2000); return; }
+  if (j.in && !change) return location.replace("/");
+  mode = !j.set ? "first" : change && j.in ? "change" : "in";
+  $("h").textContent = { first: "Choose a password", change: "Change the password", in: "Log in to Neo" }[mode];
+  $("p").textContent = { first: "Everybody who should use Neo needs it. Take at least 8 letters or numbers, and not one you use elsewhere.", change: "All other phones have to log in again.", in: "This phone stays logged in for half a year." }[mode];
+  $("la").textContent = mode === "change" ? "Password now" : "Password"; $("a").autocomplete = mode === "first" ? "new-password" : "current-password";
+  $("lb").textContent = mode === "change" ? "New password" : "The same again"; $("two").hidden = mode === "in"; $("b").required = mode !== "in";
+  $("go").textContent = { first: "Save", change: "Change", in: "Log in" }[mode]; $("back").hidden = mode !== "change"; $("f").hidden = false;
+}
+$("f").onsubmit = async e => {
+  e.preventDefault(); const a = $("a").value, b = $("b").value;
+  if (mode === "first" && a !== b) { $("say").textContent = "The two are not the same"; return; }
+  $("go").disabled = true; $("say").textContent = "";
+  const j = await ask("/api/login", mode === "change" ? { password: a, new: b } : { password: a }, 15000); $("go").disabled = false;
+  if (j && j.ok) return location.replace("/");
+  $("say").textContent = j ? j.error : "No answer from Neo"; if (j && mode === "first") look();
+};
+$("stop").onclick = async () => { $("say").textContent = "Stopping"; const j = await ask("/api/stop", {}, 1500); $("say").textContent = j && j.ok ? "He stops" : "NO ANSWER. Use the remote"; };
+look();</script></body></html>
