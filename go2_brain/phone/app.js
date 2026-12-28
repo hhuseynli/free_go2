@@ -57,6 +57,7 @@ function sentence(s) {
   if (s.state === "WAITING" && s.listening) return "Listening";
   if (s.pad) return "On the charger";
   if (s.state === "WAITING" && blind(s)) return "He cannot see";
+  if (going(s) && !["MANUAL", "REMOTE", "WAITING", "STOPPED"].includes(s.state)) return "On his way";
   if (["REST", "SHOW", "PLAY", "TRICK"].includes(s.state) && s.info) return s.info;
   const q = window.twin && twin.d && twin.d.q;                        // his real knees: all four folded = he lies
   if (["STOPPED", "WAITING", "ACTION"].includes(s.state) && (s.lying || q && [2, 5, 8, 11].every(k => q[k] < -2.45))) return "Lying down";
@@ -78,7 +79,7 @@ function why(s) {                                                      // why he
   return w.paused ? "Stopped until " + next(w) : !w.inside ? "Off work until " + next(w) : "Tap Let him live to start him";
 }
 function render(s) {
-  st = s;
+  st = s; walked(s);
   const low = s.battery != null && s.battery <= 25 && !s.charging, busy = !!(s.home && s.home.active || s.dock && s.dock.run && s.dock.run.active), say = sentence(s);
   const lying = !!(s.charging || s.state === "REST" && s.info === "Taking a nap" || say === "On the charger" || say === "Lying down");
   if (window.twin) twin.st = { lying, info: s.info || "" };
@@ -87,7 +88,7 @@ function render(s) {
     text($("say"), say); $("say").classList.toggle("long", say.length > 15);
     const bad = (s.alerts || []).filter(a => a.urgent && !a.over && a.id > readAlert).pop(); $("sub").classList.toggle("warn", !!bad);
     const bits = bad ? [bad.text] : [s.dry_run && "Test mode, he does not move", s.sim && "Simulation", why(s), low && "Battery is low", say === "Taking a nap" && "Wakes up when you say “Neo”", s.info !== say && own(s), !s.excited && s.mood && s.mood !== "calm" && "Feels " + s.mood].filter(Boolean);
-    text($("sub"), bits.slice(0, 2).join(". ") || (s.auto && !s.pad ? "Press GO to drive him yourself" : "")); $("live").hidden = !!(s.auto || s.roam && !s.stay || s.track || busy || s.remote);
+    text($("sub"), bits.slice(0, 2).join(". ") || (s.auto && !s.pad ? "Press GO to drive him yourself" : "")); $("live").hidden = !!(s.auto || s.roam && !s.stay || s.track || busy || s.remote || going(s));
     const x = s.excited, md = $("mood"); md.hidden = !x; if (x) { md.style.setProperty("--lv", x[0] + "%"); md.setAttribute("aria-valuenow", x[0]); md.setAttribute("aria-valuetext", x[1]); text(md.lastElementChild, x[1]); }
     h.classList.toggle("low", low); h.classList.toggle("charging", !!s.charging); h.style.setProperty("--soc", s.battery == null ? 0 : s.battery);
     text($("bat"), s.battery == null ? "" : s.battery + "%"); $("bat").setAttribute("aria-label", "Battery " + (s.battery == null ? "unknown" : s.battery + "%"));
@@ -102,7 +103,7 @@ function render(s) {
     $("chip").hidden = !back; if (back) text($("chip").firstElementChild, "Goes on in " + Math.ceil(s.resume_in) + " s");
     $("noguard").hidden = s.guard;
   }
-  if (page() === "map") { text($("mSay"), say); $("wUndo").disabled = !s.walls; $("mHome").classList.toggle("on", busy); $("mHome").classList.toggle("why", !busy && !!noCharge(s)); text($("mHome").lastElementChild, busy ? "Cancel" : "Go charge"); }
+  if (page() === "map") { text($("mSay"), say); $("mEnd").hidden = !going(s); if (going(s)) text($("mSub"), s.goto.info || ""); $("wUndo").disabled = !s.walls; $("mHome").classList.toggle("on", busy); $("mHome").classList.toggle("why", !busy && !!noCharge(s)); text($("mHome").lastElementChild, busy ? "Cancel" : "Go charge"); }
   const last = (s.alerts || []).slice(-1)[0];
   if (last && last.id < readAlert) { readAlert = 0; store("read", 0); }      // he was restarted: his alerts count from 1 again
   if (last && last.id !== seenAlert) { const fresh = s.alerts.filter(a => a.id > seenAlert); if (fresh.length) { toast((fresh.filter(a => a.urgent && !a.over).pop() || last).text + (fresh.length > 1 ? " (and " + (fresh.length - 1) + " more)" : "")); buzz([80, 60, 80]); if (page() !== "more") news(true); } seenAlert = last.id; store("alert", seenAlert); }
@@ -240,7 +241,7 @@ document.querySelectorAll(".view").forEach(e => e.onclick = () => { if (e.classL
 // ---------------------------------------------------------------- Neo in 3D (twin.js)
 function stage() {
   const t = window.twin, p = page(); $("v-scene").classList.toggle("none", !t); body.classList.toggle("three", !!t); if (!t) return;
-  t.tagBox = $("tags");
+  t.tagBox = $("tags"); t.onTap = tapped; flag();
   if (document.hidden) t.show(null); else if (p === "home") t.show("home", $("gHome")); else if (p === "map") t.show("map", $("gMap")); else if (p === "control") t.show(main === "scene" ? "drive" : "pip", $("v-scene")); else t.show(null);
 }
 addEventListener("twin", () => { stage(); if (st) render(st); around(); });
@@ -256,7 +257,8 @@ async function around() {
     if (p === "home" && page() === "home") greeted(d ? d.hi : online() ? lastHi : null);
     if (d && p === "map" && page() === "map") {
       $("nomap").hidden = !!(t && t.key); const c = d.charger, n = (d.people || []).filter(p => !p.robot).length, m = c && d.pose ? Math.hypot(c[0] - d.pose[0], c[1] - d.pose[1]) : null;
-      text($("mSub"), n ? n === 1 ? "He sees 1 person" : "He sees " + n + " people" : m == null ? t && t.key ? "He has not found his charger yet" : "" : st && st.charging || m < .5 ? "At his charger" : m < 1.5 ? "About 1 metre from his charger" : Math.round(m) + " metres from his charger");
+      if (t && t.key && !store("tapmap")) { store("tapmap", 1); toast("Tap the floor to send Neo there"); }
+      text($("mSub"), going(st) ? st.goto.info || "" : n ? n === 1 ? "He sees 1 person" : "He sees " + n + " people" : m == null ? t && t.key ? "He has not found his charger yet" : "" : st && st.charging || m < .5 ? "At his charger" : m < 1.5 ? "About 1 metre from his charger" : Math.round(m) + " metres from his charger");
     }
   }
   setTimeout(around, all ? 130 : 200);
@@ -293,7 +295,7 @@ setInterval(async () => {
 // ---------------------------------------------------------------- STOP
 let stopping = false;
 async function stop() {
-  release(); moved = false; buzz(120); closeSheet();
+  release(); moved = false; buzz(120); closeSheet(); if (sent) { sent.off = true; sent = null; flag(); }
   if (stopping) return;
   stopping = true;
   for (let k = 0; k < 8; k++) {
@@ -347,19 +349,41 @@ function fillSheet() {
 function openSheet(n) { if (!st) return; release(); closeSheet(); sheetFor = n; $("sheet").dataset.key = ""; fillSheet(); $("sheet").hidden = $("shade").hidden = false; }
 // A question instead of confirm(): that one freezes the page, and STOP with it. STOP, another page or a tap beside it: the answer is no, and yes does nothing any more.
 let asking = null, askedFrom = null;
-function ask(q, yes, f) {
+function ask(q, yes, f, no, not) {                       // no: what to do when the answer is not yes
   release(); closeSheet();
-  const me = asking = { t: performance.now() }, e = $("sheet"), p = document.createElement("p"), n = document.createElement("button"), y = document.createElement("button");
+  const me = asking = { t: performance.now(), no }, e = $("sheet"), p = document.createElement("p"), n = document.createElement("button"), y = document.createElement("button");
   askedFrom = document.activeElement; e.dataset.key = ""; e.textContent = ""; e.className = "q"; p.id = "q"; p.textContent = q; e.setAttribute("aria-labelledby", "q");
-  n.textContent = "Not now"; n.onclick = closeSheet; y.textContent = yes; y.className = "on"; y.onclick = () => { if (asking !== me || performance.now() - me.t < 500) return; closeSheet(); f(); };        // it comes up under the finger: a double tap is no answer
+  n.textContent = not || "Not now"; n.onclick = beside; y.textContent = yes; y.className = "on"; y.onclick = () => { if (asking !== me || performance.now() - me.t < 500) return; me.no = null; closeSheet(); f(); };        // it comes up under the finger: a double tap is no answer
   e.append(p, n, y); e.hidden = $("shade").hidden = false; n.focus();
 }
 function closeSheet() {
   sheetFor = null; const e = $("sheet"); e.hidden = $("shade").hidden = true;
-  if (asking) { asking = null; e.className = ""; e.textContent = ""; e.removeAttribute("aria-labelledby"); if (askedFrom && askedFrom.focus) askedFrom.focus({ preventScroll: true }); askedFrom = null; }
+  if (asking) { const no = asking.no; asking = null; if (no) no(); e.className = ""; e.textContent = ""; e.removeAttribute("aria-labelledby"); if (askedFrom && askedFrom.focus) askedFrom.focus({ preventScroll: true }); askedFrom = null; }
 }
 addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
-$("shade").onclick = closeSheet; $("bAct").onclick = () => openSheet("Neo");
+const beside = () => { if (!asking || performance.now() - asking.t > 500) closeSheet(); };      // nor is the tap that opened it
+$("shade").onclick = beside; $("bAct").onclick = () => openSheet("Neo");
+
+// ---------------------------------------------------------------- tap the map, he walks there
+let picked = null, sent = null, walking = false;         // tapped, not answered yet; on its way to him; he was walking there a moment ago
+function going(s) { return !!(s && s.goto && !["there", "failed"].includes(s.goto.phase)); }
+function flag() { if (window.twin && twin.flag) twin.flag(picked || sent || (going(st) ? st.goto : null)); }
+function tapped(x, y) {
+  if (!st || !online()) return;
+  ask((going(st) ? "Walk here instead?" : "Walk here?") + " He goes by himself. STOP, the joystick or the remote ends it.", "Go", () => walk(x, y), () => { picked = null; $("shade").className = ""; flag(); }, "Cancel");
+  picked = { x, y }; $("shade").className = "map"; flag();
+}
+async function walk(x, y) {
+  picked = null; $("shade").className = ""; const me = sent = { x: +x.toFixed(2), y: +y.toFixed(2), was: JSON.stringify(st.goto || null), t: performance.now() + 4000 }; flag();
+  const j = await post("/api/goto", { x: me.x, y: me.y }); me.t = performance.now();
+  if (me.off) call("/api/goto", { on: false });           // STOP came while it was on its way: it must not start him afterwards
+  if (sent === me && !(j && j.ok)) sent = null; flag();
+}
+function walked(s) {                                     // did he arrive? An answer from before he was sent does not count
+  const g = s.goto || null; if (sent) { if (JSON.stringify(g) === sent.was && performance.now() - sent.t < 1500) return; sent = null; walking = true; }
+  const on = going(s); if (walking && !on && g) toast(g.phase === "there" ? "He is there" : g.info || "He could not get there"); walking = on; flag();
+}
+$("mEnd").onclick = () => post("/api/goto", { on: false });
 
 // ---------------------------------------------------------------- buttons
 const noCharge = s => s.charging || s.pad ? "He is on the charger already" : s.charging == null ? "No battery data yet. Try again in a moment"

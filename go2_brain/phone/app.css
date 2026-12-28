@@ -41,7 +41,7 @@ h1 { font-size:46px; line-height:1.1; font-weight:300; letter-spacing:-.025em; }
 .meets #bat { visibility:hidden; } .meets #gHome { -webkit-mask-image:linear-gradient(#000 78%,transparent 97%); mask-image:linear-gradient(#000 78%,transparent 97%); }
 .dead { display:none; stroke:#A9ADB2; stroke-width:6; stroke-linecap:round; stroke-dasharray:21 4; } .nosig { display:none; position:absolute; left:calc(50% - 36px); top:34%; color:var(--mut); }
 body.lost #neo, body.lost #gHome, body.lost .ring, body.lost #bat { display:none; } body.lost .dead, body.lost .nosig { display:block; } body.lost .logo { filter:grayscale(1); opacity:.8; }
-body.lost .quick, body.lost #live, body.lost .row, body.lost .rg { opacity:.35; pointer-events:none; }
+body.lost .quick, body.lost #mEnd, body.lost #live, body.lost .row, body.lost .rg { opacity:.35; pointer-events:none; }
 
 /* talk */
 #voice { position:absolute; left:5.9%; top:3.2%; width:88.2%; aspect-ratio:1; } .heard { position:absolute; left:19%; width:62%; top:3.2%; height:78.7%; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:14px; } #heard { font-size:clamp(22px,8.4cqw,32px); line-height:1.2; font-weight:300; letter-spacing:-.02em; overflow-wrap:anywhere; }
@@ -55,6 +55,7 @@ form { display:flex; flex-direction:column; gap:8px; width:100%; } #typed { widt
 
 /* map */
 body[data-page=map] .art { margin-top:-52px; } #gMap { position:absolute; inset:0; touch-action:none; -webkit-mask-image:linear-gradient(transparent,#000 14%,#000 82%,transparent); mask-image:linear-gradient(transparent,#000 14%,#000 82%,transparent); }
+#mEnd { position:absolute; z-index:3; left:50%; bottom:10px; transform:translateX(-50%); height:54px; padding:0 24px; border-radius:18px; background:var(--glass); font-size:17px; font-weight:600; white-space:nowrap; } #mEnd[hidden] { display:none; } #shade.map { background:rgba(12,13,14,.18); }
 #tags { position:absolute; inset:0; pointer-events:none; overflow:hidden; } #tags span { position:absolute; left:0; top:0; padding:4px 10px; border-radius:11px; background:rgba(23,24,26,.8); font-size:13px; line-height:18px; font-weight:500; white-space:nowrap; } #tags .p { background:var(--ew); color:var(--ink); } #nomap { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:0 48px; color:var(--mut); font-size:17px; }
 
 /* more */
