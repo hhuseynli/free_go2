@@ -454,6 +454,7 @@ class MapLock:
     # was right to 2 deg (seen against the code on the charger). So no comparing and no new walls for the reference then. And drift is
     # slow, 7 deg a minute was the most: a correction that wants more than SLACK at once and LEAK after that follows a wrong wall.
     TURNING, TURN_WAIT = 0.3, 0.4                  # rad/s over the last second; s after it
+    SPIN = 0.6                                     # rad/s: so fast nothing is drawn. From 0.3 on he learned nothing in a third of all the time, not even that somebody left the doorway
     SLACK, LEAK = math.radians(5.0), math.radians(10.0) / 60
     STILL = 0.015              # rad/s, averaged over 1 s: the gyro of the standing robot shows 0.006, for a moment up to 0.03
 
@@ -483,7 +484,7 @@ class MapLock:
     def quiet(self):
         """Forgets the drift rate: another odometry, another start."""
         self.last, self.second, self.stood, self.rate = None, collections.deque(), (0.0, 0.0), None
-        self.turn_t = -1e9                            # when he last turned
+        self.turn_t = self.spin_t = -1e9                 # when he last turned / turned fast
 
     def stand(self, raw, vel, now):
         """Every step, before the picture is used. raw: odometry, vel: what the legs and the gyro say. The LiDAR odometry turns
@@ -501,6 +502,8 @@ class MapLock:
         n, t = len(q), sum(k[1] for k in q)
         if t > 0.3 and abs(sum(k[2] for k in q)) / t > self.TURNING:
             self.turn_t = now
+            if abs(sum(k[2] for k in q)) / t > self.SPIN:
+                self.spin_t = now
         if (t > 0.9 and max(k[4] for k in q) < 0.03 and sum(k[3] for k in q) / n < self.STILL
                 and abs(sum(k[2] for k in q)) / t < self.STILL):
             m = q[n // 2]                         # half a second ago: neither the end of the last step nor the start of the next
@@ -521,6 +524,10 @@ class MapLock:
     def turning(self, now):
         """The LiDAR picture is crooked now: it says nothing about where he is."""
         return now - self.turn_t < self.TURN_WAIT
+
+    def spinning(self, now):
+        """So crooked that its walls must not go into the map. A map only just begun: better those than none."""
+        return now - self.spin_t < self.TURN_WAIT and self.old is not None
 
     def points(self, pts):
         a, b, w = self.fix

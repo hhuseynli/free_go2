@@ -381,6 +381,20 @@ class TrustTest(unittest.TestCase):
         self.assertIsNone(t.fit)
 
 
+class DoubtTest(unittest.TestCase):
+    def looks(self, fit, n=200):
+        bad = 0.
+        for k in range(1, n + 1):
+            bad = mapfind.Trust.doubt(bad, fit)
+            if bad > mapfind.Trust.SURE:
+                return k
+
+    def test_small_doubts_fade_and_big_ones_do_not(self):
+        self.assertIsNone(self.looks(.74))                      # in place, a few crooked walls on the map: simulated, 34 looks and he gave up his map
+        self.assertLessEqual(self.looks(.68), 13)               # carried: the best fit that was seen
+        self.assertLessEqual(self.looks(.5), 4)
+
+
 class JumpTest(unittest.TestCase):
     """Put down somewhere else, on a map only seconds old: Trust says nothing there."""
     def scan(self, g, at, believed, extra=None):

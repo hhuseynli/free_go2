@@ -1,5 +1,5 @@
 {
- "next_seed": 6004000,
+ "next_seed": 6004100,
  "cases": [
   {
    "seed": 50084,
@@ -505,6 +505,26 @@
    "seed": 6003923,
    "kind": "goto",
    "note": "tapped: He cannot get there, He cannot get there, He cannot get there"
+  },
+  {
+   "seed": 6004066,
+   "kind": "mission",
+   "note": "Path blocked by something in front of the charger"
+  },
+  {
+   "seed": 6004001,
+   "kind": "goto",
+   "note": "tapped: He cannot get there, He cannot get there"
+  },
+  {
+   "seed": 6004015,
+   "kind": "turns",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 7100103,
+   "kind": "turns",
+   "note": "small doubts added up to being lost (6.1)"
   }
  ]
 }

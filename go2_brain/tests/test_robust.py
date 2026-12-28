@@ -153,15 +153,19 @@ class MapLockTest(unittest.TestCase):
     def test_a_crooked_picture_is_not_drawn_and_not_judged(self):
         """2026-12-28: three maps lost in five minutes, each time in a fast turn, and the walls drawn meanwhile closed the corridor."""
         lk, t, yaw = gridnav.MapLock(gridnav.GridMap(), Mock()), 0., 0.
+        lk.old = object()                                                      # he knows some of the place
         seen = {}
         for name, rate, secs in (("still", 0., 2.), ("curve", .45, 2.), ("fast", 1., 2.), ("after", 0., 3.)):
             for _ in range(int(secs * 10)):
                 t, yaw = t + .1, yaw + rate * .1
                 lk.stand((0., 0., gridnav.wrap(yaw), "lidar"), (0., 0., rate), t)
-                seen.setdefault(name, []).append(lk.turning(t))
-        self.assertFalse(any(seen["still"]))
-        self.assertTrue(seen["curve"][-1] and seen["fast"][-1] and seen["after"][2])
-        self.assertFalse(seen["after"][-1])
+                seen.setdefault(name, []).append((lk.turning(t), lk.spinning(t)))
+        self.assertFalse(any(map(any, seen["still"])))
+        self.assertEqual(seen["curve"][-1], (True, False))                     # drawn, or he would not see that somebody left the doorway
+        self.assertEqual(seen["fast"][-1], (True, True))
+        self.assertEqual((seen["after"][2], seen["after"][-1]), ((True, True), (False, False)))
+        lk.old, lk.spin_t = None, t                                            # a map only just begun: better crooked than blind
+        self.assertFalse(lk.spinning(t))
 
     def test_a_wrong_wall_cannot_turn_the_map_far(self):
         lk, ask = gridnav.MapLock(gridnav.GridMap(), Mock()), math.radians(1.7)

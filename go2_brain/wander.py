@@ -739,7 +739,7 @@ class Controller:
                 self._lost(now, self.jump.grid if moved else None)
                 self.view, self.pose = None, None                    # one step without a map, then a new start
                 return None
-            self.grid.update(None if lk.turning(now) and lk.old is not None else pts, cp, now)      # crooked walls closed the way to the corridor; on a map only just begun better those than none
+            self.grid.update(None if lk.spinning(now) else pts, cp, now)      # crooked walls closed the way to the corridor
         self.grid.fix = lk.fix
         raw, pose = pose, lk.pose(pose)
         if pose is None or self.grid.ox is None or self.grid.ground_z is None:

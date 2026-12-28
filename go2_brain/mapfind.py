@@ -363,6 +363,7 @@ class Trust:
     EVERY_S, NEW_S = 1.0, 40.0
     WALKED_M = 1.0
     PROOF = 8                # looks while moving, none of them a bad fit, until a new copy counts
+    FADE = 0.94              # a look
     LOW, SURE = 0.78, 0.9   # carried away: 0.4-0.68, in place: 0.97, seldom below 0.89 (simulated)
 
     def __init__(self, proved=None):
@@ -375,6 +376,11 @@ class Trust:
         if proved is not None:
             self.take(proved, -1e9)
             self.before = self.old
+
+    @classmethod
+    def doubt(cls, bad, fit):
+        """Adds up over 5-13 looks when he was carried, and fades: 0.74 for half a minute, with some crooked walls on the map, is not lost."""
+        return max(0.0, cls.FADE * bad + cls.LOW - fit)
 
     def proved(self):
         """Many looks, from where it walked, and nearly all of them fit."""
@@ -443,5 +449,5 @@ class Trust:
         self.fit, self.looks = float(self.old.score(self._near(pose), q, q[:0]).max()), self.looks + 1
         self.total += self.fit
         self.recent += 0.3 * (self.fit - self.recent)
-        self.bad = max(0.0, self.bad + self.LOW - self.fit)                  # adds up over 5-12 looks
+        self.bad = self.doubt(self.bad, self.fit)
         return self.bad > self.SURE
