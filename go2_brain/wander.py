@@ -1716,7 +1716,7 @@ class Controller:
             at = self.car_eye.car_look["pose"][2]
             if cmd[0] > .02 and abs(math.remainder(at - pose[2], 2 * math.pi)) > cars.TURNED:
                 cmd, note = (0., 0., cmd[2]), "looks for cars there first"
-            elif (cmd[0] < -.02 or abs(cmd[1]) > .04) and c.unseen(now, pose, cmd):
+            elif (cmd[0] < -.02 or abs(cmd[1]) > .04) and c.unseen(now, pose, cmd, stood=self.leave.stood if self.leave is not None else None):
                 if state in ("WANDER", "HOME") and self.car_turn is None and now > self.car_turned + 6.:       # else he would stand here for good
                     self.car_turn = pose[2] + math.atan2(cmd[1], cmd[0]), now, pose[2]
                 cmd, note = (max(cmd[0], 0.), 0., cmd[2]), "has not looked for cars there lately"

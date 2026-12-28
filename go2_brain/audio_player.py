@@ -253,7 +253,7 @@ class AudioPlayer:
         return dur if self._put(("announce", (louder(data), dur))) else None
 
     def stop(self):
-        self.cut_t = time.time()
+        self.cut_t = time.monotonic()
         self.cut.set()
         return self._put(("stop", None))
 
@@ -266,7 +266,7 @@ class AudioPlayer:
             d = dict(self._st)
             # the robot's state topic sometimes says idle while the clip is still audible, so the
             # clip length from the bank file decides; the state only helps for unknown clips
-            d["playing"] = d["megaphone"] or time.time() < self._clip_end or bool(self._state.get("is_playing"))
+            d["playing"] = d["megaphone"] or time.monotonic() < self._clip_end or bool(self._state.get("is_playing"))
             d["clip"] = self._state.get("current_audio_custom_name", "")
             d["clips"] = len(set(self.clips) | set(self.files))
             d["names"] = sorted(set(self.clips) | set(self.files))   # both are only ever replaced or grow at the start
@@ -275,9 +275,9 @@ class AudioPlayer:
 
     def wait_idle(self, timeout=10.0):
         """For the CLI: wait until the queue is empty and nothing is playing."""
-        t_end = time.time() + timeout
+        t_end = time.monotonic() + timeout
         time.sleep(0.6)
-        while time.time() < t_end:
+        while time.monotonic() < t_end:
             st = self.status()
             if st["queued"] == 0 and not st["busy"] and not st["playing"] and not st["megaphone"]:
                 return True
@@ -286,7 +286,7 @@ class AudioPlayer:
 
     def _put(self, req):
         try:
-            self.q.put_nowait((time.time(), req))
+            self.q.put_nowait((time.monotonic(), req))
             return True
         except queue.Full:
             with self.lock:
@@ -380,11 +380,11 @@ class AudioPlayer:
         computed from the file length (the robot's state topic can report idle too early, seen
         2026-12-21). Other clips: the state, with the first second after a play counted as playing
         because the state shows a new clip only ~0.25-0.4 s after the command."""
-        t_end = time.time() + limit
-        while time.time() < t_end:
+        t_end = time.monotonic() + limit
+        while time.monotonic() < t_end:
             with self.lock:
                 playing = bool(self._state.get("is_playing"))
-            now = time.time()
+            now = time.monotonic()
             if now >= self._clip_end and not playing and now - self._play_t > 1.0:
                 return
             time.sleep(0.05)
@@ -395,12 +395,12 @@ class AudioPlayer:
         if secs is not None:
             data, dur = looped(data, secs), secs
         parts = _chunks(data, SAY_CHUNK)
-        tw = time.time()
+        tw = time.monotonic()
         self._wait_clip_end()
-        if time.time() - tw > 0.1:
-            self.log("[audio] speech waited %.1f s for a clip to end" % (time.time() - tw))
+        if time.monotonic() - tw > 0.1:
+            self.log("[audio] speech waited %.1f s for a clip to end" % (time.monotonic() - tw))
         self._set(megaphone=True)
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
             self._sure(API_MEGA_ENTER)
             for i, ch in enumerate(parts, 1):
@@ -409,7 +409,7 @@ class AudioPlayer:
                 self._sure(API_MEGA_CHUNK, {"current_block_size": len(ch), "block_content": ch,
                                             "current_block_index": i, "total_block_number": len(parts)})
             # it begins when the last piece is there; leaving megaphone mode stops playback, so wait for the audio length plus a tail (0.5 s cut the end off)
-            self.begins = time.time() - t0
+            self.begins = time.monotonic() - t0
             self.cut.wait(max(0.0, dur + self.tail))
         except RuntimeError:
             if not self.cut.is_set():                      # stopped while it did not answer: no fault
@@ -419,7 +419,7 @@ class AudioPlayer:
                 self._sure(API_MEGA_EXIT, end=True)           # or it stays in this mode
             finally:
                 self._set(megaphone=False)
-        return time.time() - t0, dur
+        return time.monotonic() - t0, dur
 
     def _setup(self):
         if self.hub is None:
@@ -456,7 +456,7 @@ class AudioPlayer:
 
         while True:
             t, (kind, arg) = self.q.get()
-            if kind in SOUNDS and time.time() - t > self.max_age * (4 if kind in ("music", "announce") else 1):      # a dance goes on for longer: late is better than silent
+            if kind in SOUNDS and time.monotonic() - t > self.max_age * (4 if kind in ("music", "announce") else 1):      # a dance goes on for longer: late is better than silent
                 with self.lock:
                     self._st["dropped"] += 1
                 continue
@@ -474,7 +474,7 @@ class AudioPlayer:
                     if uid is None:
                         raise RuntimeError("unknown clip " + arg)
                     self._call(API_PLAY, {"unique_id": uid})
-                    self._play_t = time.time()
+                    self._play_t = time.monotonic()
                     if arg in self.durations:      # ~0.35 s from command to sound, measured
                         self._clip_end = self._play_t + 0.35 + self.durations[arg]
                 elif kind == "music":
@@ -528,22 +528,22 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     p = AudioPlayer(a.iface, a.bank, a.volume, dry_run=a.dry_run, rate=a.rate, tail=a.tail).start()
-    t_end = time.time() + 20.0
-    while not p.status()["ok"] and time.time() < t_end:   # covers the first retries
+    t_end = time.monotonic() + 20.0
+    while not p.status()["ok"] and time.monotonic() < t_end:   # covers the first retries
         time.sleep(0.2)
     if not p.status()["ok"]:
         return 1
     if a.list:
         for name, uid in sorted(p.clips.items()):
             print("%s\t%s" % (uid, name))
-    t0 = time.time()
+    t0 = time.monotonic()
     if a.play:                       # queued back to back, like the control loop would
         p.play(a.play)
     if a.say:
         p.say(a.say)
     if a.play or a.say:
         p.wait_idle(60)
-        print("[audio] done in %.1f s" % (time.time() - t0))
+        print("[audio] done in %.1f s" % (time.monotonic() - t0))
     print("[audio] status:", json.dumps(p.status()))
     return 0
 

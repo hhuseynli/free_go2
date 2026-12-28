@@ -293,6 +293,18 @@ class NeoTest(Base):
         self.assertLess(r.x, x0 - .08)
         self.assertGreater(ctl.cars.nearest(ctl.pose)[1], cars.BASE - .1)
 
+    def test_floor_he_walked_on_is_not_trusted_for_long(self):
+        """Somebody parked behind him while he backed away from another car (simulator, seed 6004321)."""
+        c = cars.Cars(None)
+        for k in range(20):
+            c.trod.append((k * .4, (k * .1, 0., 0.)))                       # 1.9 m ahead in 7.6 s
+        at, back = (1.9, 0., 0.), (-.22, 0., 0.)
+        self.assertFalse(c.unseen(8., at, back))
+        self.assertTrue(c.unseen(17., at, back))
+        self.assertFalse(c.unseen(17., at, back, stood=at))                 # the first step away from where he stood
+        self.assertTrue(c.unseen(17., (1.2, 0., 0.), back, stood=at))       # and no farther
+        self.assertTrue(c.unseen(24., at, back, stood=at))
+
     def test_turns_and_looks_before_a_blind_step(self):
         ctl, r = self.cars_world((-.6, -1., 0.))
         self.go(ctl, 2)

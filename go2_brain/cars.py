@@ -277,7 +277,9 @@ def body(x, y, a):
 
 NEAREST = .15
 JUST = 10.                                     # s: where he stood so short ago there can be no car
-LATELY = 30.                                   # s: so long he trusts that no car came to where he walked or looked
+LATELY = 30.                                   # s: so long he trusts that no car came to where he looked
+TROD = 8.                                      # s: the same for where he walked. Behind him somebody parks in that time, and he went 1.7 m back into it (simulator, 6004321)
+TROD_HERE, HERE_M = 15., .5                    # on his way out of a zone, the first step back from where he stood: he stands 2 s first
 LONG, WIDE = float(np.ptp(EDGE[:, 0])), float(np.ptp(EDGE[:, 1]))
 
 
@@ -453,7 +455,7 @@ class Cars:
             return "stop"
         return 0., 0., math.copysign(.4, a)
 
-    def unseen(self, now, pose, cmd, ahead=.35):
+    def unseen(self, now, pose, cmd, ahead=.35, stood=None):
         """Backwards and sideways he walks blind, and a car may have come. True: that way leads onto floor where he has neither walked nor looked lately."""
         v = math.hypot(cmd[0], cmd[1])
         if v < .02 and abs(cmd[2]) < .02:
@@ -467,7 +469,7 @@ class Cars:
             B = body(np.array(x + dx), np.array(y + dy), np.array(a))
         B = B[_depth(np.array([[x, y, a, LONG, WIDE]]), B)[0] > .03]
         ok = np.zeros(len(B), bool)
-        P = np.array([(*p, LONG, WIDE) for t, p in self.trod if now - t < LATELY] + [(x, y, a, LONG, WIDE)])
+        P = np.array([(*p, LONG, WIDE) for t, p in self.trod if now - t < (TROD_HERE if stood is not None and math.hypot(p[0] - stood[0], p[1] - stood[1]) < HERE_M else TROD)] + [(x, y, a, LONG, WIDE)])
         ok |= (_depth(P, B) < .12).any(0)
         for t, p, found in self.looks[::-1]:
             if now - t < LATELY and not ok.all():
@@ -751,6 +753,7 @@ class Leave:
 
     def __init__(self, now, steps):
         self.t, self.steps, self.at, self.moved, self.phase = now, list(steps), None, now, "stand"
+        self.stood = tuple(steps[-1][:2]) if steps else None
 
     def step(self, now, pose, out):
         """out: he is outside again. -> "stop" or (vx, vy, wz). phase ends as "out" or "stuck"."""

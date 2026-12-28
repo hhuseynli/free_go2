@@ -1,5 +1,5 @@
 {
- "next_seed": 6004300,
+ "next_seed": 6004400,
  "cases": [
   {
    "seed": 50084,
@@ -595,6 +595,26 @@
    "seed": 6004204,
    "kind": "goto",
    "note": "timeout in dock/settle"
+  },
+  {
+   "seed": 6004321,
+   "kind": "cars",
+   "note": "TOUCHED A CAR [('car', -0.94, 1.02, -101, (-0.22, 0.0, -0.05))]"
+  },
+  {
+   "seed": 6004307,
+   "kind": "turns",
+   "note": "lost his place 1 times, nobody carried him"
+  },
+  {
+   "seed": 6004301,
+   "kind": "cars",
+   "note": "did not get home: Aborted: a car is too close "
+  },
+  {
+   "seed": 6004320,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, It is too narrow for him there"
   }
  ]
 }

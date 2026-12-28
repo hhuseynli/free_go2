@@ -20,7 +20,7 @@ class Hub:
         self.calls, self.late, self.slow = [], 0, None
 
     def call(self, api, param, wait=None):
-        self.calls.append((time.time(), api, json.loads(param)))
+        self.calls.append((time.monotonic(), api, json.loads(param)))
         if api == self.slow and self.late:
             self.late -= 1
             return 3104, ""
@@ -61,9 +61,9 @@ class StreamTest(unittest.TestCase):
         self.assertEqual(self.apis().count(ap.API_MEGA_ENTER), 2)
 
     def done(self, p, limit=5.):
-        t = time.time() + limit
+        t = time.monotonic() + limit
         time.sleep(.05)
-        while time.time() < t and (p.status()["busy"] or p.status()["queued"]):
+        while time.monotonic() < t and (p.status()["busy"] or p.status()["queued"]):
             time.sleep(.01)
 
     def test_announcement(self):
@@ -116,10 +116,10 @@ class StreamTest(unittest.TestCase):
         p.play("hi_pat_1")
         time.sleep(.3)
         p.play("hi_pat_1")                                               # waiting: goes too
-        t = time.time()
+        t = time.monotonic()
         p.stop()
         self.done(p)
-        self.assertLess(time.time() - t, 1.)
+        self.assertLess(time.monotonic() - t, 1.)
         self.assertEqual(self.apis().count(ap.API_MEGA_ENTER), 1)
         p.play("hi_pat_1")
         time.sleep(.3)
@@ -158,11 +158,11 @@ class StreamTest(unittest.TestCase):
         self.assertTrue(p.status()["playing"])
         self.assertEqual(self.heard()[:1], [60.])
         self.assertLess(max(c[2]["total_block_number"] for c in self.hub.calls if c[1] == ap.API_MEGA_CHUNK), 8)      # 0.1-0.2 s each
-        t = time.time()
+        t = time.monotonic()
         p.stop()
         p.play("hi_pat_1")                                               # the happy sound after it
         self.done(p)
-        self.assertLess(time.time() - t, 2.)
+        self.assertLess(time.monotonic() - t, 2.)
         self.assertEqual((self.apis().count(ap.API_MEGA_ENTER), p.status()["last"], p.status()["error"]), (2, "hi_pat_1", ""))
 
     def test_the_second_dance_has_its_own_music(self):
