@@ -53,6 +53,14 @@ MIC=plughw:2,0
 | 12 | Carried away | wandering off, carry him 3 m, let him live, "Go charge" | finds the charger |
 | 13 | Three hours with everything on | somebody stays near | no rescue, no collision |
 
+## A new place (from 6.0)
+
+- **New map:** clear the map and let him wander. He first walks about the whole place, room by room, then he strolls ("Getting to know the place" in the app). Doors open, one person with him.
+  A doorway must leave about 5 cm on both sides of him, with "Cars here" on 30 cm.
+- **Send him somewhere:** Map page, tap the floor, Go. STOP, the joystick, the remote or "Stop walking there" end it. He does not go to places that he cannot reach.
+- **"Cars here" on:** he keeps 25 cm more distance from everything, except around the charger. The LiDAR sees the lower edge of a car, the doors and bumpers stick out over it, and
+  the camera on his back cannot see things at its own height.
+
 ## First test beside a real car
 
 Two people, one with the remote in hand all the time. An own old car or one with a soft cover, not one for sale. Taped area otherwise empty. Wandering off, Neo off the
