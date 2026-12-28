@@ -159,6 +159,17 @@ class LifeTest(Base):
         self.assertLessEqual(lf.until - 100., 5.)
 
 
+class ElsewhereTest(unittest.TestCase):
+    def test_not_always_the_room_he_knows_best(self):
+        lf = life.Life(0., random.Random(1))
+        rnd = random.Random(2)
+        room = lambda x, n: [(x + rnd.uniform(0, 3), rnd.uniform(0, 3)) for _ in range(n)]
+        c = room(10., 60) + room(0., 2000)                              # the other room: a few steps, long ago
+        goals = [lf.elsewhere(c)[0] > 5. for _ in range(400)]
+        self.assertGreater(sum(goals), 200)
+        self.assertLess(sum(goals), 380)
+
+
 class SurveyTest(unittest.TestCase):
     """2026-12-28: on a new map he stopped exploring after 10 m."""
 

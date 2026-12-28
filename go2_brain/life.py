@@ -21,8 +21,8 @@ AFTER = {
 }
 NAP_GAP_S = 300.0            # not one nap after the other
 NAP_ROOM = (0.5, 0.95)       # m to the nearest wall or furniture: beside it, never in the middle where people trip over it
-WALK_ROOM = 0.6
-NEAR_M, FAR_M = 1.5, 7.0     # length of a stroll
+WALK_ROOM = 0.45
+NEAR_M, FAR_M = 1.5, 10.0    # length of a stroll
 KNOWN = 60                   # points of its own trail before it stops exploring (about 10 m walked)
 # On a new map he first walks about the whole place (the owner, 2026-12-28): until all floor that he can get to is this near to where he has been. After 10 m he
 # used to stroll only between places he knew, and most of a big room stayed unseen.
@@ -150,6 +150,13 @@ class Life:
         good = (room >= NAP_ROOM[0]) & (room <= NAP_ROOM[1]) if nap else room >= WALK_ROOM
         return [tuple(p) for p in t[good].tolist()]
 
+    def elsewhere(self, c):
+        """Where he has not been for longest is the most likely, every half metre of floor counts once. Before 6.0 every step he ever took counted: the room
+        where he had walked most drew him back again and again (the owner, 2026-12-28)."""
+        last = {(int(x // .5), int(y // .5)): k for k, (x, y) in enumerate(c)}          # c is in the order in which he walked
+        k = sorted(last.values())
+        return c[self.rnd.choices(k, [len(k) - i for i in range(len(k))])[0]]
+
     def stroll(self, now, grid, gw, view, pose, speed, vel, nap=False):
         """-> command, or None when it has arrived or there is nowhere to go."""
         if self.goal is None:
@@ -159,8 +166,8 @@ class Life:
             c = self.places(grid, pose, nap)
             if not c or self.fails >= 3:
                 return None
-            self.goal = self.rnd.choice(c)
-            if self.friends and not nap and self.rnd.random() < 0.5:
+            self.goal = self.rnd.choice(c) if nap else self.elsewhere(c)
+            if self.friends and not nap and self.rnd.random() < 0.2:
                 f = self.rnd.choice(self.friends)
                 self.goal = min(c, key=lambda p: math.hypot(p[0] - f[0], p[1] - f[1]))
             gw.reset()
