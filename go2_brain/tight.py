@@ -43,7 +43,7 @@ def _free(occ, margin):
     return np.stack([cv2.dilate(o, m, borderType=cv2.BORDER_CONSTANT, borderValue=0) == 0 for m in _cache[margin]], 2)
 
 
-def plan(view, pose, goal, half=1.7):
+def plan(view, pose, goal, half=1.7, margins=MARGINS):
     """pose (x, y, yaw), goal (x, y), any heading. -> [(x, y, yaw), ...] or []."""
     i0, j0 = int((pose[0] - half - view.ox) / RES), int((pose[1] - half - view.oy) / RES)
     n = int(2 * half / RES)
@@ -63,7 +63,7 @@ def plan(view, pose, goal, half=1.7):
     at_goal = ((ii - gi) ** 2 + (jj - gj) ** 2 <= 9)[:, :, 0]
     air = getattr(view, "air", 0.0)
     wide = _free(occ, 0.08 + air)
-    for margin in MARGINS:
+    for margin in margins:
         F = (_free(occ, margin + air) & seen[:, :, None]) | here
         if not (F & at_goal[:, :, None]).any():
             continue
@@ -101,18 +101,27 @@ def plan(view, pose, goal, half=1.7):
 
 
 class Follow:
-    """Walks a plan. step() -> (vx, vy, wz), "done" or "stuck".
+    """Walks a plan. step() -> (vx, vy, wz), "done", "stuck" or "touch" (only with air).
     Of the motions the Go2 can do and the last safety check lets through, the one that ends nearest to the plan."""
     STALL_S = 7.0
     AIMS = [(3.0, 1, 0.35), (1.2, 2, 0.35), (0.0, 4, 0.5)]    # no progress for s -> steps ahead to aim at, s to look ahead
     WAYS = ([(v, 0.0, w) for v in (0.2, -0.2) for w in (-0.4, 0.0, 0.4)] + [(0.0, v, 0.0) for v in (0.25, -0.25)]
             + [(0.0, 0.0, w) for w in (0.5, -0.5)])       # the Go2 ignores weaker ones
 
-    def __init__(self, path, now):
-        self.path, self.k, self.t = path, 0, now
+    PUSH_S = 1.6             # with air: sent, but not moved for so long means that he touches something
+
+    def __init__(self, path, now, air=0.0):
+        """air: m that the last check keeps free around the body. 0: all that fits, for the way to the charger."""
+        self.path, self.k, self.t, self.air = path, 0, now, air
+        self.at, self.at_t = None, now
         self.last, self.look = None, 0.5         # look: wander.py's last check looks ahead just as far
 
     def step(self, view, pose, now):
+        if self.air:
+            if self.last is None or self.at is None or math.hypot(pose[0] - self.at[0], pose[1] - self.at[1]) > 0.02 or abs(wrap(pose[2] - self.at[2])) > 0.05:
+                self.at, self.at_t = tuple(pose[:3]), now
+            elif now - self.at_t > self.PUSH_S:
+                return "touch"
         P = self.path
         cost = [self._off(p, pose) for p in P[self.k:self.k + 9]]
         k = self.k + int(np.argmin(cost))
@@ -129,7 +138,7 @@ class Follow:
             c, s = math.cos(a) * T, math.sin(a) * T
             end = (pose[0] + c * w[0] - s * w[1], pose[1] + s * w[0] + c * w[1], pose[2] + w[2] * T)
             off = self._off(q, end) - (0.015 if w == self.last else 0.0)              # no dithering between two
-            if (best is None or off < best[0]) and check_cmd(view, pose, w, horizon=T)[0] == w:
+            if (best is None or off < best[0]) and check_cmd(view, pose, w, horizon=T, margin=self.air)[0] == w:
                 best = (off, w)
         self.last = best[1] if best else None
         return self.last or (0.0, 0.0, 0.0)
@@ -145,7 +154,8 @@ class Wedge:
     PUSH_S, TRY_S, REST_S = 5.0, 2.0, 15.0
     WAYS = [(-0.22, 0.0, 0.0), (0.22, 0.0, 0.0), (0.0, 0.25, 0.0), (0.0, -0.25, 0.0), (0.0, 0.0, 0.6), (0.0, 0.0, -0.6)]
 
-    def __init__(self):
+    def __init__(self, push=PUSH_S):
+        self.push = push
         self.at, self.pushed, self.last, self.ways, self.t, self.rest = None, 0.0, None, [], 0.0, -1e9
 
     def _moved(self, pose, d, a):
@@ -167,7 +177,7 @@ class Wedge:
             self.at, self.pushed = tuple(pose[:3]), 0.0
         if abs(sent[0]) >= 0.14 or abs(sent[1]) >= 0.2 or abs(sent[2]) >= 0.3:      # the Go2 ignores weaker ones
             self.pushed += dt
-        if self.pushed > self.PUSH_S and now - self.rest > self.REST_S:
+        if self.pushed > self.push and now - self.rest > self.REST_S:
             push = [sent[0] / 0.22, sent[1] / 0.25, sent[2] / 0.6]
             self.ways = sorted(self.WAYS, key=lambda w: w[0] / 0.22 * push[0] + w[1] / 0.25 * push[1] + w[2] / 0.6 * push[2])
             self.t = now

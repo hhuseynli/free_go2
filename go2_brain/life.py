@@ -51,7 +51,7 @@ class Life:
     def new_place(self):
         """Another map: he has to get to know it."""
         self.whole, self.began, self.spot, self.spot_t, self.left_out = False, None, None, 0.0, []
-        self.trip = None
+        self.trip, self.shut = None, []           # shut: [(x, y, until)], gaps that he could not get through
 
     def unseen(self, grid, pose):
         """Floor he can stand on and has not been near to, the nearest first: [(x, y)]"""
@@ -78,10 +78,14 @@ class Life:
             p = p[np.hypot(p[:, 0] - x, p[:, 1] - y) > .8]
         return [tuple(q) for q in p[np.argsort(np.hypot(p[:, 0] - pose[0], p[:, 1] - pose[1]))].tolist()]
 
-    @staticmethod
-    def _way(grid, pose, spots, now):
+    def _way(self, grid, pose, spots, now):
         """Over floor he has seen; else through what he has not seen yet: another room often begins behind such a strip in the doorway."""
-        return homing.route(grid, pose, spots, now) or homing.route(grid, pose, spots, now, hope=True)
+        return homing.route(grid, pose, spots, now, self.shut) or homing.route(grid, pose, spots, now, self.shut, hope=True)
+
+    def _shut(self, now):
+        self.shut = [q for q in self.shut if q[2] > now]
+        if self.trip.narrow is not None:
+            self.shut.append((*self.trip.narrow, now + AGAIN_S))
 
     def _to_unseen(self, grid, pose, now):
         self.left_out = [q for q in self.left_out if now - q[2] < AGAIN_S]
@@ -94,6 +98,7 @@ class Life:
         if self.trip is not None and (not self.trip.active() or now - self.spot_t > SPOT_S):
             if self.trip.phase != "there":
                 self.left_out.append((*self.spot, now))
+                self._shut(now)
             self.spot = self.trip = None
         if self.trip is None:
             way = self._to_unseen(grid, pose, now) if now - self.began < SURVEY_S else []
@@ -102,7 +107,7 @@ class Life:
                 gw.reset()
                 return None
             self.spot, self.spot_t = way[-1], now
-            self.trip = homing.Walk(grid, gw, self.spot, pose, now, self.log)
+            self.trip = homing.Walk(grid, gw, self.spot, pose, now, self.log, self.shut)
         return self.trip.step(view, pose, speed, now, vel)
 
     def met(self, pose):
@@ -159,12 +164,13 @@ class Life:
                 f = self.rnd.choice(self.friends)
                 self.goal = min(c, key=lambda p: math.hypot(p[0] - f[0], p[1] - f[1]))
             gw.reset()
-            self.trip = homing.Walk(grid, gw, self.goal, pose, now, self.log)
+            self.trip = homing.Walk(grid, gw, self.goal, pose, now, self.log, self.shut)
         raw = self.trip.step(view, pose, speed, now, vel)
         if self.trip.phase == "there" or now > self.until + 20.0 and self.trip.tight is None:
             gw.reset()
             return None
         if self.trip.phase == "failed":
+            self._shut(now)
             self.goal, self.trip, self.fails = None, None, self.fails + 1
             return "stop"
         return raw

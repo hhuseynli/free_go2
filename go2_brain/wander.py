@@ -1712,7 +1712,7 @@ class Controller:
                 held = now - t > 1.5 and abs(math.remainder(pose[2] - a0, 2 * math.pi)) < .15      # caught on something: not now, and not again soon
                 a = math.remainder(a - pose[2], 2 * math.pi)
                 turn = (0., 0., math.copysign(.5, a))
-                if state not in ("WANDER", "HOME") or abs(a) < .35 or now - t > 9. or held or check_cmd(self.view, pose, turn, obs.xy)[0] != turn:
+                if state not in ("WANDER", "HOME") or abs(a) < .35 or now - t > 9. or held or check_cmd(self.view, pose, turn, obs.xy, margin=min(.05 - self.view.air, 0.))[0] != turn:      # on the spot he needs 5 cm of the extra air
                     self.car_turn, self.car_turned = None, now + 25. * held
                 else:
                     cmd, note = turn, "looks for cars there first"

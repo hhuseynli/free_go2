@@ -423,6 +423,24 @@ class GotoTest(HomingTest):
             self.assertIn("charger", ctl.api("/api/goto", {"x": -2., "y": -1.})["error"])
         self.assertIsNone(ctl.home)
 
+    def test_what_the_app_counts_on(self):
+        ctl, r = self.room()
+        self.assertTrue(ctl.api("/api/goto", {"on": False})["ok"])               # nothing to stop
+        self.assertTrue(ctl.api("/api/goto", {"x": -2., "y": -1.})["ok"])
+        for _ in range(10):
+            self.clock.t += .1
+            ctl.step(self.clock.t)
+        self.assertTrue(ctl.scene_json().get("path"))                            # the way is drawn
+        self.assertTrue(ctl.api("/api/goto", {"x": 0., "y": 1.5})["ok"])         # another place on the way
+        run(ctl, r, self.clock)
+        self.assertLess(math.hypot(r.x, r.y - 1.5), .6)
+        for _ in range(60):
+            self.clock.t += .1
+            ctl.step(self.clock.t)
+        self.assertEqual(ctl.status["goto"]["phase"], "there")                   # long enough for the app to see it
+        ctl.reset_map()
+        self.assertFalse(ctl.api("/api/goto", {"x": -2., "y": -1.})["ok"])
+
     def test_when_he_loses_his_place_he_does_not_go_home_instead(self):
         ctl, r = self.room()
         ctl.api("/api/goto", {"x": -2., "y": -1.})

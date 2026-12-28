@@ -734,6 +734,17 @@ def tapped(ctl, r, g, clock, go, each=None, least=1.5):
     ij = np.argwhere(v.known & (v.dist > .55))
     P = np.stack([v.ox + (ij[:, 0] + .5) * gridnav.RES, v.oy + (ij[:, 1] + .5) * gridnav.RES], 1)
     P = P[np.hypot(P[:, 0] - ctl.pose[0], P[:, 1] - ctl.pose[1]) > least]
+    # nobody can walk through the window: only where the real floor leads (the map also shows floor behind glass)
+    plan, turn = r.plan, r.yaw_ - ctl.pose[2]
+    c, s, d = math.cos(turn), math.sin(turn), P - np.array(ctl.pose[:2])
+    ij = np.stack([(r.x + c * d[:, 0] - s * d[:, 1] - plan.ox) / gridnav.RES, (r.y + s * d[:, 0] + c * d[:, 1] - plan.oy) / gridnav.RES], 1).astype(int)
+    lab = cv2.connectedComponents((plan.dist >= .25).astype(np.uint8))[1]
+    i, j = plan.cell(r.x, r.y)
+    near = lab[max(i - 6, 0):i + 7, max(j - 6, 0):j + 7]
+    inside = (ij >= 0).all(1) & (ij < lab.shape).all(1)
+    P, ij = P[inside], ij[inside]
+    if (near > 0).any() and len(P):
+        P = P[lab[ij[:, 0], ij[:, 1]] == np.bincount(near[near > 0]).argmax()]
     if not len(P):
         return "nothing free", 0.
     x, y = P[g.integers(len(P))].tolist()

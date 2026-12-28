@@ -169,6 +169,8 @@ class Homing:
     NO_ROUTE_S = 14.0            # one full turn on the spot
     STALL_S = 25.0
     TIGHT_S, TIGHTS = 12.0, 4    # no closer for so long: a careful manoeuvre (tight.py), at most so many in a row
+    PUSH_S = tight.Wedge.PUSH_S            # s of pushing without moving before he lets go
+    MARGINS, AIR = tight.MARGINS, 0.0      # m of air in a careful manoeuvre: home he squeezes through all that fits
     tight = None                 # the manoeuvre in progress
     GAP_S, SHUT_S = 45.0, 300.0  # no closer for so long, also with backing out: that gap is too tight, take another way
     RETRY = ("Tag 0 not found", "Tag lost", "Unstable tag", "Path blocked", "No room to turn", "Cannot move that way",
@@ -188,8 +190,9 @@ class Homing:
         self.phase, self.result, self.info = "go", "", "Going back to the charger"
         self.tries, self.tried, self.at = 0, [], None
         self.explores = 0
+        self.touches, self.narrow = 0, None            # pushed against something in a narrow place; where
         self.rounds, self.began = 0, now
-        self.wedge = tight.Wedge()
+        self.wedge = tight.Wedge(self.PUSH_S)
         self.shut = []               # [(x, y, until)]: gaps it could not get through
         self.face_dir = 0
         self.fresh = True            # the planner is reset by the control loop, not by the thread that asked
@@ -315,15 +318,18 @@ class Homing:
                     break
                 if d > 0.5 and float(view.dist_at(np.array(p[0]), np.array(p[1]))) >= HALF_W + 0.05:
                     goal = p
-            path = tight.plan(view, pose, goal) if goal is not None else []
+            path = tight.plan(view, pose, goal, margins=self.MARGINS) if goal is not None else []
             self.log("[home] tight place: %s" % ("careful manoeuvre, %d steps" % len(path) if path else "no way found"))
             if not path:
                 return "stop"
-            self.tight = tight.Follow(path, now)
+            self.tight = tight.Follow(path, now, self.AIR)
         cmd = self.tight.step(view, pose, now)
         self.info = "Careful manoeuvre through a tight place"
         if isinstance(cmd, str):
             self.log("[home] manoeuvre " + cmd)
+            if cmd == "touch":
+                self.touches += 1
+                self.narrow = pose[:2]
             self.tight, self.path, self.plan_t = None, [], -1e9
             self.gw.reset()
             self.tight_t = now if cmd == "done" else now - self.TIGHT_S + 2.0       # stuck: plan anew from here
@@ -347,6 +353,7 @@ class Homing:
             if isinstance(loose, str):
                 self.log("[home] caught on something: " + ("loose again" if loose == "free" else "cannot get loose"))
                 self.tight, self.plan_t = None, -1e9
+                self.touches, self.narrow = self.touches + 1, pose[:2]
                 self.gw.reset()
                 return "stop"
             if loose is not None:
@@ -388,6 +395,7 @@ class Homing:
                 d = view.dist_at(np.array([p[0] for p in q]), np.array([p[1] for p in q]))
                 q = q[int(np.argmin(d))]
                 shut = self.shut + [(q[0], q[1], now + self.SHUT_S)]
+                self.narrow = q
                 if not self._route(pose, now, shut):          # the only way: a new run-up, not a closed door
                     return self._explore("Cannot get through at %.1f, %.1f" % (q[0], q[1]), now)
                 self.log("[home] cannot get through at %.1f, %.1f - looking for another way" % (q[0], q[1]))
@@ -446,8 +454,10 @@ class Homing:
 
 class Goto(Homing):
     """To a place that somebody tapped on the map: the same way of walking as home, but there he just stands."""
-    AT_M, NEAR_M = 0.25, 0.5         # there; the place itself may be taken: next to it is good enough
+    AT_M, NEAR_M = 0.35, 0.5         # there; the place itself may be taken: next to it is good enough
     EXPLORES = 2
+    PUSH_S = 2.0
+    MARGINS, AIR = (0.07, 0.05), 0.02     # no trip that has to be: a gap that is too narrow stays unused
 
     def __init__(self, grid, gw, xy, src, now, log=print):
         pad = Pad()                  # no charger: only says in which numbers the map is
@@ -489,6 +499,8 @@ class Goto(Homing):
             self.gw.reset()
             self.log("[goto] there")
             return "stop"
+        if self.touches >= 2 and self.phase == "go" and self.tight is None:         # not again and again against the same door frame
+            return self.fail("It is too narrow for him there")
         out = super().step(view, pose, speed, now, vel)
         self.info = self.info.replace("Going back to the charger", "Walking there").replace("way back to the charger", "way there")
         return out
@@ -499,9 +511,9 @@ class Walk(Goto):
     to and fro until the time was up, and stayed in the rooms that he knew (the owner, 2026-12-28)."""
     AT_M, EXPLORES = 0.35, 0
 
-    def __init__(self, grid, gw, xy, pose, now, log=print):
+    def __init__(self, grid, gw, xy, pose, now, log=print, shut=()):
         super().__init__(grid, gw, xy, pose[3] if len(pose) > 3 else None, now, lambda m: log(m.replace("[home]", "[stroll]")) if "tight" in m or "caught" in m else None)
-        self.last = now
+        self.last, self.shut = now, list(shut)
 
     def step(self, view, pose, speed, now, vel=None, tag=None):
         if now - self.last > 1.0 and self.active():          # he did something else meanwhile: that is not "no progress"

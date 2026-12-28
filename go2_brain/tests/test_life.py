@@ -183,7 +183,7 @@ class SurveyTest(unittest.TestCase):
                 self.assertTrue(ctl.life.whole, scene)
                 self.assertEqual(r.collisions, 0)
                 left = len(ctl.life.left_out)
-                self.assertTrue(left or not ctl.life.unseen(ctl.grid, ctl.pose))
+                self.assertEqual(ctl.life._to_unseen(ctl.grid, ctl.pose, clock.t), [])
                 self.assertLessEqual(left, 1, scene)
                 xs = np.array(ctl.grid.trail)
                 self.assertGreater(np.ptp(xs[:, 0]), 3., scene)                    # not only where he began
