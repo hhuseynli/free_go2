@@ -15,6 +15,7 @@ import time
 import cv2
 import numpy as np
 
+import blackbox
 from gridnav import FOOTPRINT, RES, _wrap_arr, wrap
 from sight import FRONT_X, front_ray
 
@@ -339,7 +340,7 @@ class Cars:
         if self.path:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             if self.fresh and os.path.exists(self.path):
-                os.replace(self.path, os.path.join(os.path.dirname(self.path), time.strftime("old_%Y%m%d_%H%M%S_cars.json")))
+                os.replace(self.path, blackbox.unused(os.path.join(os.path.dirname(self.path), time.strftime("old_%Y%m%d_%H%M%S_cars.json"))))
             self.fresh = False
             with open(self.path + ".tmp", "w") as f:
                 json.dump(dict(on=self.on, cars=[c.data() for c in self.list], old=[c.data() for c in self.old]), f)

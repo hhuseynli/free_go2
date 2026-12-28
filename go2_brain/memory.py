@@ -10,6 +10,8 @@ import os
 import threading
 import time
 
+import blackbox
+
 KEEP = {"table", "chair", "sofa", "plant", "screen", "bag", "fridge"}
 SEAT = {"chair", "sofa"}                    # the object model mixes these two up
 
@@ -227,7 +229,7 @@ class Memory:
                     d = {k: [dict({n: round(float(o[n]), 3) for n in "xyalw"}, k=o["k"], legs=o["legs"], n=o["n"]) for o in L] for k, L in (("things", self.things), ("old", self.old))}
                 os.makedirs(os.path.dirname(self.path), exist_ok=True)
                 if self.fresh and os.path.exists(self.path):
-                    os.replace(self.path, os.path.join(os.path.dirname(self.path), time.strftime("old_%Y%m%d_%H%M%S_things.json")))
+                    os.replace(self.path, blackbox.unused(os.path.join(os.path.dirname(self.path), time.strftime("old_%Y%m%d_%H%M%S_things.json"))))
                 self.fresh = False
                 with open(self.path + ".tmp", "w") as f:
                     json.dump(d, f)

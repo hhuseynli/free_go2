@@ -12,6 +12,17 @@ def r(v, n=3):
     return None if v is None else [round(float(q), n) for q in v]
 
 
+def unused(path):
+    """This name, or with _2, _3... when a file has it. After a power cut the clock can start in the past, and then names made from the time come again."""
+    head, name = os.path.split(path)
+    base, dot, ext = name.partition(".")
+    n = 1
+    while os.path.exists(path):
+        n += 1
+        path = os.path.join(head, "%s_%d%s%s" % (base, n, dot, ext))
+    return path
+
+
 class BlackBox:
     KEEP = 40
 
@@ -21,7 +32,7 @@ class BlackBox:
         old = sorted(f for f in os.listdir(folder) if f.startswith("run_") and f.endswith(".jsonl.gz"))
         for f in old[:max(0, len(old) - self.KEEP + 1)]:
             os.remove(os.path.join(folder, f))
-        self.path = os.path.join(folder, time.strftime("run_%Y%m%d_%H%M%S.jsonl.gz"))
+        self.path = unused(os.path.join(folder, time.strftime("run_%Y%m%d_%H%M%S.jsonl.gz")))
         threading.Thread(target=self._write, daemon=True).start()
 
     def put(self, d):

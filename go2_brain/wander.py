@@ -768,7 +768,7 @@ class Controller:
         self.finder = self.joined = None
         for f in ASIDE:
             try:
-                os.replace(os.path.join(MAP_DIR, f), os.path.join(MAP_DIR, time.strftime("old_%Y%m%d_%H%M%S") + f[5:]))
+                os.replace(os.path.join(MAP_DIR, f), blackbox.unused(os.path.join(MAP_DIR, time.strftime("old_%Y%m%d_%H%M%S") + f[5:])))
             except OSError:
                 pass
 
@@ -777,7 +777,7 @@ class Controller:
         self._lost_places(keep=not (self.finder is not None and self.finder.pad is not None and self.pad.pose is None))
         try:
             if self.finder is not None and self.finder.pad is not None and self.pad.pose is None:
-                os.replace(MAP_FILE, os.path.join(MAP_DIR, time.strftime("old_%Y%m%d_%H%M%S.npz")))
+                os.replace(MAP_FILE, blackbox.unused(os.path.join(MAP_DIR, time.strftime("old_%Y%m%d_%H%M%S.npz"))))
                 return
             self._drop_aside()
             os.replace(MAP_FILE, os.path.join(MAP_DIR, ASIDE[0]))
@@ -3059,7 +3059,7 @@ class Controller:
             if self.disp is not None:
                 self.disp.set_light(0, 0, 0)
             self.measure_gen = self.gen
-            self.measure = measure.Measure(time.monotonic(), self.log, os.path.join(HERE, "logs", time.strftime("measure_%Y%m%d_%H%M%S.json")))
+            self.measure = measure.Measure(time.monotonic(), self.log, blackbox.unused(os.path.join(HERE, "logs", time.strftime("measure_%Y%m%d_%H%M%S.json"))))
         self.log("Measuring started: about 4 minutes, keep the remote in hand")
         return None
 

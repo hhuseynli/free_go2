@@ -4,6 +4,8 @@ import math
 import os
 import time
 
+import blackbox
+
 AHEAD_M, WIDE_M, STEP_M = 0.65, 1.2, 0.05      # the line is drawn this far in front of the body centre, this wide
 
 
@@ -26,7 +28,7 @@ class Walls:
         if self.path:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             if self.fresh and os.path.exists(self.path):
-                os.replace(self.path, os.path.join(os.path.dirname(self.path), time.strftime("old_%Y%m%d_%H%M%S_walls.json")))
+                os.replace(self.path, blackbox.unused(os.path.join(os.path.dirname(self.path), time.strftime("old_%Y%m%d_%H%M%S_walls.json"))))
             self.fresh = False
             with open(self.path + ".tmp", "w") as f:
                 json.dump(dict(lines=self.lines, old=self.old), f)

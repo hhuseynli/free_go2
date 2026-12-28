@@ -23,7 +23,12 @@ fi
 export LD_LIBRARY_PATH=$HOME/cyclonedds_ws/install/cyclonedds/lib:$LD_LIBRARY_PATH
 export OMP_NUM_THREADS=1
 # the log of the last run stays (logs/, the newest 30)
-mkdir -p logs; [ -s wander.log ] && mv wander.log "logs/wander_$(date -r wander.log +%Y%m%d_%H%M%S).log"
+mkdir -p logs
+if [ -s wander.log ]; then                      # never over an older log: after a power cut the clock can start in the past
+    L=logs/wander_$(date -r wander.log +%Y%m%d_%H%M%S); K=$L; I=1
+    while [ -e "$K.log" ]; do I=$((I+1)); K=${L}_$I; done
+    mv wander.log "$K.log"
+fi
 ls -t logs/wander_*.log 2>/dev/null | tail -n +31 | xargs -r rm -f
 nohup python3 -u wander.py --iface eth0 "$@" > wander.log 2>&1 < /dev/null &
 echo "started, PID $!  (log: $(pwd)/wander.log)"
