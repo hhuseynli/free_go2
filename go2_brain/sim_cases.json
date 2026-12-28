@@ -1,5 +1,5 @@
 {
- "next_seed": 6004600,
+ "next_seed": 6004700,
  "cases": [
   {
    "seed": 50084,
@@ -630,6 +630,16 @@
    "seed": 6004516,
    "kind": "turns",
    "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6004613,
+   "kind": "goto",
+   "note": "timeout in dock/search"
+  },
+  {
+   "seed": 6004614,
+   "kind": "turns",
+   "note": "timeout in go/-"
   }
  ]
 }
