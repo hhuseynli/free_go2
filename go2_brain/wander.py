@@ -736,7 +736,12 @@ class Controller:
             looks = not self.map_pending and cp[3:4] == (self.grid.src,) and self._stands() and not lk.turning(now)      # three maps lost in five minutes, each time in a fast turn (2026-12-28)
             moved = looks and not isinstance(self.dockrun, undock.Undock) and self.jump.check(pts, cp, self.grid, now)
             looks = looks and (not docking or self.dockrun.phase == "search")
-            if moved or looks and self.trust.check(pts, cp, self.grid, now, keep=self.joined is not None):
+            lost = looks and self.trust.check(pts, cp, self.grid, now, keep=self.joined is not None)
+            if lost and not moved and self.joined is None and self.jump.since <= self.trust.good_t:
+                self.log("The walls fit badly, but nobody carried him: he keeps his map")
+                self.trust.here(self.grid, now)
+                lost = False
+            if moved or lost:
                 self._lost(now, self.jump.grid if moved else None)
                 self.view, self.pose = None, None                    # one step without a map, then a new start
                 return None

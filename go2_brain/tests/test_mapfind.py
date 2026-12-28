@@ -428,6 +428,20 @@ class JumpTest(unittest.TestCase):
         self.assertEqual(k, 5 + mapfind.Jump.LOOKS - 1)
         self.assertEqual(jump.made, 4 * 1.1)
 
+    def test_since_when_nobody_carried_him(self):
+        """This overrules Trust, so it must never hide a carry."""
+        here, there = (2., 1.9, 0.), (4.9, 2.9, 2.)
+        jump = self.looks([((2. + .1 * k, 1.9, .2 * k),) * 2 for k in range(15)])[1]
+        self.assertEqual(jump.since, 0.)                                       # every look fitted
+        g, last = world(), (3.4, 1.9, 2.8)
+        for t, at in ((16.5, there), (17.6, there)):
+            jump.check(self.scan(g, at, last), last, g, t)
+            self.assertGreater(jump.since, t)                                  # not even one look there counts
+        jump = self.looks([(here, here)] * 5)[1]
+        jump.check(self.scan(g, there, (9., 9., 0.)), (9., 9., 0.), g, 6.)       # too far away to compare: nobody knows
+        self.assertEqual(jump.since, 6.)
+        self.assertGreater(mapfind.Trust.KNOWS, .7)                            # 0.68: the best fit seen after a carry
+
     def test_no_look_for_a_while_is_no_jump_but_a_short_pause_does_not_hide_one(self):
         g, here = world(), (2., 1.9, 0.)
         for pause, found in ((20., True), (60., False)):

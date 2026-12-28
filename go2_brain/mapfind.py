@@ -308,6 +308,7 @@ class Jump:
     The copy from before is kept meanwhile: that is the map to look for the place on."""
     EVERY_S, OLD_S, AWAY_M = 1.0, 30.0, 1.5      # no look for a while (docking, no LiDAR): a copy this old, or from this far away, says nothing
     LOW, LOOKS = 0.62, 4            # how well the walls fit the copy, so many looks in a row. Simulated: carried 0.25-0.54, nine people round him never below 0.79
+    SAME, FAR_M = 0.75, 2.5         # fits so well: the same place as when the copy was made, also seen from this far
     MIN_PTS, REACH, HOLDS = 80, 5.0, 0.8         # HOLDS: a copy is good for comparing when it shows what he sees now
 
     def __init__(self):
@@ -318,6 +319,7 @@ class Jump:
         self.old = self.grid = self.fit = None
         self.t = self.made = -1e9
         self.at, self.low = None, 0
+        self.since = 1e9             # from then on every look fitted the copy before it: nobody carried him since
 
     def check(self, pts, pose, grid, now):
         """pts, pose: on the map, before they are drawn into it. -> True when it is somewhere else; grid: the map from before."""
@@ -332,8 +334,13 @@ class Jump:
         if self.old is not None and now - self.made <= self.OLD_S and math.hypot(pose[0] - self.at[0], pose[1] - self.at[1]) < self.AWAY_M:
             self.fit = self._fits(q, pose)
             if self.fit < self.LOW:
-                self.low += 1
+                self.low, self.since = self.low + 1, 1e9
                 return self.low >= self.LOOKS
+            same = self.fit >= self.SAME
+        else:
+            same = self.old is not None and now - self.made <= self.OLD_S and math.hypot(pose[0] - self.at[0], pose[1] - self.at[1]) < self.FAR_M and self._fits(q, pose) >= self.SAME
+        if not same:
+            self.since = now
         self.low = 0
         self._copy(grid, pose, q, now)
         return False
@@ -364,6 +371,7 @@ class Trust:
     WALKED_M = 1.0
     PROOF = 8                # looks while moving, none of them a bad fit, until a new copy counts
     FADE = 0.94              # a look
+    KNOWS = 0.76             # above everything seen after a carry: he is where he thinks
     LOW, SURE = 0.78, 0.9   # carried away: 0.4-0.68, in place: 0.97, seldom below 0.89 (simulated)
 
     def __init__(self, proved=None):
@@ -372,6 +380,7 @@ class Trust:
         self.moves = 0                               # looks from a new spot, also where there is nothing to compare with
         self.trail = np.zeros((0, 2), np.float32)
         self.t = self.made = -1e9
+        self.good_t = -1e9                           # when he last saw what the copy shows
         self.bad, self.fit, self.at, self.looks, self.since, self.total, self.recent = 0.0, None, None, 0, -1e9, 0.0, 1.0
         if proved is not None:
             self.take(proved, -1e9)
@@ -396,6 +405,11 @@ class Trust:
         for k, v in list(self.grid.__dict__.items()):
             if isinstance(v, np.ndarray):
                 setattr(self.grid, k, v.copy())
+
+    def here(self, grid, now):
+        """Nobody carried him since the copy fitted (Jump.since): then the copy is crooked and he is not lost. Compare with the map of now."""
+        self.take(grid, now)
+        self.bad, self.recent, self.good_t = 0.0, 1.0, now
 
     def _renew(self, grid, now):
         """A newer copy of the map. It waits until the robot moved on and nothing looked wrong: carried just now, the map
@@ -450,4 +464,6 @@ class Trust:
         self.total += self.fit
         self.recent += 0.3 * (self.fit - self.recent)
         self.bad = self.doubt(self.bad, self.fit)
+        if self.fit >= self.KNOWS:
+            self.good_t = now
         return self.bad > self.SURE

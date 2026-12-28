@@ -102,11 +102,11 @@ class ContactTest(unittest.TestCase):
 
     def test_counted_also_when_he_goes_on_pushing(self):
         import homing
-        h = SimpleNamespace(touched=-1e9, touches=0, narrow=None, gw=SimpleNamespace(sent=(.2, 0., 0.)), grid=Mock(), TOUCH_S=90.)
+        h = SimpleNamespace(touched=-1e9, touches=0, narrow=None, gw=SimpleNamespace(sent=(.2, 0., 0.)), grid=Mock(), TOUCH_S=30., spots=[])
         for t in range(0, 20, 3):
             homing.Homing._touched(h, (0., 0., 0.), float(t), self.view(.5, 0.))
         self.assertEqual(h.touches, 3)                                   # 0, 9 and 18 s: before, every new one started the 8 s again
-        self.assertEqual(h.grid.add_virtual.call_count, 7)
+        self.assertEqual(h.grid.add_virtual.call_count, 6)                # from the second time on
 
 if __name__ == "__main__":
     unittest.main()

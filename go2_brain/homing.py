@@ -177,7 +177,7 @@ class Homing:
     NO_ROUTE_S = 14.0            # one full turn on the spot
     STALL_S = 25.0
     TIGHT_S, TIGHTS = 12.0, 4    # no closer for so long: a careful manoeuvre (tight.py), at most so many in a row
-    TOUCH_S = 90.0           # so long he remembers where he touched something
+    TOUCH_S = 30.0           # so long he remembers where he touched something
     PUSH_S = tight.Wedge.PUSH_S            # s of pushing without moving before he lets go
     LAST_AIR = None
     MARGINS, AIR = tight.MARGINS, 0.0      # m of air in a careful manoeuvre: home he squeezes through all that fits
@@ -202,6 +202,7 @@ class Homing:
         self.explores = 0
         self.touched, self.touches, self.narrow = -1e9, 0, None            # pushed against something in a narrow place; where
         self.rounds, self.began = 0, now
+        self.spots = []                         # where he touched something
         self.wedge, self.loosening = tight.Wedge(self.PUSH_S), False
         self.shut = []               # [(x, y, until)]: gaps it could not get through
         self.face_dir = 0
@@ -317,7 +318,9 @@ class Homing:
             self.touched = now
         at = tight.contact(view, pose, self.gw.sent) if view is not None else None
         if at is not None:
-            self.grid.add_virtual([at], now, self.TOUCH_S)
+            if any(math.hypot(at[0] - q[0], at[1] - q[1]) < 0.3 for q in self.spots):      # once can be a person, or a way that works the next time
+                self.grid.add_virtual([at], now, self.TOUCH_S)
+            self.spots = (self.spots + [at])[-10:]
 
     def _in_front(self, view, pose):
         back, left = self._pad().ahead(pose)
@@ -487,6 +490,7 @@ class Goto(Homing):
     AT_M, NEAR_M = 0.35, 0.5         # there; the place itself may be taken: next to it is good enough
     EXPLORES = 2
     PUSH_S = 2.0
+    GIVE_UP = 3              # touches: from the second one on he knows where it is, so one more try
     TIGHT_S, TIGHTS = 6.0, 8
     LAST_AIR = 0.001                 # after he got stuck: somebody wants him there, so all that fits, as on the way home
     MARGINS, AIR = (0.07, 0.05), 0.02     # no trip that has to be: a gap that is too narrow stays unused
@@ -542,7 +546,7 @@ class Goto(Homing):
             self.gw.reset()
             self.log("[goto] there")
             return "stop"
-        if self.touches >= 2 and self.phase == "go" and self.tight is None:         # not again and again against the same door frame
+        if self.touches >= self.GIVE_UP and self.phase == "go" and self.tight is None:         # not again and again against the same door frame
             return self.fail("It is too narrow for him there")
         out = super().step(view, pose, speed, now, vel)
         self.info = self.info.replace("Going back to the charger", "Walking there").replace("way back to the charger", "way there")

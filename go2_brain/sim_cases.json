@@ -1,5 +1,5 @@
 {
- "next_seed": 6004200,
+ "next_seed": 6004300,
  "cases": [
   {
    "seed": 50084,
@@ -565,6 +565,36 @@
    "seed": 6004102,
    "kind": "map_off",
    "note": "timeout in dock/lie"
+  },
+  {
+   "seed": 6004248,
+   "kind": "dock",
+   "note": "Front camera unavailable, no free side"
+  },
+  {
+   "seed": 6004227,
+   "kind": "nasty",
+   "note": "timeout in -/-"
+  },
+  {
+   "seed": 6004216,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6004225,
+   "kind": "turns",
+   "note": "lost his place 1 times, nobody carried him"
+  },
+  {
+   "seed": 6004200,
+   "kind": "turns",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6004204,
+   "kind": "goto",
+   "note": "timeout in dock/settle"
   }
  ]
 }
