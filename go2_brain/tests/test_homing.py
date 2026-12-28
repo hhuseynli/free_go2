@@ -430,11 +430,15 @@ class GotoTest(HomingTest):
         g, goal = ctl.grid, (-2.3, -.5)
         way = homing.route(g, ctl.pose, [goal], 0.)
         d = [float(ctl.view.dist_at(np.array(x), np.array(y))) if abs(y) < 9 else 9. for x, y in way]
-        x, y = way[int(np.argmin(d))]
-        i, j = g.cell(x, y)
-        ii, jj = np.ogrid[:g.n, :g.n]
-        ring = (np.hypot(ii - i, jj - j) < 5)
-        g.ev[ring] = g.ev.max()
+        ev, ii, jj = g.ev.copy(), *np.ogrid[:g.n, :g.n]
+        g.visit[:] = 0.
+        for k in np.argsort(d):                                                  # the place where one person really shuts the way
+            i, j = g.cell(*way[k])
+            g.ev[:] = ev
+            g.ev[np.hypot(ii - i, jj - j) < 5] = ev.max()
+            g.version += 1
+            if not homing.route(g, ctl.pose, [goal], 0.):
+                break
         g.visit[:] = 0.                                                          # seen from afar only
         g.version += 1
         self.assertTrue(g.blocked()[i, j])

@@ -178,6 +178,7 @@ class Homing:
     STALL_S = 25.0
     TIGHT_S, TIGHTS = 12.0, 4    # no closer for so long: a careful manoeuvre (tight.py), at most so many in a row
     PUSH_S = tight.Wedge.PUSH_S            # s of pushing without moving before he lets go
+    LAST_AIR = None
     MARGINS, AIR = tight.MARGINS, 0.0      # m of air in a careful manoeuvre: home he squeezes through all that fits
     tight = None                 # the manoeuvre in progress
     GAP_S, SHUT_S = 45.0, 300.0  # no closer for so long, also with backing out: that gap is too tight, take another way
@@ -347,6 +348,11 @@ class Homing:
             self.gw.reset()
             self.tight_t = now if cmd == "done" else now - self.TIGHT_S + 2.0       # stuck: plan anew from here
             self.nearer = self.moved = now
+            if self.AIR and cmd != "touch" and self.tights < self.TIGHTS:
+                if cmd == "stuck" and self.LAST_AIR is not None:
+                    self.MARGINS, self.AIR = tight.MARGINS, self.LAST_AIR
+                if float(view.dist_at(np.array(pose[0]), np.array(pose[1]))) < R_TURN:       # still in the gap: normal walking would back all the way out again
+                    self.tight_t = now - self.TIGHT_S - 0.1
             return "stop"
         return cmd
 
@@ -470,6 +476,7 @@ class Goto(Homing):
     AT_M, NEAR_M = 0.35, 0.5         # there; the place itself may be taken: next to it is good enough
     EXPLORES = 2
     PUSH_S = 2.0
+    LAST_AIR = 0.001                 # after he got stuck: somebody wants him there, so all that fits, as on the way home
     MARGINS, AIR = (0.07, 0.05), 0.02     # no trip that has to be: a gap that is too narrow stays unused
 
     def __init__(self, grid, gw, xy, src, now, log=print):
@@ -533,7 +540,7 @@ class Goto(Homing):
 class Walk(Goto):
     """To a place of his own choice, on a stroll. Before 6.0 strolls had no careful manoeuvre for narrow places: in front of a doorway he went
     to and fro until the time was up, and stayed in the rooms that he knew (the owner, 2026-12-28)."""
-    AT_M, EXPLORES = 0.35, 0
+    AT_M, EXPLORES, LAST_AIR = 0.35, 0, None
 
     def __init__(self, grid, gw, xy, pose, now, log=print, shut=()):
         super().__init__(grid, gw, xy, pose[3] if len(pose) > 3 else None, now, lambda m: log(m.replace("[home]", "[stroll]")) if "tight" in m or "caught" in m else None)

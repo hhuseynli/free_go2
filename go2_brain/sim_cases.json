@@ -1,5 +1,5 @@
 {
- "next_seed": 6003700,
+ "next_seed": 6003800,
  "cases": [
   {
    "seed": 50084,
@@ -430,6 +430,56 @@
    "seed": 6003631,
    "kind": "mission",
    "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6003704,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, timeout"
+  },
+  {
+   "seed": 6003715,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, timeout"
+  },
+  {
+   "seed": 6003716,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6003719,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6003730,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6003701,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6003718,
+   "kind": "goto",
+   "note": "tapped: He knows no way there, He knows no way there, He knows no way there"
+  },
+  {
+   "seed": 6003717,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, It is too narrow for him there"
+  },
+  {
+   "seed": 6003722,
+   "kind": "goto",
+   "note": "tapped: He knows no way there, He knows no way there"
+  },
+  {
+   "seed": 6003729,
+   "kind": "goto",
+   "note": "tapped: He knows no way there, He knows no way there"
   }
  ]
 }
