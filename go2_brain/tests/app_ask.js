@@ -22,7 +22,7 @@ okT = performance.now();`, g);
 const wait = () => new Promise(r => setImmediate(() => setImmediate(r)));
 (async () => {
   const sheet = get("sheet"), sent = () => posts.filter(p => p !== "/api/stop"), run = c => vm.runInContext(c, g);
-  const all = { charge: () => get("tHome").onclick(), mapcharge: () => get("mHome").onclick(), party: () => run(`MENU.Party().find(i => i[0] === "Classic")[1]()`), paws: () => run(`MENU.Neo().find(i => i[0] === "Paws together")[1]()`), follow: () => get("track").onclick(), dock: () => get("dock").onclick(), measure: () => get("measure").onclick(),
+  const all = { charge: () => get("tHome").onclick(), mapcharge: () => get("mHome").onclick(), walkhere: () => run(`okT = performance.now(); tapped(1.234, -2.5)`), party: () => run(`MENU.Party().find(i => i[0] === "Classic")[1]()`), paws: () => run(`MENU.Neo().find(i => i[0] === "Paws together")[1]()`), follow: () => get("track").onclick(), dock: () => get("dock").onclick(), measure: () => get("measure").onclick(),
     clear: () => get("mClear").onclick(), getoff: () => get("undock").onclick(), guard: () => get("guard").onchange({ target: { checked: false } }), automatic: () => modes[1].onclick(), wifi: () => run(`target = null; following = null; goTo({ uuid: "b", ssid: "<b>NEO</b>", last: "" })`), dance: () => run(`MENU.Neo().find(i => i[0] === "Dance 1")[1]()`),
     join: () => { run(`folk = { on: true, rev: "r", people: [{ name: "<b>Leyla</b>", call: "", note: "", photos: [] }] }; personForm(null, { id: "c1", photos: [] })`); assert.strictEqual(get("fJoin").hidden, false); get("fJoin").onclick(); assert.strictEqual(get("fWho").hidden, false); assert.strictEqual(get("fForm").hidden, true); get("fWhoGrid").children[0].onclick(); assert.ok(sheet.children[0].textContent.includes("Is this <b>Leyla</b>?")); },
     unlearn: () => { run(`personForm({ name: "Leyla", call: "", note: "", consent: "", photos: [], learned: true })`); assert.strictEqual(get("fUnlearn").hidden, false); get("fUnlearn").onclick(); } };
@@ -31,13 +31,20 @@ const wait = () => new Promise(r => setImmediate(() => setImmediate(r)));
       posts.length = 0; open(); await wait();
       assert.strictEqual(sheet.hidden, false, name + ": no question"); assert.deepStrictEqual(sent(), [], name + ": sent before the answer");
       const [, no, yes] = sheet.children;
-      yes.onclick(); await wait(); assert.deepStrictEqual(sent(), [], name + ": a double tap must not answer"); run("asking.t -= 1000");
+      yes.onclick(); no.onclick(); get("shade").onclick(); await wait(); assert.strictEqual(sheet.hidden, false, name + ": a double tap must not close it"); assert.deepStrictEqual(sent(), [], name + ": a double tap must not answer"); run("asking.t -= 1000");
       if (how === "yes") { yes.onclick(); await wait(); assert.strictEqual(sent().length, 1, name + ": yes must send once"); yes.onclick(); await wait(); assert.strictEqual(sent().length, 1, name + ": sent twice"); continue; }
       if (how === "stop") get("stop").onpointerdown({ preventDefault() { } }); else if (how === "not now") no.onclick(); else if (how === "beside") get("shade").onclick(); else run(`show("home")`);
       await wait(); assert.strictEqual(sheet.hidden, true, name + ": still open after " + how); if (how === "stop") assert.ok(posts.includes("/api/stop"));
       yes.onclick(); await wait(); assert.deepStrictEqual(sent(), [], name + ": sent after " + how);
     }
   }
+  // tap the map: the answer of the server decides, an old answer does not count, a tap without connection is nothing
+  const say = (goto, ms = 0) => run(`if (sent) sent.t -= ${ms}; render({ ...st, goto: ${JSON.stringify(goto)} })`), told = () => get("toast").textContent, pin = () => JSON.stringify(g.pin), at = { x: 1.23, y: -2.5 };
+  run(`sent = null; window.twin = { key: 1, show() { }, meet() { }, flag(p) { window.pin = p; } }`); const go = async () => { posts.length = 0; all.walkhere(); assert.strictEqual(g.pin.x, 1.234); run("asking.t -= 1000"); sheet.children[2].onclick(); await wait(); assert.deepStrictEqual(JSON.parse(g.last), at); assert.deepStrictEqual(sent(), ["/api/goto"]); };
+  await go(); say(null); assert.strictEqual(g.pin.x, 1.23, "an old answer takes the marker away"); say({ ...at, phase: "go", info: "a" }); assert.strictEqual(g.pin.x, 1.23); get("toast").textContent = ""; say({ ...at, phase: "there", info: "" }); assert.strictEqual(told(), "He is there"); assert.strictEqual(pin(), "null");
+  await go(); say({ ...at, phase: "there", info: "" }); assert.strictEqual(g.pin.x, 1.23, "the arrival of last time"); say({ ...at, phase: "failed", info: "A <b>wall</b>" }); assert.strictEqual(told(), "A <b>wall</b>"); assert.strictEqual(pin(), "null");
+  await go(); get("toast").textContent = ""; say({ ...at, phase: "failed", info: "A <b>wall</b>" }, 9000); assert.strictEqual(pin(), "null", "marker for ever"); say(null);
+  run("okT = -1e9"); posts.length = 0; run("tapped(1, 1)"); assert.strictEqual(sheet.hidden, true, "a question without connection"); run("window.twin = undefined; okT = performance.now()");
   run(`personForm({ name: "Leyla", call: "", note: "", consent: "", photos: [], learned: false })`); assert.ok(get("fUnlearn").hidden && get("fJoin").hidden);
   run(`folk.people = []; personForm(null, { id: "c1", photos: [] })`); assert.ok(get("fJoin").hidden, "nobody to choose from");
   run(`folk.people = [{ name: "Leyla", call: "", note: "", photos: [] }]; folk.rev = "s"; personForm(null, { id: "c1", photos: [] })`); get("fJoin").onclick(); get("fBack").onclick(); assert.ok(get("fWho").hidden && !get("fForm").hidden, "back goes to the form");
