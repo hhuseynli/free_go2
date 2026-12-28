@@ -35,7 +35,7 @@ class Kind:
 # backwards his nose lands 1.1 m from where his middle was, and nobody measured his steps to keep the balance. The owner set 0.8 on 2026-12-25
 # (it was 1.5): there he can hit something when he falls. People stay 3 m away all the same.
 # The cross step stays on its feet: 0.42 to turn + 0.35 that he may wander off = 0.8, as in the party (6 to 8 % of his places in the office).
-# In the office of the maps of 2026-12 no place has more than 1.1 m: there the leap and the gaits never begin.
+# The leap and the gaits have the same since 2026-12-28 (gaits: 2.0 before). In the office of the maps of 2026-12 no place has more than 1.1 m.
 # people: m. Somebody who walks up at 1 m/s is still outside the circle when he is down again.
 # loaded: the thighs and calves that carry him (order as in heat.NAMES).
 KINDS = {CROSS: Kind("crossstep", 4.0, 0.8, 2.0, 40),
@@ -44,10 +44,11 @@ KINDS = {CROSS: Kind("crossstep", 4.0, 0.8, 2.0, 40),
          # nobody writes how far he leaps ("forward" is all Unitree says), and nothing steers or stops him on the way: see AHEAD_M
          POUNCE: Kind("pounce", 3.0, 0.8, 3.0, 50, THIGHS_CALVES, once=True, blind=True),
          # a try walks 4 s at 0.3 m/s; "away" is where it ends when he runs further than told
-         CLASSIC: Kind("classic", 4.0, 2.0, 2.0, 50, walk=0.3, away=2.0),
-         BOUND: Kind("bound", 4.0, 2.0, 2.0, 50, walk=0.3, away=2.0),
-         JUMP: Kind("jump", 4.0, 2.0, 2.0, 50, walk=0.3, away=2.0)}
-AHEAD_M, AHEAD_HALF = 2.5, 0.5           # m free in front of his nose, and that much to both sides, before a leap or a try of a gait
+         CLASSIC: Kind("classic", 4.0, 0.8, 2.0, 50, walk=0.3, away=2.0),
+         BOUND: Kind("bound", 4.0, 0.8, 2.0, 50, walk=0.3, away=2.0),
+         JUMP: Kind("jump", 4.0, 0.8, 2.0, 50, walk=0.3, away=2.0)}
+AHEAD_M, AHEAD_HALF = 0.8, 0.5           # m free ahead of his middle, and that much to both sides, before a leap or a try of a gait. The owner set it on
+                                         # 2026-12-28 (it was 2.5 from his nose). How far he leaps is not measured: here he can land in what stands there
 GAITS = ((0.85, JUMP), (0.70, BOUND), (0.40, CLASSIC))       # from this excitement on (moods.Mood.level)
 
 FLAT, UP = math.radians(5), 0.6          # rad: flat floor to begin / leaning this far he is up
@@ -91,7 +92,7 @@ def crowded(xy, radius):
 
 def way_ahead(view, pose, pts, ground_z, half_len):
     """Is the lane in front of him free and seen, on the map and for the LiDAR now, up to HIGH_M?"""
-    x, y = np.meshgrid(np.arange(half_len, half_len + AHEAD_M + .01, 0.1), np.arange(-AHEAD_HALF, AHEAD_HALF + .01, 0.1))
+    x, y = np.meshgrid(np.arange(half_len, AHEAD_M + .01, 0.1), np.arange(-AHEAD_HALF, AHEAD_HALF + .01, 0.1))
     c, s = math.cos(pose[2]), math.sin(pose[2])
     wx, wy = pose[0] + c * x - s * y, pose[1] + s * x + c * y
     if float(view.dist_at(wx, wy).min()) < 0.05 or float(np.mean(view.known_at(wx, wy))) < KNOWN:
@@ -99,7 +100,7 @@ def way_ahead(view, pose, pts, ground_z, half_len):
     if pts is None or not len(pts):
         return False
     h = pts[:, 2] - ground_z
-    return int(((h > .10) & (h < HIGH_M) & (pts[:, 0] > half_len) & (pts[:, 0] < half_len + AHEAD_M) & (np.abs(pts[:, 1]) < AHEAD_HALF)).sum()) < 3
+    return int(((h > .10) & (h < HIGH_M) & (pts[:, 0] > half_len) & (pts[:, 0] < AHEAD_M) & (np.abs(pts[:, 1]) < AHEAD_HALF)).sum()) < 3
 
 
 class Switches:

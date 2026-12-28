@@ -1,5 +1,5 @@
 {
- "next_seed": 6004100,
+ "next_seed": 6004200,
  "cases": [
   {
    "seed": 50084,
@@ -525,6 +525,46 @@
    "seed": 7100103,
    "kind": "turns",
    "note": "small doubts added up to being lost (6.1)"
+  },
+  {
+   "seed": 6004102,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6004124,
+   "kind": "restart",
+   "note": "old map not found"
+  },
+  {
+   "seed": 6004122,
+   "kind": "turns",
+   "note": "lost his place 1 times, nobody carried him"
+  },
+  {
+   "seed": 6004110,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, It is too narrow for him there"
+  },
+  {
+   "seed": 6004108,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, It is too narrow for him there"
+  },
+  {
+   "seed": 6004126,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, It is too narrow for him there"
+  },
+  {
+   "seed": 6004108,
+   "kind": "turns",
+   "note": "timeout in explore/-"
+  },
+  {
+   "seed": 6004102,
+   "kind": "map_off",
+   "note": "timeout in dock/lie"
   }
  ]
 }

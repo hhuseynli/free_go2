@@ -56,6 +56,11 @@ CHUNK = 16384          # base64 characters per request, as in unitree_webrtc_con
 RATE = 44100           # the rate the reference uploader converts to; others not tested yet
 
 
+SOUNDS = ("play", "say", "music", "announce")
+LOUDEST = 10                     # of 0-10
+VOICE_RMS = 0.45                 # how loud a voice is made for an announcement, of full scale
+
+
 def wav_bytes(path, rate=RATE, normalize_db=None):
     """Read a WAV and return (16-bit mono WAV bytes at `rate`, duration s).
     normalize_db: peak level in dBFS (e.g. -3), or None to keep the level."""
@@ -90,6 +95,28 @@ def wav_bytes(path, rate=RATE, normalize_db=None):
     o.writeframes((x * 32767).astype(np.int16).tobytes())
     o.close()
     return buf.getvalue(), len(x) / float(rate)
+
+
+def louder(data):
+    """WAV bytes of a voice from a phone -> the same, as loud as it goes: the quiet parts up, the peaks rounded instead of cut."""
+    import numpy as np
+    w = wave.open(io.BytesIO(data))
+    rate, x = w.getframerate(), np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768.0
+    w.close()
+    n = max(1, rate // 50)
+    k = len(x) // n
+    if k:
+        rms = np.sqrt((x[:k * n].reshape(k, n) ** 2).mean(1))
+        voice = float(np.sqrt((rms[rms >= 0.3 * rms.max()] ** 2).mean()))           # without the pauses
+        x = np.tanh(x * min(VOICE_RMS / max(voice, 1e-6), 30.0)) * 0.98
+    buf = io.BytesIO()
+    o = wave.open(buf, "wb")
+    o.setnchannels(1)
+    o.setsampwidth(2)
+    o.setframerate(rate)
+    o.writeframes((x * 32767).astype(np.int16).tobytes())
+    o.close()
+    return buf.getvalue()
 
 
 def looped(data, secs, rate=SAY_RATE):
@@ -218,6 +245,12 @@ class AudioPlayer:
         if name not in self.files:
             return self.play(name)
         return self._put(("music", (name, float(secs))))
+
+    def announce(self, wav):
+        """A voice recorded in the app (WAV bytes), at full volume, in place of what plays now. Only in memory: it is stored nowhere."""
+        data, dur = wav_bytes(io.BytesIO(wav), SAY_RATE)
+        self.stop()
+        return dur if self._put(("announce", (louder(data), dur))) else None
 
     def stop(self):
         self.cut_t = time.time()
@@ -358,7 +391,7 @@ class AudioPlayer:
 
     def _say(self, path, secs=None):
         """Streams a WAV to its end or until stop(). secs: again and again for so long."""
-        data, dur = wav_bytes(path, SAY_RATE, normalize_db=-3.0)
+        data, dur = path if isinstance(path, tuple) else wav_bytes(path, SAY_RATE, normalize_db=-3.0)
         if secs is not None:
             data, dur = looped(data, secs), secs
         parts = _chunks(data, SAY_CHUNK)
@@ -423,12 +456,12 @@ class AudioPlayer:
 
         while True:
             t, (kind, arg) = self.q.get()
-            if kind in ("play", "say", "music") and time.time() - t > self.max_age * (4 if kind == "music" else 1):      # a dance goes on for longer: late is better than silent
+            if kind in SOUNDS and time.time() - t > self.max_age * (4 if kind in ("music", "announce") else 1):      # a dance goes on for longer: late is better than silent
                 with self.lock:
                     self._st["dropped"] += 1
                 continue
             self._set(busy=True)
-            if kind in ("play", "say", "music"):
+            if kind in SOUNDS:
                 self.cut.clear()
                 if t <= self.cut_t:                       # stopped before its turn came
                     self._set(busy=False)
@@ -448,6 +481,16 @@ class AudioPlayer:
                     took, _ = self._say(self.files[arg[0]], arg[1])
                     self.log("[audio] music over: %s, all sent after %.1f s, over after %.1f s" % (arg[0], self.begins, took))
                     arg = arg[0]
+                elif kind == "announce":
+                    sound, arg = arg, "announcement"
+                    code, was = self.hub.get_volume()
+                    self._volume_once(LOUDEST)
+                    try:
+                        took, dur = self._say(sound)
+                    finally:
+                        if code == 0 and was != LOUDEST:
+                            self._volume_once(was)
+                    self.log("[audio] announcement over (%.1f s, all sent after %.1f s)" % (dur, self.begins))
                 elif kind == "say":
                     took, dur = self._say(arg)
                     self.log("[audio] said %s (%.1f s audio, %.1f s total)" % (os.path.basename(arg), dur, took))
@@ -458,7 +501,7 @@ class AudioPlayer:
                         self.log("[audio] stop: %s" % e)
                 elif kind == "volume":
                     self._volume_once(arg)
-                if kind in ("play", "say", "music"):
+                if kind in SOUNDS:
                     with self.lock:
                         self._st.update(last=str(arg), last_t=time.time(), error="")       # it speaks again
                         self._st["played"] += 1

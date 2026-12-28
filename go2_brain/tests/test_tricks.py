@@ -403,7 +403,7 @@ class PounceTest(TrickBase):
         with patch.object(tricks, "way_ahead", Mock(return_value=False)):
             ctl.api("/api/tricks", {"try": "pounce"})
             self.go(ctl, 5.)
-        self.assertEqual((self.did, ctl.trick_note), ([], "Not done: less than 2.5 m free in front of him"))
+        self.assertEqual((self.did, ctl.trick_note), ([], "Not done: less than 0.8 m free in front of him"))
         self.assertFalse(ctl.api("/api/tricks", {"pounce": True})["ok"])
         with patch.object(tricks, "way_ahead", Mock(return_value=True)):
             ctl.api("/api/tricks", {"try": "pounce"})
@@ -437,7 +437,7 @@ class GaitTest(TrickBase):
         def state(c, r):
             c.api("/api/joy", {"vx": .5})
         cases = {"calm": lambda c, r: setattr(c.mood, "level", .5), "battery": lambda c, r: setattr(r, "battery", 49), "warm": lambda c, r: r.heats.__setitem__(1, 49),
-                 "person": lambda c, r: setattr(self, "persons", [(0., 1.9, 0)]), "room": lambda c, r: setattr(c, "_room", lambda: 1.9), "charger": lambda c, r: setattr(c.pad, "pose", (r.x + 1., r.y, 0.)),
+                 "person": lambda c, r: setattr(self, "persons", [(0., 1.9, 0)]), "room": lambda c, r: setattr(c, "_room", lambda: .7), "charger": lambda c, r: setattr(c.pad, "pose", (r.x + 1., r.y, 0.)),
                  "card": lambda c, r: setattr(c, "disp", Mock(status=lambda: {"phase": "wait"})), "joystick": state, "remote": lambda c, r: setattr(r, "remote", True),
                  "camera": lambda c, r: setattr(self, "cam_age", 2.), "lidar": lambda c, r: setattr(r, "lidar_points_base", lambda **k: None), "home": lambda c, r: c._go_home(),
                  "too fast": lambda c, r: setattr(r, "velocity", lambda: (1.2, 0., 0.)), "switch": lambda c, r: c.api("/api/tricks", {"gaits": False}), "auto": lambda c, r: c.api("/api/auto", {"on": False})}
@@ -711,11 +711,11 @@ class PartsTest(unittest.TestCase):
         def free(x=9., y=0., z=.2, n=5):
             return tricks.way_ahead(view, (0., 0., 0.), np.array([[x, y, z]] * n, np.float32), -.32, .4)
         self.assertTrue(free())
-        self.assertFalse(free(2.8) or free(1., .4))
-        self.assertTrue(free(3.) and free(1., .6) and free(2., z=-.32))
-        view.known_at = lambda x, y: x < 1.
+        self.assertFalse(free(.7) or free(.6, .4))                       # 0.8 m from his middle, what the owner set
+        self.assertTrue(free(.9) and free(.6, .6) and free(.6, z=-.32))
+        view.known_at = lambda x, y: x < .5
         self.assertFalse(free())
-        view.known_at, view.dist_at = lambda x, y: np.ones(np.shape(x), bool), lambda x, y: np.where(x > 2., 0., 1.)
+        view.known_at, view.dist_at = lambda x, y: np.ones(np.shape(x), bool), lambda x, y: np.where(x > .7, 0., 1.)
         self.assertFalse(free())
 
     def test_it_ends_also_when_the_program_hangs(self):

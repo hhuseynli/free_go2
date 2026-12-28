@@ -11,9 +11,11 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
 from gridnav import FOOTPRINT, RES, check_cmd, wrap
+from nav import ROBOT_HALF_LEN as HALF_L, ROBOT_HALF_W as HALF_W
 
 NT = 24                                      # headings, 15 deg apart
 MARGINS = (0.07, 0.05, 0.035)                # m of air around the body, the widest that works; check_cmd stops at 0.025
+OUT_M = 0.0                                  # m outside HALF_L, HALF_W, which are 1-3 cm more than he is: where he touches something
 DIRS = [(i, j) for i in (-1, 0, 1) for j in (-1, 0, 1) if i or j]
 
 
@@ -149,6 +151,24 @@ class Follow:
     @staticmethod
     def _off(p, q):
         return math.hypot(p[0] - q[0], p[1] - q[1]) + 0.25 * abs(wrap(p[2] - q[2]))
+
+
+def contact(view, pose, sent):
+    """He pushes and does not move: where is it? The map is a few cm wrong there, so: the spot on the edge of his body that this
+    push moves outwards and that is nearest to something on the map. -> (x, y) just outside it, or None."""
+    if not any(sent):
+        return None
+    x, y = np.linspace(-HALF_L, HALF_L, 15), np.linspace(-HALF_W, HALF_W, 9)
+    p = np.array([(a, b, 0., np.sign(b)) for a in x for b in (-HALF_W, HALF_W)] + [(a, b, np.sign(a), 0.) for a in (-HALF_L, HALF_L) for b in y])
+    vx, vy = sent[0] - sent[2] * p[:, 1], sent[1] + sent[2] * p[:, 0]
+    p = p[vx * p[:, 2] + vy * p[:, 3] > 0.05]
+    if not len(p):
+        return None
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    p = p[:, :2] + OUT_M * p[:, 2:]
+    wx, wy = pose[0] + c * p[:, 0] - s * p[:, 1], pose[1] + s * p[:, 0] + c * p[:, 1]
+    k = int(np.argmin(view.dist_at(wx, wy)))
+    return float(wx[k]), float(wy[k])
 
 
 class Wedge:

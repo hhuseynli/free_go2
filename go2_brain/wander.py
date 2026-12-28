@@ -214,6 +214,7 @@ class Controller:
         self.open_hands, self.bow_t = gestures.Open(), -1e9      # two hands held out towards him; when he answered that last
         self.sit, self.sat = None, False   # greet.Sit while he sits to see a face; he was left sitting (STOP, remote)
         self.balance_t = None              # (when, gen): balance stand after he got up
+        self.trick_n = 0                           # how many were asked for: the same refusal twice is told twice
         self.trick_at, self.trick_note = None, ""  # where it began; what became of the last one, for the app
         self.raw_pts = None
         self.play_want = -1e9              # asked to play: until then he looks for the person
@@ -532,7 +533,7 @@ class Controller:
             state, info = "TRICK", self.trick.info()
             cmd = "stop" if self.trick.phase == "check" else None
             if self.trick.phase == "on" and self.trick.kind.walk and view is not None:                # a try of a gait: a few steps
-                cmd, notes = check_cmd(view, pose, (self.trick.kind.walk, 0.0, 0.0), obs.xy)
+                cmd, notes = check_cmd(view, pose, (self.trick.kind.walk if self._room() > tricks.CROSS_ROOM + 0.15 else 0.0, 0.0, 0.0), obs.xy)      # little room: on the spot
         elif busy:
             state, info = "ACTION", busy_name + " in progress"
         elif joy_on:
@@ -2045,6 +2046,7 @@ class Controller:
             self._send_stop(force=True)
             self._level()
             self.trick, self.trick_note = tricks.Trick(now, k, asked=True), ""
+            self.trick_n += 1
         return None
 
     def _by_charger(self, least):
@@ -2188,7 +2190,7 @@ class Controller:
     def _tricks_json(self):
         s = self.trick_set
         return dict({n: getattr(s, n) for n in s.NAMES}, tried=[k for k, v in tricks.TRY.items() if v in s.tried], now=self.trick.info() if self._tricking() else "",
-                    note=self.trick_note, gait=self.gait.now or "")
+                    note=self.trick_note, n=self.trick_n, gait=self.gait.now or "")
 
     # ------------------------------------------------------------ two open hands, livelier gaits, sitting down to see a face
     def _hands_out(self, cam_snap, obs, now):
@@ -3023,22 +3025,20 @@ class Controller:
         return False
 
     def talk(self, audio):
-        """A recording from the "hold to talk" button (WAV, 16 kHz, mono): always meant for Neo, the name is not needed."""
-        url = getattr(self.args, "stt", "")
-        if not url:
-            return {"ok": False, "error": "No speech server set (--stt)"}
+        """A recording from the "hold to talk" button (WAV): he plays it as loud as he can. No command, whatever is said; it is not kept."""
+        if self.audio is None:
+            return {"ok": False, "error": "No sound (--no-audio)"}
+        if self.audio.status().get("ok") is False:
+            return {"ok": False, "error": "His speaker does not work now"}
         try:
-            texts = ears.Ears(url.rstrip("/"), None, timeout=10.0).hear(ears.read_wav(io.BytesIO(audio)), called=True)
+            secs = self.audio.announce(audio)
         except (OSError, ValueError, EOFError, wave.Error) as e:
-            self.log("Speech server: {}".format(e))
-            return {"ok": False, "error": "The speech server does not answer. Use the buttons or type it."}
-        if not texts:
-            return {"ok": False, "error": "I did not hear anything"}
-        res = self.voice(texts, called=True)
-        res["text"] = texts[0]
-        if res["ok"] and res["command"] is None:
-            res.update(ok=False, error="I do not know that: " + texts[0][:60])
-        return res
+            self.log("Announcement: {}".format(e))
+            return {"ok": False, "error": "That recording cannot be played"}
+        if secs is None:
+            return {"ok": False, "error": "He is still busy with other sounds. Try again"}
+        self.log("Announcement, %.1f s" % secs)
+        return {"ok": True, "secs": round(secs, 1)}
 
     def voice(self, text, bearing=None, called=False):
         """Words from the speech-to-text program; a list: the same words heard as different languages.
@@ -3752,7 +3752,7 @@ PHONE = {              # the phone app: only these files are served
     "/app.css": ("phone/app.css", "text/css; charset=utf-8"), "/app.js": ("phone/app.js", "text/javascript; charset=utf-8"),
     "/sw.js": ("phone/sw.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("phone/manifest.webmanifest", "application/manifest+json"),
-    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three", "faces", "wifi", "figure")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"), "/human.bin": ("phone/human.bin", "application/octet-stream"),
+    **{"/%s.js" % n: ("phone/%s.js" % n, "text/javascript; charset=utf-8") for n in ("twin", "three", "faces", "wifi", "figure", "az", "lang")}, "/go2.bin": ("phone/go2.bin", "application/octet-stream"), "/human.bin": ("phone/human.bin", "application/octet-stream"),
     **{"/%s.webp" % n: ("phone/%s.webp" % n, "image/webp") for n in ("logo", "scene", "neo-stand")},
     "/font-latin.woff2": ("phone/font-latin.woff2", "font/woff2"), "/font-latin-ext.woff2": ("phone/font-latin-ext.woff2", "font/woff2"),
     **{"/icon-%s.png" % n: ("phone/icon-%s.png" % n, "image/png") for n in ("180", "192", "512", "maskable")},
@@ -3778,6 +3778,18 @@ class TLSServer(ThreadingHTTPServer):
 def serve(ctl, port, tls=None):
     """tls: (certificate file, key file, port) for a second, encrypted address."""
     class H(BaseHTTPRequestHandler):
+        # One connection for many questions. The app asks 5-12 times a second: with a new one each time, one lost packet at its beginning cost a
+        # whole second (phones wait that long before they try again), and the app said "I lost Neo" on good Wi-Fi.
+        protocol_version, timeout, disable_nagle_algorithm = "HTTP/1.1", 15.0, True
+
+        def _pictures(self):                      # a stream has no length: it ends with its connection
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
         def log_message(self, *a):
             pass
 
@@ -3846,10 +3858,7 @@ def serve(ctl, port, tls=None):
             elif self.path.startswith("/api/view.json"):
                 self._send(200, "application/json", json.dumps(ctl.view_json("wide" in self.path)).encode())
             elif self.path.startswith(("/front", "/both")) and not getattr(ctl.args, "sim", False):
-                self.send_response(200)
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
+                self._pictures()
                 try:
                     for j in ctl.both_frames("wide" in self.path) if self.path.startswith("/both") else ctl.front_frames():
                         self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
@@ -3857,10 +3866,7 @@ def serve(ctl, port, tls=None):
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
             elif self.path.startswith("/stream") and ctl.cam is not None:
-                self.send_response(200)
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
+                self._pictures()
                 try:
                     for j in ctl.cam.stream_frames():
                         self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "

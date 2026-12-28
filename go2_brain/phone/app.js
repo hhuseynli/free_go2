@@ -8,8 +8,8 @@ let st = null, okT = 0, sheetFor = null, seenAlert = +(store("alert") || 0), rea
 function store(k, v) { try { if (v === undefined) return localStorage.getItem("neo." + k); localStorage.setItem("neo." + k, v); } catch (_) { return null; } }
 function toast(t) { const e = $("toast"); e.textContent = t; e.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => e.hidden = true, Math.max(3200, 60 * t.length)); }
 function buzz(ms) { if (navigator.vibrate) navigator.vibrate(ms); }
-function text(e, t) { if (e.textContent !== t) e.textContent = t; }
-const online = () => performance.now() - okT < 1200;
+function text(e, t) { if (window.tr) t = tr(t); if (e.textContent !== t) e.textContent = t; }
+const online = () => performance.now() - okT < 1200, near = () => performance.now() - okT < 3000;      // online: he may be driven. near: one lost packet is not "lost"
 
 async function call(path, data, ms = 4000) {           // -> answer, or null without connection
   const c = new AbortController(), h = setTimeout(() => c.abort(), ms);
@@ -37,18 +37,17 @@ async function poll() {
 }
 const T0 = performance.now();
 function connection() {
-  const on = online();
+  const on = near(), weak = on && !online() && page() === "control"; if (!online()) release();
   if (body.classList.contains("lost") === on) {
     body.classList.toggle("lost", !on);
-    if (!on) release();
-    else { body.classList.remove("start"); if (page() === "control") views(); }
+    if (on) { body.classList.remove("start"); if (page() === "control") views(); }
   }
   if (!on && page() === "home") {
     const start = body.classList.contains("start") && performance.now() - T0 < 4000;
     text($("say"), start ? "Looking for Neo" : "I lost Neo"); $("say").classList.remove("long"); $("live").hidden = true;
     text($("sub"), start ? "" : "Trying again. STOP can’t reach him from this phone now. Use the remote if you need to stop him.");
   }
-  if (!stopping) { $("lost").hidden = on; $("lost").classList.remove("unsure"); text($("lost"), performance.now() - okT < 3000 ? "Weak connection. STOP may not arrive." : "Disconnected. Use the remote to stop Neo."); }
+  if (!stopping) { $("lost").hidden = on && !weak; $("lost").classList.remove("unsure"); text($("lost"), weak ? "Weak connection. STOP may not arrive." : "Disconnected. Use the remote to stop Neo."); }
   sticksOff();
 }
 const page = () => body.dataset.page;
@@ -79,7 +78,7 @@ function why(s) {                                                      // why he
   return w.paused ? "Stopped until " + next(w) : !w.inside ? "Off work until " + next(w) : "Tap Let him live to start him";
 }
 function render(s) {
-  st = s; walked(s);
+  st = s; walked(s); trickNote(s.tricks || {});
   const low = s.battery != null && s.battery <= 25 && !s.charging, busy = !!(s.home && s.home.active || s.dock && s.dock.run && s.dock.run.active), say = sentence(s);
   const lying = !!(s.charging || s.state === "REST" && s.info === "Taking a nap" || say === "On the charger" || say === "Lying down");
   if (window.twin) twin.st = { lying, info: s.info || "" };
@@ -92,7 +91,7 @@ function render(s) {
     const x = s.excited, md = $("mood"); md.hidden = !x; if (x) { md.style.setProperty("--lv", x[0] + "%"); md.setAttribute("aria-valuenow", x[0]); md.setAttribute("aria-valuetext", x[1]); text(md.lastElementChild, x[1]); }
     h.classList.toggle("low", low); h.classList.toggle("charging", !!s.charging); h.style.setProperty("--soc", s.battery == null ? 0 : s.battery);
     text($("bat"), s.battery == null ? "" : s.battery + "%"); $("bat").setAttribute("aria-label", "Battery " + (s.battery == null ? "unknown" : s.battery + "%"));
-    $("tHome").classList.toggle("on", busy); text($("tHome").lastElementChild, busy ? "Cancel" : "Charge"); $("tHome").classList.toggle("why", !busy && !!noCharge(s));
+    $("tHome").classList.toggle("on", busy); text($("tHome").lastElementChild, busy ? "Cancel" : parked(s) ? "Undock" : "Charge"); $("tHome").classList.toggle("why", !busy && !!noCharge(s));
   }
   if (page() === "card") renderCard(s);
   if (page() === "more") renderMore(s, busy);
@@ -103,7 +102,7 @@ function render(s) {
     $("chip").hidden = !back; if (back) text($("chip").firstElementChild, "Goes on in " + Math.ceil(s.resume_in) + " s");
     $("noguard").hidden = s.guard;
   }
-  if (page() === "map") { text($("mSay"), say); $("mEnd").hidden = !going(s); if (going(s)) text($("mSub"), s.goto.info || ""); $("wUndo").disabled = !s.walls; $("mHome").classList.toggle("on", busy); $("mHome").classList.toggle("why", !busy && !!noCharge(s)); text($("mHome").lastElementChild, busy ? "Cancel" : "Go charge"); }
+  if (page() === "map") { text($("mSay"), say); $("mEnd").hidden = !going(s); if (going(s)) text($("mSub"), s.goto.info || ""); $("wUndo").disabled = !s.walls; $("mHome").classList.toggle("on", busy); $("mHome").classList.toggle("why", !busy && !!noCharge(s)); text($("mHome").lastElementChild, busy ? "Cancel" : parked(s) ? "Undock" : "Go charge"); }
   const last = (s.alerts || []).slice(-1)[0];
   if (last && last.id < readAlert) { readAlert = 0; store("read", 0); }      // he was restarted: his alerts count from 1 again
   if (last && last.id !== seenAlert) { const fresh = s.alerts.filter(a => a.id > seenAlert); if (fresh.length) { toast((fresh.filter(a => a.urgent && !a.over).pop() || last).text + (fresh.length > 1 ? " (and " + (fresh.length - 1) + " more)" : "")); buzz([80, 60, 80]); if (page() !== "more") news(true); } seenAlert = last.id; store("alert", seenAlert); }
@@ -160,7 +159,7 @@ function renderMore(s, busy) {
   text($("carInfo"), !k.on ? "Off: he does not look for cars" : k.why || (k.n ? k.n + (k.n > 1 ? " cars" : " car") : "No car") + " on the map" + (k.maybe ? ", " + k.maybe + " not sure" : "") + (k.near == null ? "" : ". The nearest is " + k.near + " m away"));
   const c = s.cam, run = s.dock && s.dock.run, docking = !!(run && run.active);
   $("track").disabled = !(c && c.detector); $("track").classList.toggle("on", s.track); line("track", s.track ? "Stop following" : "Follow a person", s.track ? "He walks after somebody now" : c && c.detector ? "Whoever raises a hand" : "His camera is off");
-  $("undock").hidden = !(s.charging || run && run.phase === "docked");
+  $("undock").hidden = !parked(s);
   text($("dockInfo"), (run ? docking ? run.info : run.result || run.phase : "Place Neo about 1.5 m in front of the tag, with room to turn."));
   $("dock").disabled = !docking && (busy || s.charging !== false || !!s.sim); line("dock", docking ? "Cancel docking" : "Dock from here", docking ? "" : s.pad ? "He is on the charger already" : busy ? "He is busy with the charger" : s.charging == null ? "No battery data yet" : "");
   $("shadow").disabled = docking || !!s.sim; line("shadow", s.dock && s.dock.shadow ? "Hide the dock tag" : "Show the dock tag");
@@ -317,15 +316,16 @@ const untried = (n, q) => () => { if (!lies()) ask(q + " Nobody has tried this o
 const TRY = {                                            // moves he has never made: once, with the owner beside him, before he may do them by himself
   rear: ["Rear legs", "He stands up on his rear legs for 4 seconds. The dispenser pulls him backwards, and if he falls he reaches 1.1 m from where his middle was: clear what can break. He starts with 0.8 m free, and everybody 3 m away."],
   front: ["Front legs", "He stands on his front legs for 3 seconds, upside down: cards can fall out, and he can fall on the dispenser. It is hard work for his front right leg. Try this one last. If he falls he reaches about 1.1 m: clear what can break. He starts with 0.8 m free, and everybody 3 m away."],
-  pounce: ["Leap", "He leaps forward. STOP cannot end it once he has begun, and nobody has measured how far he goes. Nothing and nobody in front of him: 2.5 m free ahead, everybody 3 m away."],
-  classic: ["Classic walk", "He walks forward for 4 seconds in another way. 2 m free, you beside him, not in front."],
-  bound: ["Bound", "He bounds forward for 4 seconds. 2 m free, you beside him, not in front."],
-  jump: ["Jump", "He jumps forward for 4 seconds, hard on his front legs. 2 m free, you beside him, not in front."] };
+  pounce: ["Leap", "He leaps forward. STOP cannot end it once he has begun, and nobody has measured how far he goes. He starts with only 0.8 m free, and can land in what stands ahead: clear more than that. Everybody 3 m away."],
+  classic: ["Classic walk", "He walks forward for 4 seconds in another way. He starts with 0.8 m free. You beside him, not in front."],
+  bound: ["Bound", "He bounds forward for 4 seconds. He starts with 0.8 m free. You beside him, not in front."],
+  jump: ["Jump", "He jumps forward for 4 seconds, hard on his front legs. He starts with 0.8 m free. You beside him, not in front."] };
 const attempt = (k, t) => () => { if (!lies()) ask(t[1] + " Soft floor that does not slip. Press STOP first, and keep the remote in your hand.", "Start", () => post("/api/tricks", { try: k })); };
 let noted;
+function trickNote(t) {                                  // on every page, and each time: why he did not do it, or how it went
+  const k = (t.n || 0) + (t.note || ""); if (noted !== undefined && t.note && k !== noted) toast(t.note); noted = k;
+}
 function bigMoves(t) {
-  if (noted !== undefined && t.note && t.note !== noted) toast(t.note);      // why he did not do it, or how it went
-  noted = t.note || "";
   for (const [i, [n, ...need]] of Object.entries(SWITCH)) { const e = $(i), ok = !need.length || need.some(k => (t.tried || []).includes(k)); e.checked = !!t[n]; e.disabled = !ok && !t[n];
     const m = e.parentElement.querySelector("small"); if (!m.dataset.t) m.dataset.t = m.textContent; text(m, ok ? m.dataset.t : "First try it: Drive, the paw button, Big moves"); }
 }
@@ -333,10 +333,10 @@ const PARTY = { classic: "Hello, a wild dance on the spot, cross step and heart,
 const MENU = {
   Party: () => [["Party"], ...(st.party || []).map(([k, name, secs, room]) => [name, () => ask(PARTY[k] + " About " + secs + " seconds. He needs " + room + " m of free space all around him.", "Start", () => post("/api/party", { on: true, mode: k }))])],
   Neo: () => [["Tricks"], ["Hello", act("hello")], ["Stretch", act("stretch")], ["Heart", act("heart")], ["Party", party], ["Play a game", () => { if (!lies()) ask("Play with him? Stand 1 to 2 m in front of him, so that he sees you from the knees up. Raise one hand, or both: he leans the same way. After a few of those he shows poses, and you copy them. Wave, and he waves back.", "Play", () => post("/api/play", { now: true })); }], ["Gestures"], ["Nod", ges("nod")], ["Shake head", ges("shake")], ["Tilt head", ges("tilt")], ["Look around", ges("look")], ["Wiggle", ges("wiggle")], ["Bow", ges("bow")], ["Sit like a dog", ges("sitdog")],
-    ["Ready moves, not tried yet"], ["Dance 1", untried("dance", "Dance 1?")], ["Dance 2", untried("dance2", "Dance 2?")], ["Happy", untried("content", "Happy?")], ["Paws together", untried("scrape", "Paws together? He may lift his front legs.")], ["Big moves, first beside him"], ...Object.entries(TRY).map(([k, t]) => [t[0], attempt(k, t)]), ["Neo"], ["Lie down", act("sit")], ["Stand up", act("stand")], ...(st.charging ? [["Get off the charger", getOff]] : []),
+    ["Ready moves, not tried yet"], ["Dance 1", untried("dance", "Dance 1?")], ["Dance 2", untried("dance2", "Dance 2?")], ["Happy", untried("content", "Happy?")], ["Paws together", untried("scrape", "Paws together? He may lift his front legs.")], ["Big moves, first beside him"], ...Object.entries(TRY).map(([k, t]) => [t[0], attempt(k, t)]), ["Neo"], ["Lie down", act("sit")], ["Stand up", act("stand")], ...(parked(st) ? [["Get off the charger", getOff]] : []),
     ["Give card", card, false, st.card && st.card.online ? "" : "The card dispenser does not answer"],
     ["Who leads"], ["You drive", () => post("/api/auto", { on: false }), !st.auto && !st.track], ["Let him live", () => post("/api/auto", { on: true }), st.auto], ["Follow", follow, st.track, st.cam && st.cam.detector ? "" : "His camera is off, so he cannot follow"],
-    [busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), busyNow() ? "" : noCharge(st)]] };
+    ...(parked(st) ? [] : [[busyNow() ? "Cancel charging" : "Go charge", goHome, busyNow(), busyNow() ? "" : noCharge(st)]])] };
 const MOVES = ["Tricks", "Party", "Gestures", "Ready moves, not tried yet", "Big moves, first beside him"];
 function fillSheet() {
   const items = MENU[sheetFor](), blocked = busyNow(), key = sheetFor + blocked + JSON.stringify(items.map(i => [i[0], !!i[2], !!i[3]])), e = $("sheet");
@@ -386,7 +386,8 @@ function walked(s) {                                     // did he arrive? An an
 $("mEnd").onclick = () => post("/api/goto", { on: false });
 
 // ---------------------------------------------------------------- buttons
-const noCharge = s => s.charging || s.pad ? "He is on the charger already" : s.charging == null ? "No battery data yet. Try again in a moment"
+const parked = s => !!(s.pad || s.charging) && !busyNow();
+const noCharge = s => parked(s) ? "" : s.charging || s.pad ? "He is on the charger already" : s.charging == null ? "No battery data yet. Try again in a moment"
   : !s.home || !s.home.known ? "He does not know where his charger is yet. Drive him in front of it, then More, Dock from here" : "";
 function lies() {                                                      // true: it cannot be done lying, and he offers to stand up
   if (!st.lying) return false;
@@ -395,6 +396,7 @@ function lies() {                                                      // true: 
 }
 function goHome() {
   if (busyNow()) return post("/api/home", { on: false });
+  if (parked(st)) return getOff();
   if (noCharge(st)) return toast(noCharge(st));
   if (lies()) return;
   ask("Send him to the charger? He walks there by himself. STOP, the joystick or the remote cancels.", "Go charge", () => post("/api/home", { on: true }));
@@ -441,7 +443,7 @@ $("type").onsubmit = e => { e.preventDefault(); const t = $("typed").value.trim(
 const canTalk = () => !!(window.isSecureContext && navigator.mediaDevices && window.MediaRecorder);
 const said = t => text($("heard"), t ? "“" + t + "”" : ""), tell = (t, u) => { text($("tSay"), t); $("tSay").classList.toggle("long", t.length > 15); if (u !== undefined) text($("tSub"), u); };
 function typing(on) { $("type").hidden = !on; $("heard").hidden = on; }
-function talkPage() { said(""); typing(!canTalk()); $("mic").style.opacity = canTalk() ? "" : ".4"; tell("Talk to Neo", canTalk() ? "Hold the microphone and speak" : "Type it, or use the microphone on your keyboard"); wave(); }
+function talkPage() { said(""); typing(!canTalk()); $("mic").style.opacity = canTalk() ? "" : ".4"; tell(canTalk() ? "Announce" : "Tell Neo", canTalk() ? "Hold the microphone and speak. Neo plays your voice as loud as he can" : "Type a command for him"); wave(); }
 $("keys").onclick = () => { typing($("type").hidden); if (!$("type").hidden) $("typed").focus(); };
 async function wav16(blob) {          // whatever the phone records -> WAV, 16 kHz, mono, what the speech-to-text wants
   const o = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 16000), b = await new Promise(async (ok, no) => { const p = o.decodeAudioData(await blob.arrayBuffer(), ok, no); if (p) p.catch(no); });
@@ -466,14 +468,14 @@ async function talkStart(b) {
     const parts = []; rec = new MediaRecorder(s); const type = rec.mimeType, r = rec, t0 = performance.now();
     try { const c = new (window.AudioContext || window.webkitAudioContext)(), a = c.createAnalyser(); a.fftSize = 512; c.createMediaStreamSource(s).connect(a); ear = { c, a, d: new Uint8Array(512) }; } catch (_) { ear = null; }
     r.ondataavailable = e => parts.push(e.data);
-    r.onstop = async () => { s.getTracks().forEach(t => t.stop()); if (ear) { ear.c.close(); ear = null; } if (performance.now() - t0 < 350) { if (onPage) tell("Talk to Neo"); return toast("Hold the button while you talk"); }
-      if (onPage) tell("One moment");
+    r.onstop = async () => { s.getTracks().forEach(t => t.stop()); if (ear) { ear.c.close(); ear = null; } if (performance.now() - t0 < 350) { if (onPage) tell("Announce"); return toast("Hold the button while you talk"); }
+      if (onPage) tell("One moment", "");
       const c = new AbortController(), h = setTimeout(() => c.abort(), 20000);
       try { const j = await (await fetch("/api/talk", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: await wav16(new Blob(parts, { type })), signal: c.signal })).json();
-        if (onPage) { said(j.text); tell(!j.ok ? "That did not work" : j.command ? "On it" : "He heard you", j.ok ? "" : j.error); } else toast(j.ok ? "“" + j.text + "”" : j.error); }
+        if (onPage) tell(j.ok ? "Neo says it" : "That did not work", j.ok ? "STOP ends it" : j.error); else toast(j.ok ? "Neo says it" : j.error); }
       catch (_) { if (onPage) tell("No answer from Neo"); else toast("No answer from Neo"); } finally { clearTimeout(h); } };
-    r.start(); setTimeout(() => r.state === "recording" && talkEnd(), 8000);
-  } catch (_) { toast("The microphone is not allowed"); if (onPage) tell("Talk to Neo"); talkEnd(); }
+    r.start(); setTimeout(() => r.state === "recording" && talkEnd(), 30000);
+  } catch (_) { toast("The microphone is not allowed"); if (onPage) tell("Announce"); talkEnd(); }
 }
 function talkEnd() { wantRec = false; document.querySelectorAll(".talk").forEach(b => b.classList.remove("rec")); if (rec && rec.state === "recording") rec.stop(); rec = null; }
 document.querySelectorAll(".talk").forEach(b => { b.onpointerdown = e => { e.preventDefault(); talkStart(b); }; b.onpointerup = b.onpointercancel = talkEnd; });
@@ -506,7 +508,7 @@ $("push").onclick = async () => {
     const j = await post("/api/push", sub.toJSON()); if (j && j.ok) { store("push", st.push_key); $("push").hidden = true; toast("This phone gets alerts now"); }
   } catch (_) { toast("Could not switch on alerts. Add the app to the home screen first."); }
 };
-document.addEventListener("visibilitychange", () => { release(); talkEnd(); views(); keepAwake(); if (!document.hidden) { okT = 0; if (page() === "talk") wave(); } });
+document.addEventListener("visibilitychange", () => { release(); talkEnd(); views(); keepAwake(); if (!document.hidden) { okT = Math.max(okT, performance.now() - 1300); if (page() === "talk") wave(); } });
 addEventListener("blur", release); addEventListener("resize", () => { release(); views(); }); addEventListener("contextmenu", e => { if (e.target.tagName !== "INPUT") e.preventDefault(); });
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => { });
 show("home");

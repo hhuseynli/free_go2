@@ -66,6 +66,29 @@ class StreamTest(unittest.TestCase):
         while time.time() < t and (p.status()["busy"] or p.status()["queued"]):
             time.sleep(.01)
 
+    def test_announcement(self):
+        """In place of the music, at full volume, louder than it was recorded; the volume is as before afterwards. Kept nowhere."""
+        p = self.player(3.)
+        vol = [4]
+        self.hub.get_volume = lambda: (0, vol[-1])
+        self.hub.set_volume = vol.append
+        p.play("hi_pat_1")
+        time.sleep(.3)
+        b = io.BytesIO()
+        w = wave.open(b, "wb")
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+        t = ap.__dict__.get("np") or __import__("numpy")
+        quiet = (600 * t.sin(t.arange(8000) / 5.)).astype(t.int16)
+        w.writeframes(quiet.tobytes())
+        w.close()
+        self.assertAlmostEqual(p.announce(b.getvalue()), .5, 1)
+        self.done(p)
+        self.assertEqual(vol, [4, 10, 4])
+        sent = [c[2]["block_content"] for c in self.hub.calls if c[1] == ap.API_MEGA_CHUNK][-1]
+        x = t.frombuffer(wave.open(io.BytesIO(base64.b64decode(sent))).readframes(10 ** 6), t.int16)
+        self.assertGreater(abs(x).max(), 15000)
+        self.assertEqual((p.status()["failed"], p.status()["last"]), (0, "announcement"))
+
     def test_own_sounds_are_streamed_to_the_end(self):
         p = self.player(.6)
         self.assertTrue(p.play("hi_pat_1"))                              # the robot itself has never heard of it

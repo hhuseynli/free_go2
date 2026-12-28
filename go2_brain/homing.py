@@ -177,6 +177,7 @@ class Homing:
     NO_ROUTE_S = 14.0            # one full turn on the spot
     STALL_S = 25.0
     TIGHT_S, TIGHTS = 12.0, 4    # no closer for so long: a careful manoeuvre (tight.py), at most so many in a row
+    TOUCH_S = 90.0           # so long he remembers where he touched something
     PUSH_S = tight.Wedge.PUSH_S            # s of pushing without moving before he lets go
     LAST_AIR = None
     MARGINS, AIR = tight.MARGINS, 0.0      # m of air in a careful manoeuvre: home he squeezes through all that fits
@@ -201,7 +202,7 @@ class Homing:
         self.explores = 0
         self.touched, self.touches, self.narrow = -1e9, 0, None            # pushed against something in a narrow place; where
         self.rounds, self.began = 0, now
-        self.wedge = tight.Wedge(self.PUSH_S)
+        self.wedge, self.loosening = tight.Wedge(self.PUSH_S), False
         self.shut = []               # [(x, y, until)]: gaps it could not get through
         self.face_dir = 0
         self.fresh = True            # the planner is reset by the control loop, not by the thread that asked
@@ -308,11 +309,15 @@ class Homing:
             self.seen_t = now
         return now - self.seen_t >= self.SEE_S
 
-    def _touched(self, pose, now):
+    def _touched(self, pose, now, view=None):
+        """view: he pushes now, so he learns where it is. The next plan goes a hand's width past it, not against it again (simulated: 89 times)."""
         self.narrow = pose[:2]
         if now - self.touched > 8.0:                    # the same one may be told twice
             self.touches += 1
-        self.touched = now
+            self.touched = now
+        at = tight.contact(view, pose, self.gw.sent) if view is not None else None
+        if at is not None:
+            self.grid.add_virtual([at], now, self.TOUCH_S)
 
     def _in_front(self, view, pose):
         back, left = self._pad().ahead(pose)
@@ -345,7 +350,7 @@ class Homing:
         if isinstance(cmd, str):
             self.log("[home] manoeuvre " + cmd)
             if cmd == "touch":
-                self._touched(pose, now)
+                self._touched(pose, now, view)
             self.tight, self.path, self.plan_t = None, [], -1e9
             self.gw.reset()
             self.tight_t = now if cmd == "done" else now - self.TIGHT_S + 2.0       # stuck: plan anew from here
@@ -372,12 +377,16 @@ class Homing:
         if self.phase in ("go", "explore"):
             loose = self.wedge.step(pose, self.gw.sent, now)
             if isinstance(loose, str):
+                self.loosening = False
                 self.log("[home] caught on something: " + ("loose again" if loose == "free" else "cannot get loose"))
                 self.tight, self.plan_t = None, -1e9
                 self._touched(pose, now)
                 self.gw.reset()
                 return "stop"
             if loose is not None:
+                if not self.loosening:
+                    self._touched(pose, now, view)
+                self.loosening = True
                 self.info = "Caught on something - getting loose"
                 return loose
         if self.phase == "go" and self.tight is not None:
