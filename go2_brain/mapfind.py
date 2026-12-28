@@ -308,7 +308,7 @@ class Jump:
     The copy from before is kept meanwhile: that is the map to look for the place on."""
     EVERY_S, OLD_S, AWAY_M = 1.0, 30.0, 1.5      # no look for a while (docking, no LiDAR): a copy this old, or from this far away, says nothing
     LOW, LOOKS = 0.62, 4            # how well the walls fit the copy, so many looks in a row. Simulated: carried 0.25-0.54, nine people round him never below 0.79
-    SAME, FAR_M = 0.75, 2.5         # fits so well: the same place as when the copy was made, also seen from this far
+    SAME, FAR_M = 0.68, 2.5         # fits so well: the same place as when the copy was made, also seen from this far. After 144 carries 0.59 at most, one look in a turn 0.70
     MIN_PTS, REACH, HOLDS = 80, 5.0, 0.8         # HOLDS: a copy is good for comparing when it shows what he sees now
 
     def __init__(self):

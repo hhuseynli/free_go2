@@ -490,7 +490,7 @@ class Goto(Homing):
     AT_M, NEAR_M = 0.35, 0.5         # there; the place itself may be taken: next to it is good enough
     EXPLORES = 2
     PUSH_S = 2.0
-    GIVE_UP = 3              # touches: from the second one on he knows where it is, so one more try
+    GIVE_UP = 5              # touches: from the second one on he knows where it is and tries another way
     TIGHT_S, TIGHTS = 6.0, 8
     LAST_AIR = 0.001                 # after he got stuck: somebody wants him there, so all that fits, as on the way home
     MARGINS, AIR = (0.07, 0.05), 0.02     # no trip that has to be: a gap that is too narrow stays unused
