@@ -433,6 +433,11 @@ class MapLock:
     EVERY_S, HOLD_S = 0.5, 10.0
     MIN_PTS, GOOD, GAIN = 120, 0.45, 0.02
     FOLLOW = 0.02              # of the difference, every HOLD_S
+    # While he turns the LiDAR picture runs ahead of him, and the map followed: on 2026-12-28 by 29 deg in one turn, his own heading
+    # was right to 2 deg (seen against the code on the charger). So no comparing and no new walls for the reference then. And drift is
+    # slow, 7 deg a minute was the most: a correction that wants more than SLACK at once and LEAK after that follows a wrong wall.
+    TURNING, TURN_WAIT = 0.25, 0.4                 # rad/s over the last second; s after it
+    SLACK, LEAK = math.radians(5.0), math.radians(10.0) / 60
     STILL = 0.015              # rad/s, averaged over 1 s: the gyro of the standing robot shows 0.006, for a moment up to 0.03
 
     def __init__(self, grid, log=print):
@@ -447,6 +452,8 @@ class MapLock:
         self.seen, self.org = 0, None
         self.at = None
         self.score = None
+        self.level = self.mine = 0.0                  # heading correction that is believed; the last one made here
+        self.level_t = None
         self.said = 0.0                               # the drift rate stays: another map, but the same odometry
 
     def pose(self, p):
@@ -459,6 +466,7 @@ class MapLock:
     def quiet(self):
         """Forgets the drift rate: another odometry, another start."""
         self.last, self.second, self.stood, self.rate = None, collections.deque(), (0.0, 0.0), None
+        self.turn_t = -1e9                            # when he last turned
 
     def stand(self, raw, vel, now):
         """Every step, before the picture is used. raw: odometry, vel: what the legs and the gyro say. The LiDAR odometry turns
@@ -474,6 +482,8 @@ class MapLock:
         while now - q[0][0] > 1.0:
             q.popleft()
         n, t = len(q), sum(k[1] for k in q)
+        if t > 0.3 and abs(sum(k[2] for k in q)) / t > self.TURNING:
+            self.turn_t = now
         if (t > 0.9 and max(k[4] for k in q) < 0.03 and sum(k[3] for k in q) / n < self.STILL
                 and abs(sum(k[2] for k in q)) / t < self.STILL):
             m = q[n // 2]                         # half a second ago: neither the end of the last step nor the start of the next
@@ -525,12 +535,26 @@ class MapLock:
         d = cv2.distanceTransform((~occ).astype(np.uint8), cv2.DIST_L2, 5).astype(np.float32) * RES
         return g.ox + i0 * RES, g.oy + j0 * RES, np.exp(-np.minimum(d / 0.07, 3.0) ** 2), self.ref_known[w].copy()
 
+    def _believed(self, dw, now):
+        """How much of a heading correction dw is allowed, 0-1. What others changed (stand, another map) counts as true."""
+        w = self.fix[2]
+        self.level += wrap(w - self.mine)
+        self.mine = w
+        off, t = wrap(w - self.level), self.LEAK * (now - self.level_t if self.level_t is not None else 0.0)
+        self.level, self.level_t = wrap(self.level + max(-t, min(t, off))), now
+        off = wrap(w - self.level)
+        if abs(off + dw) <= max(self.SLACK, abs(off)):
+            return 1.0
+        return max(0.0, self.SLACK - math.copysign(off, off * dw)) / abs(dw)
+
     def update(self, pts, pose, now, hold=False):
         """pts, pose already corrected. Changes fix; the caller applies it from the next picture on."""
         g = self.grid
         if g.ground_z is None or g.ox is None:
             return
         x, y, yaw = pose[:3]
+        if now - self.turn_t < self.TURN_WAIT and self.old is not None:
+            return
         if now - self.snap_t > self.HOLD_S:
             self.old, self.snap_t = self._snapshot(x, y), now
         if hold or self.old is None or now - self.t < self.EVERY_S:
@@ -580,10 +604,12 @@ class MapLock:
         self.score = round(best[0], 2)
         if best[0] < self.GOOD or best[0] < base + self.GAIN:
             return
-        dw, dx, dy = 0.5 * best[1], 0.5 * best[2], 0.5 * best[3]
+        k = self._believed(0.5 * best[1], now)
+        dw, dx, dy = 0.5 * best[1] * k, 0.5 * best[2] * k, 0.5 * best[3] * k
         c, s = math.cos(dw), math.sin(dw)                               # turn about the robot, then shift
         a, b, w = self.fix
         self.fix = (x + dx + c * (a - x) - s * (b - y), y + dy + s * (a - x) + c * (b - y), wrap(w + dw))
+        self.mine = self.fix[2]
         if abs(wrap(self.fix[2] - self.said)) > math.radians(5):
             self.said = self.fix[2]
             self.log("Map: %.0f deg of drift taken out so far" % math.degrees(self.fix[2]))

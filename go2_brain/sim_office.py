@@ -134,6 +134,8 @@ def world_params(seed, kind):
         side_lag=u(.4, .9), side_turn=math.radians(g.normal(3., 2.)))
     # the odometry also turns with the robot standing still: 1.2 deg a minute on 2026-12-22, 7 the day after
     p["drift_b"] = math.radians(g.normal(0, 5.))
+    if kind == "map_off":
+        p["lag"] = float(np.random.default_rng(seed + 6).uniform(0, .35))               # s, see _scan
     if kind == "cars":
         p.update(people=int(g.choice([0, 0, 1])), chairs=int(g.choice([0, 0, 1])), near_pad=False, autos=int(g.integers(2, 5)), story=str(g.choice(CAR_STORIES, p=CAR_SHARES)))
     return p
@@ -366,6 +368,11 @@ class Office(sim_robot.SimRobot):
             a, r = self.rng.uniform(-2.6, 2.6, n) + self.yaw_, self.rng.uniform(.5, 4., n)
             k = self.rng.random(n) < .1
             pts = np.concatenate([pts, np.column_stack([self.x + r * np.cos(a), self.y + r * np.sin(a), self.rng.uniform(-.2, .3, n)])[k].astype(np.float32)])
+        if self.p.get("lag"):                                               # a picture from a moment ago, put down with the heading of now: it runs ahead of his turning
+            self.looked = [q for q in getattr(self, "looked", []) if q[0] > now - 2.] + [(now, self.yaw_)]
+            a = wrap(self.yaw_ - min(self.looked, key=lambda q: abs(q[0] - now + self.p["lag"]))[1])
+            c, s, x, y = math.cos(a), math.sin(a), pts[:, 0] - self.x, pts[:, 1] - self.y
+            pts = np.column_stack([self.x + c * x - s * y, self.y + s * x + c * y, pts[:, 2]]).astype(np.float32)
         c, s = math.cos(self.O[2]), math.sin(self.O[2])
         w = np.column_stack([c * pts[:, 0] - s * pts[:, 1] + self.O[0], s * pts[:, 0] + c * pts[:, 1] + self.O[1], pts[:, 2]]).astype(np.float32)
         self._last_scan = (w, self.odom() + ("lidar",))

@@ -119,6 +119,52 @@ class MapLockTest(unittest.TestCase):
         self.assertLess(abs(math.degrees(gridnav.wrap(got[2] - yaw))), 1.0)
         self.assertLess(math.hypot(got[0] - x, got[1] - y), .12)
 
+    def turning(self, lag, turning=None):
+        """Turns on the spot, 5 rad to the right and 5 back, in a room he knows. The picture runs ahead by lag s. -> worst and last map error, deg"""
+        rng, g, w = np.random.default_rng(0), gridnav.GridMap(), .45
+        lk = gridnav.MapLock(g, Mock())
+        if turning is not None:
+            lk.TURNING = turning
+        yaw, worst = 0., 0.
+        for i in range(420):
+            now, rate = i * .1, 0. if i < 100 or 210 <= i < 230 or i >= 340 else -w if i < 210 else w
+            yaw += rate * .1
+            np.random.seed(i)
+            p = np.concatenate([ROOM[rng.random(len(ROOM)) < .4]] * 2)
+            pts = np.column_stack([p, rng.choice([0., .2], len(p))]) + rng.normal(0, .015, (len(p), 3))
+            fa, fr = rng.uniform(-3.14, 3.14, 600), rng.uniform(.4, 1.1, 600)
+            pts = np.concatenate([pts, np.column_stack([fr * np.cos(fa), fr * np.sin(fa), rng.normal(-.32, .01, 600)])])
+            c, s = math.cos(rate * lag), math.sin(rate * lag)
+            raw = np.column_stack([c * pts[:, 0] - s * pts[:, 1], s * pts[:, 0] + c * pts[:, 1], pts[:, 2]]).astype(np.float32)
+            pose = (0., 0., gridnav.wrap(yaw), "lidar")
+            lk.stand(pose, (0., 0., rate), now)
+            lk.update(lk.points(raw), lk.pose(pose), now)
+            g.update(lk.points(raw), lk.pose(pose), now)
+            worst = max(worst, abs(math.degrees(lk.fix[2])))
+        return worst, abs(math.degrees(lk.fix[2]))
+
+    def test_the_map_does_not_turn_with_him(self):
+        """2026-12-28: he turned on the spot and the map turned 29 deg, his own heading was right all the time."""
+        self.assertGreater(self.turning(.2, turning=99.)[0], 4.)               # without the pause it does
+        worst, end = self.turning(.2)
+        self.assertLess(worst, 3.)
+        self.assertLess(end, 2.)
+
+    def test_a_wrong_wall_cannot_turn_the_map_far(self):
+        lk, ask = gridnav.MapLock(gridnav.GridMap(), Mock()), math.radians(1.7)
+        def go(secs, sign=1, t0=0.):
+            for k in range(int(secs * 2)):
+                lk.fix = 0., 0., lk.fix[2] + sign * ask * lk._believed(sign * ask, t0 + k * .5)
+                lk.mine = lk.fix[2]
+            return math.degrees(lk.fix[2])
+        self.assertAlmostEqual(go(2.), 5., delta=.6)                          # a few degrees at once: a start that is a bit off
+        self.assertLess(go(18., t0=2.), 9.)                                   # after 20 s; it was 24 deg on the robot
+        self.assertLess(go(4., -1, 20.), 5.)                                  # and back is not held up
+        lk.fix = 0., 0., lk.fix[2] + 1.                                       # found on another map: that counts at once
+        before = lk.fix[2]
+        self.assertGreater(lk._believed(ask, 24.5) + lk._believed(-ask, 24.5), 0.)
+        self.assertEqual(lk.fix[2], before)
+
     def test_fix_is_kept_with_the_map(self):
         import tempfile
         g = gridnav.GridMap()
