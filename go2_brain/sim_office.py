@@ -134,8 +134,8 @@ def world_params(seed, kind):
         side_lag=u(.4, .9), side_turn=math.radians(g.normal(3., 2.)))
     # the odometry also turns with the robot standing still: 1.2 deg a minute on 2026-12-22, 7 the day after
     p["drift_b"] = math.radians(g.normal(0, 5.))
-    if kind == "map_off":
-        p["lag"] = float(np.random.default_rng(seed + 6).uniform(0, .35))               # s, see _scan
+    if kind in ("map_off", "turns"):
+        p["lag"] = float(np.random.default_rng(seed + 6).uniform(*((0, .35) if kind == "map_off" else (.2, .6))))               # s, see _scan
     if kind == "cars":
         p.update(people=int(g.choice([0, 0, 1])), chairs=int(g.choice([0, 0, 1])), near_pad=False, autos=int(g.integers(2, 5)), story=str(g.choice(CAR_STORIES, p=CAR_SHARES)))
     return p
@@ -756,6 +756,39 @@ def tapped(ctl, r, g, clock, go, each=None, least=1.5):
     return None if trip.phase == "there" else trip.result or "timeout", math.hypot(ctl.pose[0] - x, ctl.pose[1] - y) if ctl.pose is not None else 9.      # he may have lost his place on the way
 
 
+def spun(ctl, r, g, go, secs=110.):
+    """Somebody drives him with the joystick: a stretch ahead, a fast turn, again and again, as on 2026-12-28. -> (degrees turned, share of the walls on his map that are not there, %)"""
+    left, turned, last = secs, [0.], [r.yaw_]
+
+    def each():
+        turned[0] += abs(math.degrees(wrap(r.yaw_ - last[0])))
+        last[0] = r.yaw_
+    while left > 0:
+        for joy, t in (((g.uniform(.5, 1.), 0., 0.), g.uniform(1., 3.)), ((0., 0., g.choice((-1., 1.)) * g.uniform(.6, 1.)), g.uniform(2., 5.)), ((g.uniform(.3, .8), 0., g.uniform(-1., 1.)), g.uniform(.5, 2.))):
+            for joy, t in ((joy, t), ((-.6, 0., 0.), 1.5)):
+                was = r.x, r.y, turned[0]
+
+                def hold(q=dict(zip(("vx", "vy", "wz"), joy))):
+                    ctl.api("/api/joy", q)
+                    each()
+                go(t, each=hold)
+                left -= t
+                if math.hypot(r.x - was[0], r.y - was[1]) > .1 or turned[0] - was[2] > 30.:
+                    break                                    # else he stands against something: back a bit
+    ctl.api("/api/joy", {})
+    go(3)
+    m = ctl.grid
+    if ctl.pose is None or m.ox is None:
+        return turned[0], 100.
+    w = np.argwhere(m.occupied() & m.known)
+    x, y = m.ox + (w[:, 0] + .5) * gridnav.RES - ctl.pose[0], m.oy + (w[:, 1] + .5) * gridnav.RES - ctl.pose[1]
+    a = wrap(r.yaw_ - ctl.pose[2])
+    c, s = math.cos(a), math.sin(a)
+    q = np.column_stack([r.x + c * x - s * y, r.y + s * x + c * y])
+    near = np.array([np.hypot(r.surface[:, 0] - u, r.surface[:, 1] - v).min() for u, v in q[::7]]) if len(q) else np.ones(1)
+    return turned[0], 100. * float((near > .25).mean())
+
+
 def play_cars(seed, p, plan, r, ctl, eye, clock, say, go, log):
     """Cars stand in the hall, "Cars here" is on. He walks about, something happens, then he goes home. A touch of a car is a failure, always."""
     import cars
@@ -983,6 +1016,16 @@ def play(seed, kind="mission", verbose=False, over=None):
                 x, y, a_ = ctl.pad.pose
                 b, d, w = g.uniform(-math.pi, math.pi), g.uniform(.3, .8), math.radians(g.uniform(10, 35)) * g.choice((-1, 1))
                 ctl.pad.pose = x + d * math.cos(b), y + d * math.sin(b), wrap(a_ + w)
+            if kind == "turns":
+                ctl.auto = ctl.roam = False
+                n = len(log)
+                deg, off = spun(ctl, r, np.random.default_rng(seed + 9), go)
+                lost = [m for _, m in log[n:] if "not where I thought" in m or "not the place" in m]
+                say("STORY: driven through fast turns, %.0f deg, %.0f %% of the walls on the map are not there" % (deg, off))
+                if lost:
+                    return dict(seed=seed, kind=kind, ok=False, why="lost his place %d times, nobody carried him" % len(lost), secs=round(clock.t - t0, 1), collisions=r.collisions, hits=r.hits[:4], recover=[],
+                                end=list(r.pad_frame()), smear=round(off, 1), p={k: round(float(v), 4) for k, v in p.items() if k != "kind"})
+                ctl.auto = True
             if kind == "goto":                                              # three places on the map, one after the other, then home
                 g, bad = np.random.default_rng(seed + 9), []
                 for _ in range(3):

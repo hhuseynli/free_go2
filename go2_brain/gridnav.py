@@ -518,6 +518,10 @@ class MapLock:
         c, s = math.cos(w), math.sin(w)
         self.fix = x - (c * raw[0] - s * raw[1]), y - (s * raw[0] + c * raw[1]), w
 
+    def turning(self, now):
+        """The LiDAR picture is crooked now: it says nothing about where he is."""
+        return now - self.turn_t < self.TURN_WAIT
+
     def points(self, pts):
         a, b, w = self.fix
         if (a, b, w) == (0.0, 0.0, 0.0):
@@ -570,7 +574,7 @@ class MapLock:
         if g.ground_z is None or g.ox is None:
             return
         x, y, yaw = pose[:3]
-        if now - self.turn_t < self.TURN_WAIT and self.old is not None:
+        if self.turning(now) and self.old is not None:
             return
         if now - self.snap_t > self.HOLD_S:
             self.old, self.snap_t = self._snapshot(x, y), now

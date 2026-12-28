@@ -732,14 +732,14 @@ class Controller:
                     continue
             elif cp[3:4] == (self.grid.src,):
                 lk.update(pts, cp, now, hold=docking)
-            looks = not self.map_pending and cp[3:4] == (self.grid.src,) and self._stands()
+            looks = not self.map_pending and cp[3:4] == (self.grid.src,) and self._stands() and not lk.turning(now)      # three maps lost in five minutes, each time in a fast turn (2026-12-28)
             moved = looks and not isinstance(self.dockrun, undock.Undock) and self.jump.check(pts, cp, self.grid, now)
             looks = looks and (not docking or self.dockrun.phase == "search")
             if moved or looks and self.trust.check(pts, cp, self.grid, now, keep=self.joined is not None):
                 self._lost(now, self.jump.grid if moved else None)
                 self.view, self.pose = None, None                    # one step without a map, then a new start
                 return None
-            self.grid.update(pts, cp, now)
+            self.grid.update(None if lk.turning(now) and lk.old is not None else pts, cp, now)      # crooked walls closed the way to the corridor; on a map only just begun better those than none
         self.grid.fix = lk.fix
         raw, pose = pose, lk.pose(pose)
         if pose is None or self.grid.ox is None or self.grid.ground_z is None:
@@ -2356,7 +2356,7 @@ class Controller:
         if self.cross_at is not None:
             self._cross_watch(sh, now)
         rpy = getattr(getattr(self.robot.state, "imu_state", None), "rpy", None)
-        if rpy is not None and any(self.body_want or ()) and sh.name.startswith(("Gesture", "party")):      # not in his own dance: there he stands up, and the log said "leaned 173 deg"
+        if rpy is not None and self.body_on and sh.posing() and sh.name.startswith(("Gesture", "party")):      # not in his own dance: there he stands up, and the log said "leaned 173 deg"
             sh.felt([float(v) for v in rpy])
         colour = sh.light(now)
         if colour is not None and self.lights is not None:

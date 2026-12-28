@@ -179,6 +179,9 @@ class Show:
         for k, v in enumerate((rpy[0], rpy[1], math.remainder(rpy[2] - self.yaw0, 2 * math.pi))):
             self.lean[k] = max(self.lean[k], abs(v))
 
+    def posing(self):
+        return 0 < self.i <= len(self.steps) and self.steps[self.i - 1][0] == "body"
+
     def active(self):
         return self.i < len(self.steps) or self.until > -math.inf
 

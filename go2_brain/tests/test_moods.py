@@ -167,6 +167,19 @@ class ShowTest(Base):
         self.go(ctl, 3)
         sh.felt.assert_not_called()
 
+    def test_the_log_says_how_far_he_leaned(self):
+        """2026-12-28: it said 1 deg although he leaned: it looked only until the pose was sent."""
+        ctl, r = self.start()
+        ctl.log, body = Mock(), r.body
+        def lean(*q):                                                                 # as the robot: a moment later he is there
+            body(*q)
+            r.state.imu_state.rpy = list(q)
+        r.body, r.state.imu_state.rpy = lean, [0., 0., 0.]
+        self.assertTrue(ctl.api("/api/gesture", {"name": "nod"})["ok"])
+        self.go(ctl, 20, lambda: not ctl.show.active())
+        said = [c[0][0] for c in ctl.log.call_args_list if "leaned" in c[0][0]]
+        self.assertRegex(said[0], r"leaned 0/(\d\d)/0 deg, asked for 0/\1/0")
+
     def test_stop_ends_the_lights_and_the_dance_needs_its_room_until_the_end(self):
         ctl, r = self.start()
         ctl.lights = Mock()
