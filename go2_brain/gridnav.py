@@ -436,7 +436,7 @@ class MapLock:
     # While he turns the LiDAR picture runs ahead of him, and the map followed: on 2026-12-28 by 29 deg in one turn, his own heading
     # was right to 2 deg (seen against the code on the charger). So no comparing and no new walls for the reference then. And drift is
     # slow, 7 deg a minute was the most: a correction that wants more than SLACK at once and LEAK after that follows a wrong wall.
-    TURNING, TURN_WAIT = 0.25, 0.4                 # rad/s over the last second; s after it
+    TURNING, TURN_WAIT = 0.3, 0.4                  # rad/s over the last second; s after it
     SLACK, LEAK = math.radians(5.0), math.radians(10.0) / 60
     STILL = 0.015              # rad/s, averaged over 1 s: the gyro of the standing robot shows 0.006, for a moment up to 0.03
 

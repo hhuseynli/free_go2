@@ -1,5 +1,5 @@
 {
- "next_seed": 6003600,
+ "next_seed": 6003700,
  "cases": [
   {
    "seed": 50084,
@@ -420,6 +420,16 @@
    "seed": 6003528,
    "kind": "cars",
    "note": "did not get home: Aborted: a car is too close "
+  },
+  {
+   "seed": 6003609,
+   "kind": "map_off",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6003631,
+   "kind": "mission",
+   "note": "Aborted: not where I thought"
   }
  ]
 }
