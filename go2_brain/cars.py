@@ -29,6 +29,9 @@ OVER = 1.0                            # m: the bumper reaches this far over the 
 # recording of 2026-12-24 (41 minutes, 116 m), and at the end what one correction can do at once (1.0 to 1.36 m that day).
 BASE = .45
 SLIP = ((0., 5., 10., 20., 30., 60.), (0., .33, .46, .68, .90, 1.35))
+# m more to everything he walks past while "Cars here" is on, also what he does not take for a car. The LiDAR sees sills and the lower edge of a bumper; doors and
+# bumpers stick out over that by a hand, and the camera on his back is high enough to touch them. It looks up, so it does not see them itself (the owner, 2026-12-28).
+AIR, AIR_PAD = .25, 1.9               # not so near to the charger: there he has to get close to a wall
 MAYBE = .30                           # more for something that may be a car
 NEAR_M = .30                          # this close to the zone the app gets a message
 LOOK_OLD, TURNED = 3.0, math.radians(35)       # s, rad: walks ahead only where he looked for cars a moment ago

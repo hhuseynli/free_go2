@@ -85,11 +85,20 @@ class Pad:
         return x - back * math.cos(a) - left * math.sin(a), y - back * math.sin(a) + left * math.cos(a)
 
 
-def route(grid, pose, spots, now, shut=()):
+STRIP = 0.35                 # m from floor that it has seen well
+
+
+def seen_well(known):
+    """Most of the floor around it is seen too. Through glass and over walls the LiDAR leaves only dots."""
+    return known & (cv2.blur(known.astype(np.float32), (7, 7)) > 0.6)
+
+
+def route(grid, pose, spots, now, shut=(), hope=False):
     """Path over the whole map from the robot to the first reachable spot with room to turn: [(x, y), ...] or [].
     Only over floor it has seen. The map also holds false specks, often in doorways the robot walked through: where it
     walked before it may plan through them (at a high price). They are cleared, or prove real, when the LiDAR sees
-    that place again; the local planner and check_cmd never drive into them."""
+    that place again; the local planner and check_cmd never drive into them.
+    hope: also over floor it has not seen, at a high price: a doorway often has a strip that nobody has looked at yet. He sees when he gets there."""
     occ = grid.blocked()
     ks, js = np.where(grid.known.any(1))[0], np.where(grid.known.any(0))[0]
     if grid.ox is None or not len(ks):
@@ -107,6 +116,7 @@ def route(grid, pose, spots, now, shut=()):
             occ[a - i0, b - j0] = True
     free = np.pad((~occ).astype(np.uint8), 1, "constant")            # outside the map is a wall
     dist = cv2.distanceTransform(free, cv2.DIST_L2, 5)[1:-1, 1:-1] * RES
+    dist = grid.thinner(dist, grid.ox + i0 * RES, grid.oy + j0 * RES)
     k = 2                                                            # plan on 10 cm cells, clearance from 5 cm ones
     d, known = dist[::k, ::k], grid.known[i0:i1, j0:j1][::k, ::k]
     r = ((cells[0][0] - i0) // k, (cells[0][1] - j0) // k)
@@ -120,8 +130,13 @@ def route(grid, pose, spots, now, shut=()):
             a, b = grid.cell(x, y)
             near = (ii - (a - i0) // k) ** 2 + (jj - (b - j0) // k) ** 2 <= 9
             clear, walked = clear & ~near, walked & ~near
-    trav = clear | walked | (r2 <= 9)                                 # the robot stands here, so it can leave
-    cost = (1.0 + 4.0 * np.clip((0.65 - d) / (0.65 - R_PASS), 0, 1) ** 2 + 6.0 * (~clear & walked)).astype(np.float32)
+    maybe = False
+    if hope:                                                          # only a narrow strip between two seen floors, not the scattered dots outside the building
+        sure = seen_well(grid.known[i0:i1, j0:j1])[::k, ::k]
+        maybe = ~known & (d >= R_PASS) & (cv2.distanceTransform((~sure).astype(np.uint8), cv2.DIST_L2, 5) * RES * k <= STRIP)
+        clear = clear & (sure | (r2 <= 9))
+    trav = clear | walked | maybe | (r2 <= 9)                                 # the robot stands here, so it can leave
+    cost = (1.0 + 4.0 * np.clip((0.65 - d) / (0.65 - R_PASS), 0, 1) ** 2 + 6.0 * (~clear & walked) + 4.0 * maybe).astype(np.float32)
     D = GridWanderer._dijkstra(trav, cost, [r])
     for c, room in [(c, room) for room in ROOMS for c in cells[1:]]:       # rather a tight spot than no way back
         i, j = (c[0] - i0) // k, (c[1] - j0) // k
@@ -213,6 +228,9 @@ class Homing:
                         key=lambda p: math.hypot(p[0] - 1.4, p[1]))
         return [p for p in (pad.spot(*q) for q in c)
                 if all(math.hypot(p[0] - t[0], p[1] - t[1]) > 0.4 for t in self.tried)]
+
+    def _route(self, pose, now, shut):
+        return route(self.grid, pose, self._spots(), now, shut)
 
     def _explore(self, why, now):
         if self.explores >= self.EXPLORES:
@@ -339,7 +357,7 @@ class Homing:
         if self.phase == "go":
             if now - self.plan_t >= self.REPLAN_S:
                 self.plan_t = now
-                self.path = route(self.grid, pose, self._spots(), now, self.shut)
+                self.path = self._route(pose, now, self.shut)
             if self._in_front(view, pose):
                 self.gw.reset()
                 self._enter("face", now)
@@ -370,7 +388,7 @@ class Homing:
                 d = view.dist_at(np.array([p[0] for p in q]), np.array([p[1] for p in q]))
                 q = q[int(np.argmin(d))]
                 shut = self.shut + [(q[0], q[1], now + self.SHUT_S)]
-                if not route(self.grid, pose, self._spots(), now, shut):          # the only way: a new run-up, not a closed door
+                if not self._route(pose, now, shut):          # the only way: a new run-up, not a closed door
                     return self._explore("Cannot get through at %.1f, %.1f" % (q[0], q[1]), now)
                 self.log("[home] cannot get through at %.1f, %.1f - looking for another way" % (q[0], q[1]))
                 self.grid.add_virtual([q], now, self.SHUT_S)
@@ -424,3 +442,72 @@ class Homing:
             self._next(dock_result, now)
         else:
             self.fail(dock_result or "Docking failed")
+
+
+class Goto(Homing):
+    """To a place that somebody tapped on the map: the same way of walking as home, but there he just stands."""
+    AT_M, NEAR_M = 0.25, 0.5         # there; the place itself may be taken: next to it is good enough
+    EXPLORES = 2
+
+    def __init__(self, grid, gw, xy, src, now, log=print):
+        pad = Pad()                  # no charger: only says in which numbers the map is
+        pad.src = src
+        self.goal = float(xy[0]), float(xy[1])
+        super().__init__(grid, gw, pad, now, log)
+        self.info = "Walking there"
+
+    def active(self):
+        return self.phase not in ("there", "failed")
+
+    def _spots(self):
+        r = range(-5, 6)
+        c = sorted(((i * .1, j * .1) for i in r for j in r if math.hypot(i, j) * .1 <= self.NEAR_M), key=lambda p: math.hypot(*p))
+        return [(self.goal[0] + x, self.goal[1] + y) for x, y in c]
+
+    def reach(self, pose, now):
+        """Is there a way, or may there be one? He can walk up to a place that he has seen only from afar."""
+        return bool(self._route(pose, now, self.shut))
+
+    def _route(self, pose, now, shut):
+        return route(self.grid, pose, self._spots(), now, shut) or route(self.grid, pose, self._spots(), now, shut, hope=True)
+
+    def _sight(self, tag, pose, now):
+        return False
+
+    def _in_front(self, view, pose):
+        return False
+
+    def _explore(self, why, now):
+        if self.explores >= self.EXPLORES or why.startswith("No way"):
+            return self.fail("He cannot get there")
+        return super()._explore(why, now)
+
+    def step(self, view, pose, speed, now, vel=None, tag=None):
+        end = self.path[-1] if self.path else self.goal
+        if self.phase == "go" and self.path and math.hypot(end[0] - pose[0], end[1] - pose[1]) < self.AT_M:
+            self.phase, self.result, self.info = "there", "There", "There"
+            self.gw.reset()
+            self.log("[goto] there")
+            return "stop"
+        out = super().step(view, pose, speed, now, vel)
+        self.info = self.info.replace("Going back to the charger", "Walking there").replace("way back to the charger", "way there")
+        return out
+
+
+class Walk(Goto):
+    """To a place of his own choice, on a stroll. Before 6.0 strolls had no careful manoeuvre for narrow places: in front of a doorway he went
+    to and fro until the time was up, and stayed in the rooms that he knew (the owner, 2026-12-28)."""
+    AT_M, EXPLORES = 0.35, 0
+
+    def __init__(self, grid, gw, xy, pose, now, log=print):
+        super().__init__(grid, gw, xy, pose[3] if len(pose) > 3 else None, now, lambda m: log(m.replace("[home]", "[stroll]")) if "tight" in m or "caught" in m else None)
+        self.last = now
+
+    def step(self, view, pose, speed, now, vel=None, tag=None):
+        if now - self.last > 1.0 and self.active():          # he did something else meanwhile: that is not "no progress"
+            self._enter("go", now)
+        self.last = now
+        return super().step(view, pose, speed, now, vel)
+
+    def _explore(self, why, now):
+        return self.fail("He cannot get there")

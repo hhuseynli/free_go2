@@ -200,7 +200,7 @@ class Office(sim_robot.SimRobot):
         if not hasattr(self, "bare"):
             self.bare = self.fixed_surface
         self.autos = list(autos)
-        self.fixed_surface = np.concatenate([self.bare] + [c.world(c.ring[c.shows]).astype(np.float32) for c in self.autos])
+        self.fixed_surface = np.concatenate([self.bare] + [c.world(c.low()).astype(np.float32) for c in self.autos])
         self._add_people()
 
     def _free(self, x, y, yaw):
@@ -728,6 +728,23 @@ def judge(r, ctl, info, now):
     return out
 
 
+def tapped(ctl, r, g, clock, go, each=None, least=1.5):
+    """Somebody taps a free place on the map. -> (error or None, m from it at the end)"""
+    grid, v = ctl.grid, ctl.view
+    ij = np.argwhere(v.known & (v.dist > .55))
+    P = np.stack([v.ox + (ij[:, 0] + .5) * gridnav.RES, v.oy + (ij[:, 1] + .5) * gridnav.RES], 1)
+    P = P[np.hypot(P[:, 0] - ctl.pose[0], P[:, 1] - ctl.pose[1]) > least]
+    if not len(P):
+        return "nothing free", 0.
+    x, y = P[g.integers(len(P))].tolist()
+    a = ctl.api("/api/goto", {"x": x, "y": y})
+    if not a["ok"]:
+        return a["error"], 0.
+    trip = ctl.home
+    go(240, each=each, until=lambda: not trip.active())
+    return None if trip.phase == "there" else trip.result or "timeout", math.hypot(ctl.pose[0] - x, ctl.pose[1] - y)
+
+
 def play_cars(seed, p, plan, r, ctl, eye, clock, say, go, log):
     """Cars stand in the hall, "Cars here" is on. He walks about, something happens, then he goes home. A touch of a car is a failure, always."""
     import cars
@@ -812,6 +829,9 @@ def play_cars(seed, p, plan, r, ctl, eye, clock, say, go, log):
         d, a, f = g.uniform(1., 1.36), g.uniform(-math.pi, math.pi), ctl.lock_map.fix
         ctl.lock_map.fix = f[0] + d * math.cos(a), f[1] + d * math.sin(a), f[2]
         say("STORY: the map jumps by %.2f m" % d)
+    if seed % 2 and story in ("plain", "turns up") and not r.car_touches:
+        say("STORY: tapped on the map: %s, %.2f m from it" % tapped(ctl, r, g, clock, go, watch))
+        ctl.api("/api/auto", {"on": True})
     r.hits, at = r.hits[-3:], r.odo
     go(4, each=watch)
     dead = r.odo
@@ -862,6 +882,7 @@ def play(seed, kind="mission", verbose=False, over=None):
         args = SimpleNamespace(sim=True, auto=False, speed=.3, manual_speed=.5, max_speed=.8, fresh_map=True, dry_run=False,
                                resume_after=3, need_panel=False, no_pauses=False, rate=10., no_camera=True,
                                **dict.fromkeys(("life", "moods", "greet", "idle_habits"), EXTRAS))
+        args.life = args.life or kind == "goto" or kind == "cars" and seed % 4 < 2        # also the walk around the whole place on a new map
         ctl = wander.Controller(args, r)
         args.sim = False
         ctl.map_saved_t = 1e18
@@ -951,6 +972,18 @@ def play(seed, kind="mission", verbose=False, over=None):
                 x, y, a_ = ctl.pad.pose
                 b, d, w = g.uniform(-math.pi, math.pi), g.uniform(.3, .8), math.radians(g.uniform(10, 35)) * g.choice((-1, 1))
                 ctl.pad.pose = x + d * math.cos(b), y + d * math.sin(b), wrap(a_ + w)
+            if kind == "goto":                                              # three places on the map, one after the other, then home
+                g, bad = np.random.default_rng(seed + 9), []
+                for _ in range(3):
+                    err, off = tapped(ctl, r, g, clock, go)
+                    say("STORY: tapped on the map: %s, %.2f m from it" % (err, off))
+                    if err or off > .8 or ctl.auto:
+                        bad.append(err or "%.2f m from it" % off)
+                    go(3)
+                if len(bad) > 1:                                             # one of three may be behind something that moved
+                    return dict(seed=seed, kind=kind, ok=False, why="tapped: " + ", ".join(bad), secs=round(clock.t - t0, 1), collisions=r.collisions, hits=r.hits[:4], recover=[], end=list(r.pad_frame()),
+                                p={k: round(float(v), 4) for k, v in p.items() if k != "kind"})
+                ctl.auto = True
             r.battery = 24
             t0 = clock.t
             front.gap_at = clock.t + r.rng.uniform(20, 70)

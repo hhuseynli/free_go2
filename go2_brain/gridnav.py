@@ -310,6 +310,19 @@ class GridMap:
         m = self.zone_mask()
         return self.occupied() if m is None else self.occupied() | m
 
+    air, air_free = 0.0, None        # m more to keep from everything; (x, y, radius) where that does not hold: at the charger
+
+    def thinner(self, dist, x0, y0, step=RES):
+        """Distances to obstacles (cell 0, 0 begins at x0, y0) less the air he has to keep."""
+        if not self.air:
+            return dist
+        d = dist - np.float32(self.air)
+        if self.air_free is not None:
+            x, y, r = self.air_free
+            i, j = np.ogrid[:dist.shape[0], :dist.shape[1]]
+            d = np.where((x0 + (i + .5) * step - x) ** 2 + (y0 + (j + .5) * step - y) ** 2 < r * r, dist, d)
+        return d
+
     # ---------------------------------------------------------------- local view
     def local(self, x, y, now, half=3.5, zones=True):
         ix, iy = self.cell(x, y)
@@ -327,7 +340,9 @@ class GridMap:
         m = self.zone_mask() if zones else None
         if m is not None:
             occ = occ | m[i0:i1, j0:j1]
-        return LocalView(self.ox + i0 * RES, self.oy + j0 * RES, occ, self.known[i0:i1, j0:j1].copy())
+        v = LocalView(self.ox + i0 * RES, self.oy + j0 * RES, occ, self.known[i0:i1, j0:j1].copy())
+        v.dist, v.air = self.thinner(v.dist, v.ox, v.oy), self.air
+        return v
 
     # ---------------------------------------------------------------- saving / picture
     fix = (0.0, 0.0, 0.0)      # MapLock: odometry -> map, kept with the map
@@ -618,6 +633,7 @@ class MapLock:
 # =============================================================================
 class LocalView:
     """Cut-out of the map around the robot + distance to obstacles (for planning)."""
+    air = 0.0                    # already taken off the distances
 
     def __init__(self, ox, oy, occ, known):
         self.ox, self.oy, self.occ, self.known = ox, oy, occ, known

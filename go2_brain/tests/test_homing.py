@@ -371,5 +371,104 @@ class RulesTest(unittest.TestCase):
         self.assertNotEqual(self.ctl.map_png(), g.render(None, None))
 
 
+class GotoTest(HomingTest):
+    """A place tapped on the map (the owner, 2026-12-28)."""
+    TOUR = [(0., 0.), (-2., -1.), (2., -2.), (0., 1.5), (2.5, .8)]
+    test_through_the_doorway = test_around_a_new_obstacle = None
+
+    def room(self, start=(2.5, .8, 0.)):
+        return make("room", self.TOUR, start, (-3.3, .2, math.pi))
+
+    def test_he_walks_there_and_stands(self):
+        for on_auto in (False, True):
+            ctl, r = self.room()
+            ctl.auto = on_auto
+            self.assertTrue(ctl.api("/api/goto", {"x": -2., "y": -1.})["ok"])
+            self.assertEqual((ctl.auto, ctl._homeward()), (False, False))
+            self.assertEqual(ctl.scene_json()["goto"], {"x": -2., "y": -1.})
+            run(ctl, r, self.clock)
+            self.assertEqual(ctl.home.phase, "there", ctl.home.info)
+            self.assertLess(math.hypot(r.x + 2., r.y + 1.), .5)
+            self.assertEqual(r.collisions, 0)
+            x, y = r.x, r.y
+            for _ in range(50):
+                self.clock.t += .1
+                ctl.step(self.clock.t)
+            self.assertLess(math.hypot(r.x - x, r.y - y), .08)
+            self.assertEqual((ctl.status["goto"]["phase"], ctl.status["home"]["active"]), ("there", False))
+            self.assertNotIn("goto", ctl.scene_json())
+
+    def test_stop_and_cancel_and_the_charger_after_it(self):
+        for path, body in (("/api/stop", {}), ("/api/goto", {"on": False})):
+            ctl, r = self.room()
+            ctl.api("/api/goto", {"x": -2., "y": -1.})
+            for _ in range(20):
+                self.clock.t += .1
+                ctl.step(self.clock.t)
+            self.assertEqual(ctl.status["goto"]["phase"], "go")
+            self.assertTrue(ctl.api(path, body)["ok"])
+            self.assertFalse(ctl.home.active())
+            self.assertFalse(ctl.home_wanted)
+        ctl.api("/api/goto", {"x": -2., "y": -1.})
+        self.assertTrue(ctl.api("/api/home", {"on": True})["ok"])           # home counts more
+        self.assertTrue(ctl._homeward())
+        self.assertIn("charger", ctl.api("/api/goto", {"x": -2., "y": -1.})["error"])
+
+    def test_no_place_no_walk(self):
+        ctl, r = self.room()
+        for body in ({}, {"x": 1.}, {"x": "1", "y": 2.}, {"x": float("nan"), "y": 0.}, {"x": True, "y": 0.}, {"x": 90., "y": 90.}):
+            self.assertFalse(ctl.api("/api/goto", body)["ok"], body)
+        r.chg = True
+        with patch.object(r, "charging", lambda: True):
+            self.assertIn("charger", ctl.api("/api/goto", {"x": -2., "y": -1.})["error"])
+        self.assertIsNone(ctl.home)
+
+    def test_when_he_loses_his_place_he_does_not_go_home_instead(self):
+        ctl, r = self.room()
+        ctl.api("/api/goto", {"x": -2., "y": -1.})
+        with patch.object(ctl, "_take_apart"), patch("wander.mapfind.Finder"), patch("os.makedirs"), patch("os.remove"), patch("os.path.exists", lambda p: False):
+            ctl._lost(self.clock.t, before=Mock())
+        self.assertFalse(ctl.home_wanted or ctl.home.active())
+
+
+class AirTest(unittest.TestCase):
+    """With "Cars here" on he keeps more distance from everything: the LiDAR sees only the lower edge of a car, the camera on his back is higher."""
+
+    def test_distances(self):
+        import cars
+        import gridnav
+        g = gridnav.GridMap()
+        g._start = None
+        ctl, r = make("room", [(0., 0.), (-2., -1.), (2., -2.), (2.5, .8)], (0., 0., 0.), (-3.3, .2, math.pi))
+        g = ctl.grid
+        plain = g.local(0., 0., 0.)
+        g.air, g.air_free = cars.AIR, (-3.3, .2, cars.AIR_PAD)
+        v = g.local(0., 0., 0.)
+        x, y = np.meshgrid(np.linspace(-3., 3., 40), np.linspace(-2., 2., 30))
+        a, b, near = plain.dist_at(x, y), v.dist_at(x, y), np.hypot(x + 3.3, y - .2) < cars.AIR_PAD - .1
+        self.assertTrue(np.allclose(a[near], b[near]))
+        far = np.hypot(x + 3.3, y - .2) > cars.AIR_PAD + .1
+        self.assertTrue(np.allclose(a[far] - cars.AIR, b[far], atol=1e-4))
+        way = homing.route(g, (2.5, .8, 0.), [(0., 0.)], 0.)
+        self.assertGreater(min(float(plain.dist_at(np.array(p[0]), np.array(p[1]))) for p in way[5:]), homing.R_PASS + cars.AIR - .08)
+
+    def test_he_stops_well_before_a_wall(self):
+        import cars
+        for on, least in ((False, 0.), (True, cars.AIR)):
+            ctl, r = make("room", [(0., 0.)], (-.2, 0., 0.), (-3.3, .2, math.pi))
+            clock = Clock()
+            with patch("time.monotonic", clock):
+                ctl.cars.on = on
+                ctl.cars.nearest, ctl._cars_watch, ctl._cars_gate = Mock(return_value=None), Mock(), lambda cmd, *a: (cmd, None)
+                for _ in range(200):
+                    clock.t += .1
+                    ctl.api("/api/joy", {"vx": .6, "vy": 0., "wz": 0.})
+                    ctl.step(clock.t)
+            P = r.surface[(r.surface[:, 0] > r.x + .3) & (np.abs(r.surface[:, 1] - r.y) < .15)]
+            gap = P[:, 0].min() - r.x - .33
+            self.assertEqual(r.collisions, 0)
+            self.assertTrue(least - .04 < gap < least + .15, (on, gap))
+
+
 if __name__ == "__main__":
     unittest.main()

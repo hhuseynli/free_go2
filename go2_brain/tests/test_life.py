@@ -1,8 +1,9 @@
 """Living like a dog: strolls, standing about, sitting, naps by a wall, getting up for people. No network, no robot."""
 import collections
+import math
 import random
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -156,6 +157,42 @@ class LifeTest(Base):
                 self.assertEqual(lf.choose(0., mood, True), life.STROLL)
         lf.begin(life.LINGER, 100.)                                     # with somebody he met: a moment
         self.assertLessEqual(lf.until - 100., 5.)
+
+
+class SurveyTest(unittest.TestCase):
+    """2026-12-28: on a new map he stopped exploring after 10 m."""
+
+    def test_he_walks_about_the_whole_place_first(self):
+        import cv2
+        from gridnav import RES
+        from tests.test_homing import Clock, make
+        for scene in ("room", "tight"):
+            random.seed(5)
+            np.random.seed(5)
+            clock = Clock()
+            with patch("time.monotonic", clock):
+                ctl, r = make(scene, [(-2.5, -.5)], (-2.5, -.5, 0.), (-2.9, -.6, math.pi), battery=90)
+                ctl.args.life, ctl.args.no_pauses, ctl.auto = True, True, True
+                ctl.life.new_place()
+                log = ctl.log
+                for _ in range(9000):
+                    clock.t += .1
+                    ctl.step(clock.t)
+                    if ctl.life.whole:
+                        break
+                self.assertTrue(ctl.life.whole, scene)
+                self.assertEqual(r.collisions, 0)
+                left = len(ctl.life.left_out)
+                self.assertTrue(left or not ctl.life.unseen(ctl.grid, ctl.pose))
+                self.assertLessEqual(left, 1, scene)
+                xs = np.array(ctl.grid.trail)
+                self.assertGreater(np.ptp(xs[:, 0]), 3., scene)                    # not only where he began
+                for _ in range(100):
+                    clock.t += .1
+                    ctl.step(clock.t)
+                self.assertTrue(ctl.life.whole)                                    # and not again
+                ctl.reset_map()
+                self.assertFalse(ctl.life.whole)
 
 
 if __name__ == "__main__":

@@ -237,7 +237,7 @@ class Controller:
         self.greet_card = None             # result of the card for this person: None while it is under way
         self.mood = moods.Mood()
         self.idle = moods.Idle(now)
-        self.life = life.Life(now)         # with --life: how a dog spends its day
+        self.life = life.Life(now, log=lambda m: self.log(m))         # with --life: how a dog spends its day
         self.heat = heat.Heat(getattr(args, "motor_hot", heat.HOT))
         self.faults_on, self.card_fails = {}, 0      # what is in the alerts already
         self.was_lying = True              # a step ago
@@ -753,6 +753,8 @@ class Controller:
         if not self.map_pending:
             self.walls.refresh(self.grid, now)
         self.cars.refresh(self.grid)
+        self.grid.air = cars.AIR if self.cars.on and not docking and self.leave is None else 0.0
+        self.grid.air_free = tuple(self.pad.pose[:2]) + (cars.AIR_PAD,) if self.pad.pose is not None else None
         self.view, self.pose = self.grid.local(pose[0], pose[1], now), pose
         if not getattr(self.args, "sim", False) and now - self.map_saved_t > MAP_SAVE_SEC and not self.map_pending:
             self.map_saved_t = now
@@ -774,6 +776,7 @@ class Controller:
             old = copy.copy(self.grid)                 # clear() gives the grid new arrays, these stay
             self._set_aside(old)
             self.scene.clear()
+            self.life.new_place()
             self.grid.clear()
             self.lock_map.reset()
             self.pad.forget()
@@ -837,7 +840,7 @@ class Controller:
         """What it sees does not fit the map any more. The old map was the wrong one: take them apart. Or somebody carried
         it: keep the map as it was before, start a new one and look for the place on the old one while wandering.
         before: it changed from one second to the next (mapfind.Jump), this is the map up to then."""
-        going = self.home is not None and self.home.active()
+        going = self._homeward()
         if self.dockrun is not None and self.dockrun.active():
             going = True
             self._dock_abort("not where I thought")
@@ -880,6 +883,7 @@ class Controller:
         self.gw.reset()
         self.pad.forget()
         self.scene.clear()
+        self.life.new_place()
         self.trust = mapfind.Trust()
         if going:
             with self.lock:
@@ -888,6 +892,7 @@ class Controller:
     def _take_apart(self, now, walk=True):
         j = self.joined
         self.scene.clear()
+        self.life.new_place()
         self.walls.apart()
         self.cars.apart()
         self.things.lost()                                            # all of them wait: what is not there is forgotten when he looks
@@ -943,6 +948,7 @@ class Controller:
         self.cars.move(T)
         self.things.move(T)
         self.scene.clear()
+        self.life.new_place()
         self.gw.reset()
 
     def _check_joined(self, charging, now):
@@ -1094,6 +1100,8 @@ class Controller:
                    charger=None if pad is None else [round(float(v), 2) for v in pad[:3]],
                    path=[[round(float(a), 2), round(float(b), 2)] for a, b in (path or [])[::3]],
                    lines=[[round(float(v), 2) for v in w] for w in self.walls.lines])
+        if isinstance(h, homing.Goto) and h.active():
+            out["goto"] = dict(x=round(h.goal[0], 2), y=round(h.goal[1], 2))
         if pose is not None:
             view = self.view
             out["names"] = both.names(pose, out["people"], (self.scene.made or {}).get("things", []), (lambda a: view.ray(pose[0], pose[1], np.array(a), 5.0)) if view is not None else None)
@@ -1113,6 +1121,7 @@ class Controller:
         self.cars.clear()
         self.things.clear()
         self.scene.clear()
+        self.life.new_place()
         self.lock_map.reset()
         self.gw.reset()
         try:
@@ -1216,8 +1225,9 @@ class Controller:
                 "card": self.disp.status() if self.disp is not None else None,
                 "dock": dock_st,
                 "measure": None if self.measure is None else {"active": self.measure.active(), "text": self.measure.result or self.measure.name()},
-                "home": {"known": self.pad.pose is not None, "active": self.home is not None and self.home.active(),
-                         "info": self.home.info if self.home is not None else ""},
+                "home": {"known": self.pad.pose is not None, "active": self._homeward(),
+                         "info": self.home.info if self.home is not None and not isinstance(self.home, homing.Goto) else ""},
+                "goto": dict(x=round(self.home.goal[0], 2), y=round(self.home.goal[1], 2), phase=self.home.phase, info=self.home.info) if isinstance(self.home, homing.Goto) else None,
                 "motion_mode": self.motion_mode, "sport_mode": sport_mode,
                 "lidar": obs.n_lidar, "front": round(obs.clear(0.0), 2) if obs.has_lidar else None,
                 "cmd": [round(c, 2) for c in cmd], "loop_ms": round(self.loop_ms),
@@ -1325,9 +1335,47 @@ class Controller:
             self.dockrun.detour = self.pad.pose is not None and self.pose is not None and self.pose[3] == self.pad.src
             self.log("DOCK 40 cm started" + (" [dry-run]" if self.args.dry_run else ""))
 
+    def _homeward(self):
+        """On the way to the charger, not to a place somebody tapped."""
+        return self.home is not None and self.home.active() and not isinstance(self.home, homing.Goto)
+
+    def _go_to(self, x, y):
+        """Walk to a place tapped on the map and stand there. -> error or None"""
+        now = time.monotonic()
+        if self._homeward() or self.leaving or any(q is not None and q.active() for q in (self.dockrun, self.measure)):
+            return "He is busy with the charger. Wait or press STOP first"
+        if self.robot.charging() is not False:
+            return "He is on his charger. He has to get off first"
+        why = self._cars_no(now)
+        if why:
+            return why
+        if self._tricking() or self.sat:
+            return TRICKING if self._tricking() else SITTING
+        if self.view is None or self.pose is None or self.map_pending:
+            return "No map position yet"
+        if self.robot.remote_active() or now < self.busy_until:
+            return "Stop other movement first"
+        if not self._stands() or self._sport_mode() in LYING_MODES:
+            return "He is lying down. Stand him up first"
+        if self.heat.state == "hot":
+            return "His legs are hot. Let him rest"
+        if self.args.dry_run:
+            return "DRY-RUN: nothing is sent to the robot"
+        trip = homing.Goto(self.grid, self.gw, (x, y), self.pose[3], now, log=self.log)
+        if not trip.reach(self.pose, now):
+            return "He knows no way there"
+        with self.cmd_lock:
+            with self.lock:
+                self.auto = self.track = False
+                self.gen += 1
+            self._send_stop(force=True)
+            self.home = trip
+        self.log("Walking to a place on the map, %.1f m away" % math.hypot(x - self.pose[0], y - self.pose[1]))
+        return None
+
     def _go_home(self):
         """Return to the charger from anywhere on the map, then dock. Returns an error text or None."""
-        if self.home is not None and self.home.active() or self.dockrun is not None and self.dockrun.active():
+        if self._homeward() or self.dockrun is not None and self.dockrun.active():
             return "Already on its way"
         charging = self.robot.charging()
         if charging is not False:
@@ -1581,8 +1629,11 @@ class Controller:
             self.car_held, self.car_helpless = (now, pose[0], pose[1]), False
         elif now - k[0] > 120. and not self.car_helpless:          # the ways between the cars are too narrow, or he cannot look where he has to go
             self.car_helpless = True
-            self.log("On the way to the charger he does not get past the cars")
-            self.alerts.add("car help", "Neo does not get past the cars to his charger. Walk him there with the remote", urgent=True)
+            if not self._homeward():
+                self._home_cancel("the cars are in the way")
+            else:
+                self.log("On the way to the charger he does not get past the cars")
+                self.alerts.add("car help", "Neo does not get past the cars to his charger. Walk him there with the remote", urgent=True)
         q = c.inside(pose)
         busy = [n for n, k in (("home", self.home), ("dock", self.dockrun), ("come", self.come), ("greet", self.greet), ("play", self.play), ("show", self.show), ("measure", self.measure))
                 if k is not None and k.active()]
@@ -1688,6 +1739,15 @@ class Controller:
         if lf.now is None or now >= lf.until and lf.now == life.LINGER:
             lf.choose(now, self.mood.name, may_nap=not people and not awake)
             self.log("Life: " + lf.now)
+        if lf.now == life.STROLL and not lf.whole:
+            raw = lf.survey(now, self.grid, self.gw, view, pose, self.mood.speed(speed, self.args.max_speed) if getattr(self.args, "moods", False) else speed, self.robot.velocity())
+            if raw is None:
+                self.log("He has been everywhere he can get to (%.0f s, %d places left out)" % (now - lf.began, len(lf.left_out)))
+                lf.begin(life.STROLL, now, self.mood.name)
+                return "stop", "Thinking where to go", []
+            lf.until = now + 15.0
+            cmd, notes = (raw, []) if raw == "stop" else check_cmd(view, pose, raw, obs.xy, horizon=lf.look())
+            return cmd, "Getting to know the place", notes
         if lf.now in (life.STROLL, life.NAP):                    # to a nap it walks first: to a quiet place by a wall
             v = self.mood.speed(speed, self.args.max_speed) if getattr(self.args, "moods", False) else speed
             if lf.explore and now < lf.until:                    # it knows no place to stroll to: see more of the room
@@ -1697,7 +1757,7 @@ class Controller:
             if raw is not None:
                 if raw == "stop":
                     return "stop", "Thinking where to go", []
-                cmd, notes = check_cmd(view, pose, raw, obs.xy)
+                cmd, notes = check_cmd(view, pose, raw, obs.xy, horizon=lf.look())
                 return cmd, "Going for a nap" if lf.now == life.NAP else "Taking a stroll", notes
             if lf.now == life.NAP and life.NAP_ROOM[0] <= self._room() <= life.NAP_ROOM[1] + 0.15 and not people:
                 self._rest_down(life.NAP, now, self.step_gen)
@@ -1745,8 +1805,8 @@ class Controller:
             self._show_end(remote, stopped=False, now=now)
         if h.state != "hot" or lying or remote or joy_on or busy or docking or self.args.dry_run or now - max(self.last_manual, self.last_remote) < 3.0 or self.rest is not None or self._tricking():
             return                                                # on two legs: _trick_watch brings him down first, then he lies down
-        going = self.home is not None and self.home.active()
-        if going:
+        going = self._homeward()
+        if self.home is not None and self.home.active():
             self._home_cancel("motors are hot")
         if self.measure is not None and self.measure.active():
             self.measure.fail("motors are hot")
@@ -1880,7 +1940,7 @@ class Controller:
             fell = False
         code = getattr(st, "error_code", None)                    # 2000 and more: standing up or down, a trick - also from the remote (2011, 2026-12-23)
         trick = isinstance(code, int) and 2000 <= code < 3000
-        home = self.home
+        home = self.home if not isinstance(self.home, homing.Goto) else None
         near = self.cars.nearest(self.pose) if self.cars.on and self.pose is not None and self.view is not None and not lying else None
         for kind, bad, secs, urgent, text in (
                 ("fell", fell, 15 if trick else 2, True, "Neo fell over"),
@@ -3127,7 +3187,7 @@ class Controller:
                 home.fail("Lost the LiDAR or the map position")
             return "stop", "Waiting for LiDAR", []
         self.home_blind = None
-        tag = self._home_tag(now)
+        tag = self._home_tag(now) if not isinstance(home, homing.Goto) else None
         with self.cmd_lock:                    # STOP resets the planner: not in the middle of a step
             raw = home.step(view, pose, speed, now, self.robot.velocity(), tag) if home.active() else "stop"
         if raw == "stop":
@@ -3341,23 +3401,27 @@ class Controller:
     def api(self, path, body):
         now = time.monotonic()
         self.heartbeat = now
+        if path == "/api/goto":
+            body = dict(body, on=body.get("on") is not False)
         if (path in ("/api/auto", "/api/track") and body.get("on")) or path == "/api/action":
             if (self.dockrun is not None and self.dockrun.active()) or (self.home is not None and self.home.active()):
-                return {"ok": False, "error": "He is busy with the charger. Cancel that first"}
+                if not isinstance(self.home, homing.Goto):
+                    return {"ok": False, "error": "He is busy with the charger. Cancel that first"}
+                self._home_cancel("panel")                          # somebody wants something else now
         what = str(body.get("name", "")) if path == "/api/action" else ""
         if self._wifi_busy() and (path in ("/api/undock", "/api/party", "/api/gesture", "/api/card") or path == "/api/tricks" and body.get("try") or path == "/api/joy" and any(body.get(k) for k in ("vx", "vy", "wz")) or path == "/api/action" and what != "sit"
-                                  or path in ("/api/auto", "/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on") or path == "/api/play" and body.get("now")):
+                                  or path in ("/api/auto", "/api/track", "/api/home", "/api/goto", "/api/dock", "/api/measure") and body.get("on") or path == "/api/play" and body.get("now")):
             return {"ok": False, "error": self._wifi_busy()}
-        if self._tricking() and (path in ("/api/undock", "/api/party", "/api/gesture", "/api/action") or path in ("/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on")
+        if self._tricking() and (path in ("/api/undock", "/api/party", "/api/gesture", "/api/action") or path in ("/api/track", "/api/home", "/api/goto", "/api/dock", "/api/measure") and body.get("on")
                                  or path == "/api/play" and body.get("now")):       # the joystick ends the trick, STOP and the remote too
             return {"ok": False, "error": TRICKING}
-        if self.sat and (path in ("/api/undock", "/api/party", "/api/gesture") or path in ("/api/home", "/api/dock", "/api/measure") and body.get("on") or path == "/api/play" and body.get("now")
+        if self.sat and (path in ("/api/undock", "/api/party", "/api/gesture") or path in ("/api/home", "/api/goto", "/api/dock", "/api/measure") and body.get("on") or path == "/api/play" and body.get("now")
                          or path == "/api/tricks" and body.get("try")):
             return {"ok": False, "error": SITTING}
         if self.heat.state != "ok" and (path == "/api/gesture" or path == "/api/party" and body.get("on") is not False or what in TRICKS):
             return {"ok": False, "error": self._too_hot() or "His legs are warm: no tricks until they cool down"}
         if self._too_hot() and (what not in ("", "sit") or path == "/api/undock"
-                                or path in ("/api/auto", "/api/track", "/api/home", "/api/dock", "/api/measure") and body.get("on")):
+                                or path in ("/api/auto", "/api/track", "/api/home", "/api/goto", "/api/dock", "/api/measure") and body.get("on")):
             return {"ok": False, "error": self._too_hot()}
         if body.get("on") and path in ("/api/auto", "/api/track", "/api/measure") or path == "/api/party" and body.get("on") is not False:
             why = self._cars_no(now, lying=self.was_lying)
@@ -3510,6 +3574,17 @@ class Controller:
             elif self.measure is not None and self.measure.active():
                 self.measure.fail("panel")
                 self._measure_end()
+        elif path == "/api/goto":
+            if body["on"] is False:
+                if isinstance(self.home, homing.Goto):
+                    self._home_cancel("panel")
+            else:
+                x, y = body.get("x"), body.get("y")
+                if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not abs(v) < 1000 for v in (x, y)):
+                    return {"ok": False, "error": "That is no place on the map"}
+                err = self._go_to(float(x), float(y))
+                if err:
+                    return {"ok": False, "error": err}
         elif path == "/api/home":
             if body.get("on") is True:
                 err = self._go_home()

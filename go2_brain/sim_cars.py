@@ -48,6 +48,13 @@ class Auto:
         P += [(u, sv * (self.w / 2 - .28), self.h) for u in np.linspace(-.3 * self.l, .12 * self.l, 6) for sv in (-1, 1)]
         self.body = np.array(P)
 
+    UNDER = .10                  # m: the LiDAR sees the sill and the lower edge of the bumper, doors and bumper stick out over that (the owner, 2026-12-28)
+
+    def low(self):
+        """What the LiDAR shows, in the car's own numbers. The whole ring can be touched."""
+        P = self.ring[self.shows]
+        return np.sign(P) * np.maximum(np.abs(P) - self.UNDER, 0.)
+
     def world(self, P):
         c, s = math.cos(self.a), math.sin(self.a)
         return np.stack((self.x + c * P[:, 0] - s * P[:, 1], self.y + s * P[:, 0] + c * P[:, 1]), 1)

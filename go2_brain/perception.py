@@ -123,7 +123,7 @@ class Camera(View):
         fwd = P @ f
         lat = P @ left
 
-        if not self.fixed_height:
+        if not self.fixed_height and self.pitch_deg() > -25:        # looking up it never sees the floor, but a table took its place: 0.22 m, standing (2026-12-28)
             self._estimate_height(-up_c, vv[ok], h * step)
         Z = self.height + up_c
         return np.stack([fwd + self.cam_x, lat, Z], 1).astype(np.float32)

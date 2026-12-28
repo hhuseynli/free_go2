@@ -61,9 +61,10 @@ def plan(view, pose, goal, half=1.7):
     turn = np.abs((tt - st + NT // 2) % NT - NT // 2)
     here = ((ii - si) ** 2 + (jj - sj) ** 2 <= 4) & (turn <= 1)              # it stands here, so it can start here
     at_goal = ((ii - gi) ** 2 + (jj - gj) ** 2 <= 9)[:, :, 0]
-    wide = _free(occ, 0.08)
+    air = getattr(view, "air", 0.0)
+    wide = _free(occ, 0.08 + air)
     for margin in MARGINS:
-        F = (_free(occ, margin) & seen[:, :, None]) | here
+        F = (_free(occ, margin + air) & seen[:, :, None]) | here
         if not (F & at_goal[:, :, None]).any():
             continue
         num = np.arange(nx * ny * NT).reshape(nx, ny, NT)
