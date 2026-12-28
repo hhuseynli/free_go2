@@ -397,14 +397,33 @@ class NamesTest(unittest.TestCase):
                 self.assertNotIn("chair", look(t + .5))
 
     def test_decode(self):
-        out = np.zeros((1, 84, 9), np.float32)
-        for k, (c, x, y, w, s) in enumerate(((56, 100, 200, 80, .9), (56, 102, 200, 80, .8), (58, 100, 200, 80, .7), (0, 300, 200, 80, .9), (56, 500, 200, 80, .51),
-                                             (60, 700, 200, 80, .55), (24, 300, 190, 40, .9), (26, 900, 200, 40, .65), (39, 1100, 200, 80, .9))):
+        out = np.zeros((1, 84, 10), np.float32)
+        for k, (c, x, y, w, s) in enumerate(((56, 100, 200, 80, .9), (56, 102, 200, 80, .8), (58, 100, 200, 80, .7), (0, 300, 200, 80, .9), (56, 500, 200, 80, .66),
+                                             (72, 1000, 200, 80, .84), (60, 700, 200, 80, .69), (24, 300, 190, 40, .9), (26, 900, 200, 40, .81), (39, 1100, 200, 80, .9))):
             out[0, :4, k], out[0, 4 + c, k] = (x, y, w, 120), s
         r = spotter.decode(out, 1.0, 0, 80)
         self.assertEqual([(k, round(b[0])) for k, b, _ in r], [("chair", 60), ("bag", 880), ("chair", 460)])
-        # gone: the twin, the second name of the same thing, the person, a table he is not sure of, a bag somebody carries, a bottle
+        # gone: the twin, the second name of the same thing, the person, a door that looks like a fridge, a table he is not sure of, a bag somebody carries, a bottle
         self.assertAlmostEqual(min(b[1] for _, b, _ in r), 60)
+
+    def test_a_wall_is_no_bag_and_a_wide_thing_no_fridge(self):
+        n = scene.Names()
+        for t in range(5):
+            n.add(float(t), "fridge", 1., 1., 2.0, True)
+            n.add(float(t), "bag", 3., 0., .4, True)
+        self.assertEqual([s["k"] for s in n.list], ["bag"])
+        wall = dict(k="object", x=3., y=0., a=0., l=1.8, w=.3)
+        self.assertEqual([(q["k"], q["l"]) for q in n.onto([wall]) if q["l"] > 1], [("object", 1.8)])
+
+    def test_two_rooms_are_compared_fast(self):
+        """2026-12-28: half of every second on Neo, and the control loop waited."""
+        r = np.random.default_rng(1)
+        P, Q = [r.normal(0, 5, (60, 2)) for _ in range(4)], [r.normal(0, 5, (60, 2)) for _ in range(4)]
+        slow = max(scene._nearest(Q, *p)[2] for p in np.vstack(P).tolist())
+        t = time.perf_counter()
+        self.assertAlmostEqual(scene._off(P, Q), slow, 9)
+        self.assertLess(time.perf_counter() - t, .1)
+        self.assertEqual((scene._off([], Q), scene._off(P, [])), (0.0, 9.0))
 
 
 class ModelTest(unittest.TestCase):

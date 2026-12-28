@@ -267,7 +267,7 @@ class RestartTest(unittest.TestCase):
         c.reset_map()
         self.assertEqual(c.things.things, [])
         with open(os.path.join(wander.MAP_DIR, "things.json")) as f:
-            self.assertEqual(json.load(f), {"things": [], "old": []})
+            self.assertEqual(json.load(f), {"things": [], "old": [], "names": 2})
 
     def test_a_fresh_map_does_not_get_the_old_things_back(self):
         old = self.controller()

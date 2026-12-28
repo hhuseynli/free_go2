@@ -177,7 +177,7 @@ class GreetingTest(Base):
         self.n = 0
 
         def prepare(ctl):
-            f = ctl.faces = Mock(book=b)
+            f = ctl.faces = Mock(book=b, saw=3)
             ctl.args.sim = False                              # the camera of the test, not the visitor of the simulator
             f.answer.side_effect = lambda: "wait" if ctl.greet.phase == "turn" else who
             ctl.audio.status.return_value = {"names": ["hi_1", "happy_1"], "playing": False}

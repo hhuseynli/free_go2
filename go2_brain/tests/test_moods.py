@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, Mock, patch
 import numpy as np
 
 import moods
+import wander
 from tests.test_neo import Base
 
 
@@ -113,6 +114,50 @@ class ShowTest(Base):
                 self.assertEqual(len(ctl.lights.show.call_args_list), n)                # over with the party
                 self.assertEqual(r.body.call_args[0], (0., 0., 0.))
         self.assertFalse(ctl.api("/api/party", {"on": True, "mode": "wild"})["ok"])
+
+    def music(self, ctl):
+        """Audio calls in their order, the bank has a tune"""
+        ctl.audio.status.return_value = {"names": ["party_1", "happy_1", "bark_1"], "playing": False}
+        ctl.audio.reset_mock()
+        return lambda: [(c[0],) + c[1] for c in ctl.audio.method_calls if c[0] != "status"]
+
+    def test_every_party_has_music_until_its_last_move(self):
+        for mode in moods.MODES:
+            ctl, r = self.start()
+            said, t0 = self.music(ctl), self.clock.t
+            self.assertTrue(ctl.api("/api/party", {"on": True, "mode": mode})["ok"])
+            self.go(ctl, 1)
+            (what, name, secs), = said()
+            self.assertEqual((what, name), ("music", "party_1"), mode)
+            self.go(ctl, 120, lambda: not ctl.show.active() or len(said()) > 1)
+            self.assertFalse(ctl.show.active())
+            self.assertGreater(secs, self.clock.t - t0, mode)                         # longer than the dance took: it can not run out
+            self.assertEqual(said()[1:], [("stop",), ("play", "happy_1")], mode)
+
+    def test_the_dance_buttons_have_music_too(self):
+        for name in ("dance", "dance2"):
+            for how in ("state", "time", "remote"):
+                ctl, r = self.start()
+                ctl.auto, said = False, self.music(ctl)
+                r.state.error_code = wander.READY_MOVE if how == "state" else None
+                self.assertTrue(ctl.api("/api/action", {"name": name})["ok"])
+                self.go(ctl, 10)
+                self.assertEqual([q[0] for q in said()], ["music"], (name, how))
+                if how == "state":
+                    r.state.error_code = 100                                         # he is through before the time is over
+                elif how == "remote":
+                    r.remote = True
+                self.go(ctl, 1 if how != "time" else wander.ACTIONS[name][1])
+                self.assertEqual([q[0] for q in said()], ["music", "stop"], (name, how))
+
+    def test_no_nonsense_about_leaning_in_his_own_dance(self):
+        ctl, r = self.start()
+        sh = moods.Show(self.clock.t, "party", [("do", "dance", 5.0)])
+        sh.felt = Mock()
+        ctl.show, ctl.show_gen = sh, ctl.gen
+        r.state.imu_state.rpy = [3., 1.4, 0.]
+        self.go(ctl, 3)
+        sh.felt.assert_not_called()
 
     def test_stop_ends_the_lights_and_the_dance_needs_its_room_until_the_end(self):
         ctl, r = self.start()

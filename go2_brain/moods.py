@@ -84,9 +84,9 @@ def crazy(n):
 
 
 def party(dance):
-    """On the beat of the music, which is over after 20 s: just before the heart."""
+    """On the beat of the music. That plays until the last move is over, then comes a happy sound (wander.py)."""
     steps = [("sound", "party"), ("do", "hello", 5.0)] + side_to_side(8) + up_and_down(8) + [LEVEL, ("cross", True, 4.0), ("do", "balancestand", 0.8)]
-    return steps + crazy(8) + [LEVEL, ("do", "heart", 8.0)] + ([("do", "dance", 25.0)] if dance else []) + [("sound", "happy")]
+    return steps + crazy(8) + [LEVEL, ("do", "heart", 8.0)] + ([("do", "dance", 25.0)] if dance else [])
 
 
 # What the app offers. secs: about how long, room: m around his middle, colours: change every so many beats, flash: ms or None.
@@ -104,9 +104,9 @@ def party_steps(mode, dance=False):
     if mode == "classic":
         return party(dance)
     if mode == "disco":
-        return [("sound", "party")] + side_to_side(8) + [LEVEL, ("do", "dance", 25.0), ("do", "balancestand", 1.0)] + crazy(8) + [LEVEL, ("sound", "happy")]
+        return [("sound", "party")] + side_to_side(8) + [LEVEL, ("do", "dance", 25.0), ("do", "balancestand", 1.0)] + crazy(8) + [LEVEL]
     if mode == "show":
-        return [("sound", "party"), ("do", "hello", 5.0)] + up_and_down(4) + [LEVEL, ("do", "dance2", 40.0), ("do", "balancestand", 1.0), ("do", "heart", 8.0), ("sound", "happy")]
+        return [("sound", "party"), ("do", "hello", 5.0)] + up_and_down(4) + [LEVEL, ("do", "dance2", 40.0), ("do", "balancestand", 1.0), ("do", "heart", 8.0)]
     if mode == "chill":
         slow = [("body", (0.25 if k % 2 else -0.25, 0.0, 0.0), 2 * BEAT) for k in range(8)]
         return [("sound", "party")] + slow + [LEVEL, ("do", "stretch", 6.0), ("do", "heart", 8.0)]

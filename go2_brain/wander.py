@@ -41,6 +41,7 @@ import io
 import math
 import random
 import signal
+import sys
 import threading
 import time
 import wave
@@ -116,6 +117,7 @@ WALK_READY, READY_MOVE = 100, 1006    # state (error_code) after every stop and 
 POISE_S, POISE_AGAIN = 3.0, 0.4       # He leans in 1013, the balancing stand, and 1091, a pose. Right after a stop he does not take the request for it (2026-12-26:
                                       # ten gestures, the first one lost every time, the second one taken within 0.1 s): so it is sent until his state changes. s
 HALT_S = 20.0                         # a dance takes no stop: it went on for 14 s after STOP (2026-12-26). So long it is asked again
+FACE_LOOKS = 3         # clear pictures of a face while he stands still: so many must there be before he greets, also when he does not know whose it is
 CARS_NO = "Not with cars around: he can wander off or fall while he does it"
 TRICKING = "He is doing a trick. Press STOP first"
 SITTING = "He is sitting. Stand him up first"
@@ -354,6 +356,7 @@ class Controller:
         period = 1.0 / self.args.rate
         while True:
             t0 = time.monotonic()
+            self.began = t0, threading.get_ident()
             try:
                 self.step(t0)
             except Exception as e:  # noqa: BLE001
@@ -362,9 +365,36 @@ class Controller:
                 self.alerts.add("error", "Neo stopped because of a program error: %s" % repr(e)[:120], urgent=True)
                 self._send_stop(force=True)
                 time.sleep(0.5)
+            self.began = None
             dt = time.monotonic() - t0
             self.loop_ms = 0.8 * self.loop_ms + 0.2 * dt * 1000
             time.sleep(max(0.0, period - dt))
+
+    began = None                # (since when, thread) while a step runs
+    SLOW_S = 0.7                # a step takes 0.04 s
+
+    def watch_loop(self):
+        """Own thread. On 2026-12-28 single steps took up to 12 s, for 402 s of an 18 minute run, and nothing in the log said so.
+        While he walks blind like that he is stopped, and the log says where the step hangs, once a minute."""
+        told, last = -1e9, None
+        while True:
+            time.sleep(0.1)
+            b, now = self.began, time.monotonic()
+            if b is None or b is last or now - b[0] < self.SLOW_S:
+                continue
+            last = b
+            if self.moving and not self.args.dry_run and not self.robot.remote_active() and self.cmd_lock.acquire(timeout=0.3):
+                try:
+                    if self.began is b and self.moving:
+                        self._send_stop(force=True)
+                finally:
+                    self.cmd_lock.release()
+            if now - told > 60.0:
+                told, f, at = now, sys._current_frames().get(b[1]), []
+                while f is not None and len(at) < 5:
+                    at.append("%s:%d" % (os.path.basename(f.f_code.co_filename), f.f_lineno))
+                    f = f.f_back
+                self.log("SLOW: one step takes more than %.1f s, at %s" % (self.SLOW_S, " < ".join(at)))
 
     def step(self, now):
         a = self.args
@@ -481,6 +511,7 @@ class Controller:
 
         if self.halt is not None:
             self._halting(remote, now)
+        self._music_watch(now, busy, remote)
         self._trick_watch(cam_snap, cam_ok, obs, remote, joy_on, busy or lying and not self._tricking(began=True), now)
 
         cmd = None          # None -> send nothing, "stop" -> StopMove, tuple -> Move
@@ -2149,7 +2180,7 @@ class Controller:
 
     def _sit_down(self, gr, who, cam_snap, now):
         """In the middle of a greeting: one person close by whose face the camera does not get. -> True when he sits down."""
-        if not self.trick_set.sit or gr.phase != "look" or gr.sat or gr.asked or gr.quiet or self.faces is None or cam_snap is None or isinstance(who, tuple) or who == "new":
+        if not self.trick_set.sit or gr.phase not in ("check", "look") or gr.phase == "check" and who != "unclear" or gr.sat or gr.asked or gr.quiet or self.faces is None or cam_snap is None or isinstance(who, tuple) or who == "new":
             return False
         there, near = cam_snap.get("persons") or [], self._guest(cam_snap)
         if (len(there) != 1 or near is None or near[1] is None or not greet.Sit.NEAR_M <= near[1] <= greet.Sit.FAR_M or self.heat.state != "ok" or self.args.dry_run
@@ -2182,7 +2213,7 @@ class Controller:
                 self.robot.action(act)
         if self.sit.phase == "over":
             self.sit = None
-            gr.since = now - gr.LOOK_S                           # he has said hello long ago: on with the greeting
+            gr.since = now - gr.LOOK_S * (gr.phase == "look")    # he has said hello long ago: on with the greeting. Not yet: what he saw decides
 
     def _get_up(self, gen, now):
         """He was left sitting, now he has to walk. -> True: busy."""
@@ -2255,7 +2286,7 @@ class Controller:
         if self.cross_at is not None:
             self._cross_watch(sh, now)
         rpy = getattr(getattr(self.robot.state, "imu_state", None), "rpy", None)
-        if rpy is not None and sh.name.startswith(("Gesture", "party")):
+        if rpy is not None and any(self.body_want or ()) and sh.name.startswith(("Gesture", "party")):      # not in his own dance: there he stands up, and the log said "leaned 173 deg"
             sh.felt([float(v) for v in rpy])
         colour = sh.light(now)
         if colour is not None and self.lights is not None:
@@ -2267,7 +2298,9 @@ class Controller:
         for kind, what in sh.step(now):
             with self.cmd_lock:
                 self._cross_off()                        # whatever comes next
-            if kind == "sound":
+            if kind == "sound" and what == "party":
+                self._music(now, sum(q[2] for q in sh.steps if len(q) > 2))
+            elif kind == "sound":
                 self._bark(what)
             elif kind == "body":
                 if max(map(abs, what)) > 0.25:
@@ -2307,6 +2340,9 @@ class Controller:
         if not sh.active():
             self._cross_off()
             self._level()
+            if sh.name == "party":
+                self._music_off()
+                self._bark("happy")
             if any(sh.asked_lean) and any(sh.lean):
                 self.log("%s: leaned %s deg, asked for %s (side, nose, turn)" % (sh.name, *("/".join("%.0f" % math.degrees(v) for v in q) for q in (sh.lean, sh.asked_lean))))
 
@@ -2314,8 +2350,8 @@ class Controller:
         """Interrupted. True while it still has to get up from sitting. After STOP it stays as it is."""
         sh, self.show = self.show, None
         sh.end()
-        if sh.name == "party" and self.audio is not None:
-            self.audio.stop()
+        if sh.name == "party":
+            self._music_off()
         self.trick_until = 0.0
         self._cross_off()                                    # also when the remote took over: it is no motion, it ends one
         self._level(remote or stopped and (sh.name != "party" or now < self.busy_until))            # an action (sit) is no STOP; after STOP he stands straight, not leaning far over
@@ -2384,7 +2420,7 @@ class Controller:
             up = 0.0
         self.greeted = {n: t for n, t in self.greeted.items() if now - t < greet.Greet.RECENT_S}
         self.greet = greet.Greet(now, why, camera_up=up, recent=tuple(self.greeted) if why == "near" else (),
-                                 first=self.faces is not None and bool(self.faces.book.people))
+                                 first=self.faces is not None)          # he looks for the face first: no face, no greeting (the owner, 2026-12-28)
         self.look_again = True
         self.who_t, self.alone = None, True
         self.look_out.set()
@@ -2405,7 +2441,7 @@ class Controller:
             self._greet_end(now)
             self.spot.last = now - self.spot.AGAIN_S + 3.0        # a person who comes now does not have to wait
             return "stop", gr.info, []
-        if cam_snap is not None and cam_snap.get("wears") is not None and not gr.asked and not gr.quiet:       # who comes later has not heard it; quiet: nothing was said, _known_until counts
+        if cam_snap is not None and cam_snap.get("wears") is not None and not gr.asked and not gr.quiet and gr.phase not in ("turn", "check"):       # who comes later has not heard it; quiet: nothing was said, _known_until counts
             gr.person = self.met.greeted(now, cam_snap["wears"], near) or gr.person
         who = self.faces.answer() if self.faces is not None else None
         self._who_is_there(gr, who, cam_snap, now)
@@ -2423,7 +2459,8 @@ class Controller:
         was = gr.phase
         if was == "turn" and self.faces is not None:             # those pictures are blurred: nobody is "new" because of them
             self.faces.moves()
-        raw, lean, event = gr.step(now, near, who=who, card=self.greet_card if now - self.card_said >= gr.LOOK_S else None, talking=talking)
+        raw, lean, event = gr.step(now, near, who=who, card=self.greet_card if now - self.card_said >= gr.LOOK_S else None, talking=talking,
+                                   face=self.faces is None or isinstance(who, tuple) or who == "new" or who == "unclear" and getattr(self.faces, "saw", 0) >= FACE_LOOKS)
         if event == "hello":
             self.hi = now, gr.name
         if event == "decide":
@@ -2443,7 +2480,11 @@ class Controller:
             self._bark("happy")
         elif event == "sorry":
             self._bark("sorry")
+        elif event == "no face":
+            self.log("No greeting: his face was not seen")
         elif event == "again":
+            if cam_snap is not None and cam_snap.get("wears") is not None:
+                gr.person = self.met.greeted(now, cam_snap["wears"], near) or gr.person
             self.log("Met %s again: no new greeting yet" % gr.name)
             self._known_until(gr)
         elif event == "card" and not self._ask_card(gr):
@@ -2700,9 +2741,10 @@ class Controller:
         return self.disp.give_card("greet")
 
     def _greet_end(self, now, remote=False):
-        if self.pose is not None:
-            self.life.met(self.pose)
-        self.life.begin(life.LINGER, now, self.mood.name)        # stays with the person for a while
+        if self.greet.seen:                                      # else there was no greeting: on he goes
+            if self.pose is not None:
+                self.life.met(self.pose)
+            self.life.begin(life.LINGER, now, self.mood.name)    # stays with the person for a while
         self.greet.phase = "done"
         if self.sit is not None:                                 # cut short: _get_up when he may move again. After STOP he stays as he is
             self.sit, self.sat = None, self.sit.phase in ("down", "look", "up")
@@ -2870,6 +2912,29 @@ class Controller:
         self.log("Game over after %.0f s: %s (%s)%s" % (now - pl.began, why, pl.saw(), ", front right thigh %s -> %s deg C" % (self.play_temp, t) if t is not None else ""))
 
     # ------------------------------------------------------------ Neo: voice commands
+    tune = None                 # the dance music is on, since then: it ends with the dance, not after so many seconds
+
+    def _music(self, now, secs):
+        """The party tune, again and again. secs: how long the dance should take. It ends with the dance (_music_off), at the latest half a minute later."""
+        names = [n for n in self.audio.status().get("names", []) if n.startswith("party")] if self.audio is not None else []
+        if names:
+            name = random.choice(names)
+            self.tune = now
+            self.log("Music: %s for %.0f s" % (name, secs) if self.audio.music(name, 1.3 * secs + 30.0) else "Music NOT played: " + name)
+
+    def _music_off(self):
+        if self.audio is not None:
+            self.audio.stop()
+        self.tune = None
+
+    def _music_watch(self, now, busy, remote):
+        """The music of a single dance (action) ends with it: his state tells when, else the time that it takes."""
+        if self.tune is None or self.show is not None and self.show.active():
+            return
+        code = getattr(self.robot.state, "error_code", None)
+        if remote or not busy or now - self.tune > 4.0 and isinstance(code, int) and code != READY_MOVE:
+            self._music_off()
+
     def _bark(self, kind):
         """A sound from the bank whose name starts with `kind`, else any bark. No sound is no error. -> True when it plays."""
         minute = self.work.clock()
@@ -3587,6 +3652,8 @@ class Controller:
             with self.lock:
                 self.busy_until = self.trick_until = 0.0
             return "The robot did not accept it (code {})".format(code)
+        if name in ("dance", "dance2"):
+            self._music(time.monotonic(), dur)
         return None
 
 
@@ -3892,6 +3959,8 @@ def main():
             + (" [DRY-RUN: the robot will not move]" if args.dry_run else "")
             + (" [SIMULATION]" if args.sim else ""))
     try:
+        sys.setswitchinterval(0.001)      # else each small calculation of the control loop waits up to 5 ms for every busy thread
+        threading.Thread(target=ctl.watch_loop, name="watch", daemon=True).start()
         ctl.run()
     except KeyboardInterrupt:
         pass

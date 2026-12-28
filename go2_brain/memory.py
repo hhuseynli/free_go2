@@ -45,6 +45,7 @@ class Memory:
     GONE, GAP_S = 5, 2.0         # so many looks at an empty place, this far apart, before it is forgotten
     NEAR_M, MOVED_M = 4.0, 3.0   # he judges an empty place from this near / a thing pushed this far is still the same one
     MOST, SAVE_S = 60, 30.0
+    NAMES = 2                    # names from the camera that were saved with less: made when the model could be less sure (a door was a fridge). They are learned again
 
     def __init__(self, path=None, log=print, hold=lambda: False, fresh=False):
         """hold(): the map is not known to be the right one yet: nothing is learned, nothing forgotten.
@@ -59,7 +60,7 @@ class Memory:
         try:
             with open(path) as f:
                 d = json.load(f)
-            self.things, self.old = ([self._read(q) for q in d[k][:self.MOST]] for k in ("things", "old"))
+            self.things, self.old = ([q for q in map(self._read, d[k][:self.MOST]) if q["legs"] or d.get("names", 1) >= self.NAMES] for k in ("things", "old"))
         except (OSError, TypeError, ValueError, KeyError, AttributeError):
             self.things, self.old = [], []
 
@@ -227,6 +228,7 @@ class Memory:
                 with self.lock:
                     self.dirty = False
                     d = {k: [dict({n: round(float(o[n]), 3) for n in "xyalw"}, k=o["k"], legs=o["legs"], n=o["n"]) for o in L] for k, L in (("things", self.things), ("old", self.old))}
+                    d["names"] = self.NAMES
                 os.makedirs(os.path.dirname(self.path), exist_ok=True)
                 if self.fresh and os.path.exists(self.path):
                     os.replace(self.path, blackbox.unused(os.path.join(os.path.dirname(self.path), time.strftime("old_%Y%m%d_%H%M%S_things.json"))))

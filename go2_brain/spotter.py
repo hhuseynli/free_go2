@@ -13,8 +13,9 @@ from sight import front_place, shift
 
 KIND = {15: "animal", 16: "animal", 13: "sofa", 24: "bag", 26: "bag", 28: "bag", 56: "chair", 57: "sofa", 58: "plant", 59: "sofa", 60: "table", 62: "screen", 72: "fridge"}
 # So sure the model must be. Measured with YOLO26m on COCO val2017, whole things over 2 % of the picture: about 9 of 10 names are right, tables 8.5, plants 8 of 10
-SURE = {"chair": .5, "sofa": .5, "table": .6, "plant": .6, "screen": .5, "bag": .6, "fridge": .5, "animal": .6}
-STRONG = .75                 # such a look counts twice
+# Higher since 2026-12-28: a door was a fridge and wall corners were bags. A thing without a name is better than a wrong one
+SURE = {"chair": .65, "sofa": .65, "table": .7, "plant": .7, "screen": .7, "bag": .8, "fridge": .85, "animal": .8}
+STRONG = .85                 # such a look counts twice
 SIZE = 640, 384              # what the model takes (get_objects.sh): the whole front picture without grey bars
 PERIOD = 1.0
 

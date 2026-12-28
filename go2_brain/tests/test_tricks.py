@@ -504,7 +504,7 @@ class SitTest(TrickBase):
         ctl, r = self.dog()
         ctl.trick_set.save(sit=on)
         ctl._paw_free = lambda *a: False
-        ctl.faces = Mock()
+        ctl.faces = Mock(saw=0)
         ctl.faces.book.people = {}
         ctl.faces.answer.side_effect = lambda: self.answer
         ctl.faces.like = None

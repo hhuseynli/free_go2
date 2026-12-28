@@ -491,6 +491,7 @@ class FaceID:
     SETTLE_S = 0.4           # after a turn he leans back to look up: pictures until then are blurred. They can show somebody he knows, never somebody new
     still_t = -1e9           # when he stands still again (monotonic)
     SHOTS, ENROLL_S, GAP_S = 12, 45.0, 0.35
+    saw = 0                  # good pictures of a face in the last look, taken while he stood still
     like = None              # how much the last face resembled somebody he knows, for the log
     job = None               # storing somebody new, started in the app: name, note, got, state (look, done, failed), text
 
@@ -507,7 +508,7 @@ class FaceID:
 
     def ask(self):
         self.n += 1
-        self.res = "wait"
+        self.res, self.saw = "wait", 0
         self.wake.set()
 
     def answer(self):
@@ -814,6 +815,7 @@ class FaceID:
 
     def _looked(self, res, votes, still, shots, t0):
         """One line in the log, without names: was it the camera, or does he have too few photos?"""
+        self.saw = len(still)
         if shots:
             cams = [q[0] for q in shots]
             self.log("Faces: %s after %.1f s: %d pictures (%s; %d while he turned), eyes %d px apart, sharpness %d, best likeness %.2f, together %s, %.2f needed, votes %s and %d for nobody"

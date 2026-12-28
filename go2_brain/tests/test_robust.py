@@ -203,5 +203,36 @@ class StrayPointTest(unittest.TestCase):
         self.assertEqual(nav.dock_filter(cmd, nose, 1.2)[0][0], 0.)
 
 
+class LoopGuardTest(unittest.TestCase):
+    """2026-12-28: single steps took up to 12 s while he walked."""
+
+    def guard(self, moving=True, remote=False):
+        import threading
+        import time
+        import wander
+        c = wander.Controller.__new__(wander.Controller)
+        c.args, c.robot, c.log = Mock(dry_run=False), Mock(), Mock()
+        c.robot.remote_active.return_value = remote
+        c.cmd_lock, c._send_stop, c.moving, c.SLOW_S = threading.Lock(), Mock(), moving, .3
+        threading.Thread(target=c.watch_loop, daemon=True).start()
+        for secs in (.05, .05, 1.0):
+            c.began = time.monotonic(), threading.get_ident()
+            if secs < .1:
+                c._send_stop.assert_not_called()
+            time.sleep(secs)
+        c.began = None
+        return c
+
+    def test_he_is_stopped_once_and_the_log_says_where(self):
+        c = self.guard()
+        c._send_stop.assert_called_once_with(force=True)
+        self.assertEqual(c.log.call_count, 1)
+        self.assertIn("test_robust.py", c.log.call_args[0][0])
+
+    def test_nothing_is_sent_when_he_stands_or_the_remote_has_him(self):
+        for kw in (dict(moving=False), dict(remote=True)):
+            self.guard(**kw)._send_stop.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

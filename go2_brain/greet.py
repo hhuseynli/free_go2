@@ -151,13 +151,13 @@ class Cards:
 
 class Greet:
     """turn (-> check) (-> level off -> paw) -> look (-> card (-> intro)) -> wiggle -> level -> done.
-    step() returns (command, body pose or None, event or None). Events: "hi", "hello", "paw", "decide", "card", "intro", "happy", "sorry", "again".
+    step() returns (command, body pose or None, event or None). Events: "hi", "hello", "paw", "decide", "card", "intro", "happy", "sorry", "again", "no face".
     first: he knows people, so it looks who it is before it says anything: "hello" is the greeting by name, "hi" the usual one.
     recent: names greeted a short while ago. They are left in peace ("again").
     paw: he lifts his front paw while he says it ("paw"). The caller sets it all along; the body is made level first, for the Go2's own wave.
     After "decide" the caller sets want_card and want_intro: by then it knows who it is."""
     TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 4.2, 3.5, 40.0, 25.0, 2.0      # LOOK_S: the longest greeting (3.0 s) is over 3.9 s after the command
-    FIRST_S = 2.0            # silent while looking who it is, at most: then the usual greeting
+    FIRST_S = 9.5            # silent while looking for the face and who it is, at most: two looks (faces.py TIME_S). No face, no greeting
     OFF_S, PAW_S = 0.6, 5.0  # body level again before the wave; the wave itself: 4.7 s on 2026-12-23
     PAW_WAIT, PAW_SEEN = 0.6, 2      # room for the paw is judged right before he lifts it: this many looks in a row say so, this much longer at most
     PAW_M = 0.7              # from the camera: nobody closer than this in front of the paw
@@ -175,6 +175,7 @@ class Greet:
         self.asked, self.close_t = False, -1e9
         self.paw, self.room = False, 0
         self.person = None       # of Met: who he greets
+        self.seen = not first    # his face was seen, or nobody asks for it
         self.sat = False         # he sat down for this person already
         self.pat = False         # set by the caller: the sentence he said asks to be stroked
 
@@ -194,9 +195,10 @@ class Greet:
         if self.phase == "paw":
             self.since = now - self.PAW_S
 
-    def step(self, now, person, who=None, card=None, talking=False):
+    def step(self, now, person, who=None, card=None, talking=False, face=True):
         """person: (angle, distance) or None. who: "wait" while the face is being recognised, else None.
-        card: None while the dispenser works, then True (given) or False. talking: a sound is playing."""
+        card: None while the dispenser works, then True (given) or False. talking: a sound is playing.
+        face: False while no face was seen well."""
         t = now - self.since
         if person is not None and person[1] is not None and person[1] < self.PET_M:
             self.close_t = now
@@ -211,6 +213,11 @@ class Greet:
         if self.phase == "check":
             if who == "wait" and t < self.FIRST_S:
                 return "stop", None, None
+            if not face:
+                self.quiet = True
+                self._go("level", now)
+                return "stop", (0.0, 0.0, 0.0), "no face"
+            self.seen = True
             self.name = who[1] if isinstance(who, tuple) else None
             if self.name is not None and self.name in self.recent:
                 self.quiet = True

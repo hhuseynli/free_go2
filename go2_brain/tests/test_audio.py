@@ -110,6 +110,30 @@ class StreamTest(unittest.TestCase):
             self.assertEqual((p.status()["failed"], self.apis().count(api)), (0, 2))
             self.assertIn(ap.API_MEGA_CHUNK, self.apis())
 
+    def test_music_goes_on_until_the_end_of_the_dance(self):
+        """2026-12-28: one part without an answer and the party was silent. And the tune was over before the dance."""
+        p = self.player(.4)
+        self.hub.late, self.hub.slow = 1, ap.API_MEGA_CHUNK
+        p.music("hi_pat_1", 60.)
+        time.sleep(1.5)                                                  # longer than the clip
+        self.assertTrue(p.status()["playing"])
+        n = [c[2]["current_block_index"] for c in self.hub.calls if c[1] == ap.API_MEGA_CHUNK]
+        self.assertEqual(n, list(range(1, len(n) + 1)))                  # one after the other, without a new beginning
+        self.assertTrue(p.AHEAD_S / .4 - 1 <= len(n) <= (p.AHEAD_S + 2.) / .4 + 1, len(n))      # not all at once
+        t = time.time()
+        p.stop()
+        p.play("hi_pat_1")                                               # the happy sound after it
+        self.done(p)
+        self.assertLess(time.time() - t, 2.)
+        self.assertEqual((self.apis().count(ap.API_MEGA_ENTER), p.status()["last"], p.status()["error"]), (2, "hi_pat_1", ""))
+
+    def test_music_begins_again_when_the_robot_does_not_answer(self):
+        p = self.player(.4)
+        self.hub.late, self.hub.slow = p.MISSED, ap.API_MEGA_CHUNK
+        p.music("hi_pat_1", 3.)
+        self.done(p, 8.)
+        self.assertEqual((self.apis().count(ap.API_MEGA_ENTER), self.apis()[-1], p.status()["failed"]), (2, ap.API_MEGA_EXIT, 0))
+
     def test_a_replaced_sound_is_gone(self):
         old = next(iter(ap.RETIRED))
         with unittest.mock.patch.object(Hub, "STORED", ("theirs", old)), unittest.mock.patch.object(ap, "RETIRED", {old, "hi_pat_1"}):      # a file of it and a copy on the robot

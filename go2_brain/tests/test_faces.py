@@ -1047,7 +1047,7 @@ class WhoGetsACardTest(Base):
         K, L = ("known", "Leyla"), ("known", "Farid")
         for up, who, ago, hi in ((0, K, 100., 0), (0, K, 700., 1), (0, L, 100., 1), (0, "new", 100., 1), (0, "unclear", 100., 1), (1, K, 100., 1)):
             def prepare(ctl):
-                ctl.faces = Mock()
+                ctl.faces = Mock(saw=3)
                 ctl.faces.answer.return_value = who
                 ctl.audio.status.return_value = {"names": ["hi_1", "happy_1", LEYLA], "playing": False}
                 ctl.faces.book.people = {"Leyla": {"call": "Leyla xanım"}, "Farid": {"call": ""}}
@@ -1062,22 +1062,31 @@ class WhoGetsACardTest(Base):
                 self.assertEqual(self.sounds(ctl), [])
                 self.assertLess(self.clock.t - t0, 9.)                 # and he does not stand there waiting to be stroked
 
-    def run_one(self, up, who, new=True, call="Leyla xanım", sound=LEYLA):
+    def run_one(self, up, who, new=True, call="Leyla xanım", sound=LEYLA, saw=3):
         def prepare(ctl):
             ctl.args.card_for_new = new
-            ctl.faces = Mock()
+            ctl.faces = Mock(saw=saw)
             ctl.faces.answer.return_value = who
             ctl._like = lambda a, b: 1.0
             ctl.faces.book.people = {"Leyla": {"call": call}}
             ctl.audio.status.return_value = {"names": ["hi_1", "happy_1", "intro_en", sound], "playing": False}
         ctl, r = self.meet(up, prepare=prepare)
         self.go(ctl, 30, lambda: ctl.state != "GREET")
+        self.ctl = ctl
         return ctl.disp.give_card.call_count, self.sounds(ctl)
 
     def test_rules(self):
         self.assertEqual(self.run_one(0, "new"), (1, ["hi_1", "intro_en", "happy_1"]))
         self.assertEqual(self.run_one(0, "unclear"), (1, ["hi_1", "intro_en", "happy_1"]))
         self.assertEqual(self.run_one(0, "new", new=False), (0, ["hi_1", "happy_1"]))
+
+    def test_no_face_no_greeting(self):
+        """The owner, 2026-12-28: he greeted somebody, or the humanoid robot, of whom he had two bad pictures (eyes 30 pixels apart)."""
+        for up in (0, 1):
+            for who, saw in (("unclear", 0), ("unclear", 2), ("wait", 0)):
+                self.assertEqual(self.run_one(up, who, saw=saw), (0, []), (up, who, saw))
+                self.assertEqual(self.ctl.met.people, [])                       # not greeted, so he may try again when the face shows
+                self.assertNotEqual(self.ctl.state, "PLAY")
 
     def test_somebody_he_knows_gets_a_greeting_by_name_and_no_card(self):
         """Since 2026-12-24. Before, a raised hand got a known person one card a day, and the name came after the usual greeting."""
@@ -1090,10 +1099,10 @@ class WhoGetsACardTest(Base):
 
     def test_he_looks_first_but_is_not_silent_for_long(self):
         K = ("known", "Leyla")
-        for stored, answers, lo, hi, sound in ((True, ["wait"], 1.8, 2.4, "hi_1"), (True, ["wait"] * 8 + [K], .5, 1.2, LEYLA),
-                                               (True, ["unclear", "wait", "wait", K], 0., .8, LEYLA), (True, ["unclear"], 0., .4, "hi_1"), (False, ["wait"], -.2, .2, "hi_1")):
+        for stored, answers, lo, hi, sound in ((True, ["wait"] * 8 + [K], .5, 1.2, LEYLA),
+                                               (True, ["unclear", "wait", "wait", K], 0., .8, LEYLA), (True, ["unclear"], 0., .4, "hi_1"), (False, ["wait"] * 8 + ["new"], .5, 1.2, "hi_1")):
             def prepare(ctl):
-                ctl.faces, seq = Mock(), []
+                ctl.faces, seq = Mock(saw=3), []
                 ctl.faces.book.people = {"Leyla": {"call": "Leyla xanım"}} if stored else {}
 
                 def answer():
@@ -1113,9 +1122,9 @@ class WhoGetsACardTest(Base):
 
     def test_recognised_too_late_still_no_card_and_no_second_greeting(self):
         def prepare(ctl):
-            ctl.args.card_for_new, ctl.faces = True, Mock()
+            ctl.args.card_for_new, ctl.faces = True, Mock(saw=3)
             ctl.faces.book.people = {"Leyla": {"call": "Leyla xanım"}}
-            ctl.faces.answer.side_effect = lambda: ("known", "Leyla") if ctl.greet.phase == "look" else "wait"
+            ctl.faces.answer.side_effect = lambda: ("known", "Leyla") if ctl.greet.phase == "look" else "unclear"
             ctl.audio.status.return_value = {"names": ["hi_1", "happy_1", LEYLA], "playing": False}
         ctl, r = self.meet(1, prepare=prepare)
         self.go(ctl, 30, lambda: ctl.state != "GREET")

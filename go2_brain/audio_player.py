@@ -29,6 +29,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 import queue
 import threading
@@ -190,6 +191,15 @@ class AudioPlayer:
     def say(self, wav_path):
         """Queue a WAV file for the megaphone (speech). Nothing is stored on the robot."""
         return self._put(("say", wav_path))
+
+    AHEAD_S = 8.0                   # music goes to the robot this far ahead of what he plays: the whole tune at once and he stopped answering (2026-12-28)
+    MISSED = 4                      # so many parts in a row without an answer: begin again
+
+    def music(self, name, secs):
+        """A bank clip again and again for so long, or until stop(). A part that gets no answer does not end it."""
+        if name not in self.files:
+            return self.play(name)
+        return self._put(("music", (name, float(secs))))
 
     def stop(self):
         self.cut_t = time.time()
@@ -353,6 +363,42 @@ class AudioPlayer:
                 self._set(megaphone=False)
         return time.time() - t0, dur
 
+    def _music(self, path, secs):
+        data, dur = wav_bytes(path, SAY_RATE, normalize_db=-3.0)
+        parts = _chunks(data, SAY_CHUNK)
+        each, end, tries = dur / len(parts), time.time() + secs, 0
+        self._wait_clip_end()
+        while not self.cut.is_set() and time.time() < end - 1.0:
+            tries += 1
+            many = max(1, int(math.ceil((end - time.time()) / each)))
+            self._set(megaphone=True)
+            try:
+                self._call_twice(API_MEGA_ENTER)
+                t0, missed = time.time(), 0
+                for i in range(many):
+                    if self.cut.wait(max(0.0, t0 + i * each - self.AHEAD_S - time.time())) or time.time() >= end:
+                        break
+                    ch = parts[i % len(parts)]
+                    try:
+                        self._call(API_MEGA_CHUNK, {"current_block_size": len(ch), "block_content": ch, "current_block_index": i + 1, "total_block_number": many})
+                        missed = 0
+                    except RuntimeError as e:
+                        missed += 1
+                        self.log("[audio] music, part %d of %d: %s" % (i + 1, many, e))
+                        if missed >= self.MISSED:
+                            raise
+                self.cut.wait(max(0.0, end - time.time()))
+            except RuntimeError as e:
+                self.log("[audio] music: %s, once more" % e)
+                self.cut.wait(0.5)
+            finally:
+                try:
+                    self._call_twice(API_MEGA_EXIT)           # or it stays in this mode
+                except RuntimeError as e:
+                    self.log("[audio] music, end: %s" % e)
+                self._set(megaphone=False)
+        return tries
+
     def _setup(self):
         if self.hub is None:
             self._connect()
@@ -388,12 +434,12 @@ class AudioPlayer:
 
         while True:
             t, (kind, arg) = self.q.get()
-            if kind in ("play", "say") and time.time() - t > self.max_age:
+            if kind in ("play", "say", "music") and time.time() - t > self.max_age:
                 with self.lock:
                     self._st["dropped"] += 1
                 continue
             self._set(busy=True)
-            if kind in ("play", "say"):
+            if kind in ("play", "say", "music"):
                 self.cut.clear()
                 if t <= self.cut_t:                       # stopped before its turn came
                     self._set(busy=False)
@@ -409,6 +455,10 @@ class AudioPlayer:
                     self._play_t = time.time()
                     if arg in self.durations:      # ~0.35 s from command to sound, measured
                         self._clip_end = self._play_t + 0.35 + self.durations[arg]
+                elif kind == "music":
+                    n = self._music(self.files[arg[0]], arg[1])
+                    self.log("[audio] music over: %s, begun %d times" % (arg[0], n))
+                    arg = arg[0]
                 elif kind == "say":
                     took, dur = self._say(arg)
                     self.log("[audio] said %s (%.1f s audio, %.1f s total)" % (os.path.basename(arg), dur, took))
@@ -419,7 +469,7 @@ class AudioPlayer:
                         self.log("[audio] stop: %s" % e)
                 elif kind == "volume":
                     self._volume_once(arg)
-                if kind in ("play", "say"):
+                if kind in ("play", "say", "music"):
                     with self.lock:
                         self._st.update(last=str(arg), last_t=time.time(), error="")       # it speaks again
                         self._st["played"] += 1

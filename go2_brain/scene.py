@@ -19,6 +19,7 @@ TABLE = 2.2
 FAR = 2.6                   # longer than this inside a room: a wall
 FOV, SEES = math.radians(30), 4.0        # the camera surely sees a person here
 SIZE = {"table": (1.2, 0.7), "chair": (0.5, 0.5), "sofa": (1.7, 0.8), "plant": (0.45, 0.45), "screen": (1.0, 0.12), "bag": (0.4, 0.25), "animal": (0.5, 0.2), "fridge": (0.6, 0.6)}
+MOST = {"bag": .9, "fridge": 1.3, "plant": 1.6, "chair": 1.3}      # m: a shape longer than this is something else (a 1.8 m "bag" was a wall, 2026-12-28)
 
 
 # ------------------------------------------------------------ the room, from the LiDAR map
@@ -389,6 +390,8 @@ class Names:
         k = 2 if strong else 1
         sofa = k if kind == "sofa" else 0
         kind = "seat" if kind in ("chair", "sofa") else kind
+        if kind in MOST and wide > MOST[kind]:
+            return
         near = [s for s in self.list if s["k"] == kind and math.hypot(s["x"] - x, s["y"] - y) < (.9 if kind in ("seat", "table") else .6)]
         if near:
             s = min(near, key=lambda q: math.hypot(q["x"] - x, q["y"] - y))
@@ -423,7 +426,7 @@ class Names:
         for s in sorted((s for s in self.list if s["n"] >= self.LOOKS), key=lambda q: -q["n"]):
             if s["k"] == "animal" and time.monotonic() - s["t"] > 3:       # it walks about
                 continue
-            t = min((t for t in things if not t.get("named")), key=lambda q: math.hypot(q["x"] - s["x"], q["y"] - s["y"]), default=None)
+            t = min((t for t in things if not t.get("named") and max(t["l"], t["w"]) <= MOST.get(s["k"], 99)), key=lambda q: math.hypot(q["x"] - s["x"], q["y"] - s["y"]), default=None)
             if s["k"] == "seat":
                 s = dict(s, k="sofa" if (t is not None and near(t, s) and max(t["l"], t["w"]) > 1.15 and (s["w"] > 1.15 or s["sofa"] > s["n"] / 3)) or (t is None or not near(t, s)) and (s["w"] > 1.15 or s["w"] > .8 and s["sofa"] > s["n"] / 2) else "chair", sofa=s["sofa"])
             if t is not None and math.hypot(t["x"] - s["x"], t["y"] - s["y"]) < .35 + max(t["l"], t["w"]) / 2 and (t["k"] != "table" or s["k"] in ("table", "chair")):
@@ -472,11 +475,14 @@ def _nearest(walls, x, y, least=0.0):
 # ------------------------------------------------------------ a picture that stands still
 def _off(P, Q):
     """How far the corners of the lines P are from the lines Q, m."""
-    far = 0.0
-    for p in np.vstack(P) if len(P) else ():
-        q = _nearest(Q, float(p[0]), float(p[1]))
-        far = max(far, q[2] if q is not None else 9.0)
-    return far
+    if not len(P):
+        return 0.0
+    p, legs = np.vstack(P), [(q[:-1], np.diff(q, axis=0)) for q in Q if len(q) > 1]
+    if not legs:
+        return 9.0
+    a, d = (np.vstack(q) for q in zip(*legs))
+    k = np.clip(((p[:, None] - a) * d).sum(2) / np.maximum((d * d).sum(1), 1e-9), 0, 1)      # all at once: one by one this took 0.5 s of every second on Neo (2026-12-28)
+    return float(np.hypot(*np.moveaxis(p[:, None] - a - k[..., None] * d, 2, 0)).min(1).max())
 
 
 class Steady:
