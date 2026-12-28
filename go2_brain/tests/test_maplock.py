@@ -24,16 +24,15 @@ class SlideTest(unittest.TestCase):
         for a, b in zip(lk._raw(*lk.pose((-2.2, 0.5, 0.6))), (-2.2, 0.5, 0.6)):
             self.assertAlmostEqual(a, b)
 
-    def test_a_correction_is_not_a_step(self):
+    def test_a_correction_is_not_a_way_walked(self):
         lk, few = lock(), np.zeros((0, 3), np.float32)
         raw = (-2.2, -1.4, 2.0)
         lk.update(few, lk.pose(raw), 1.0)
-        self.assertEqual(lk.t, 1.0)
         lk.fix = (0.3, 0.1, 0.0)                         # what a correction does
         lk.update(few, lk.pose(raw), 5.0)
-        self.assertEqual(lk.t, 1.0)                      # he stands: no new look
+        self.assertAlmostEqual(lk.way, 0.0)              # he stands: no more shift allowed for it
         lk.update(few, lk.pose((-2.1, -1.4, 2.0)), 9.0)
-        self.assertEqual(lk.t, 9.0)                      # a real step
+        self.assertAlmostEqual(lk.way, 0.1)              # a real step
 
     def test_standing_he_cannot_slide_far(self):
         lk, got = lock(), 0.0

@@ -474,6 +474,7 @@ class MapLock:
         self.score = None
         self.level = self.mine = 0.0                  # heading correction that is believed; the last one made here
         self.level_t = None
+        self.raw_at = None
         self.slid, self.way, self.slid_t = (0.0, 0.0), 0.0, None      # shifts made here and not yet believed; metres since the last look
         self.said = 0.0                               # the drift rate stays: another map, but the same odometry
 
@@ -610,13 +611,13 @@ class MapLock:
             self.old, self.snap_t = self._snapshot(x, y), now
         if hold or self.old is None or now - self.t < self.EVERY_S:
             return
-        raw = self._raw(x, y, yaw)            # not the corrected pose: every correction then looked like a step and called for the next one
-        if self.at is not None:
-            step = math.hypot(raw[0] - self.at[0], raw[1] - self.at[1])
-            if step < 0.05 and abs(wrap(raw[2] - self.at[2])) < 0.03:
-                return
-            self.way += min(step, 1.0)
-        self.t, self.at = now, raw
+        if self.at is not None and math.hypot(x - self.at[0], y - self.at[1]) < 0.05 and abs(wrap(yaw - self.at[2])) < 0.03:
+            return                             # tried 2026-12-28: odometry steps only. The heading then stayed behind the drift, he got lost in turns
+        self.t, self.at = now, (x, y, yaw)
+        raw = self._raw(x, y, yaw)             # metres really walked, not those of the corrections
+        if self.raw_at is not None:
+            self.way += min(math.hypot(raw[0] - self.raw_at[0], raw[1] - self.raw_at[1]), 1.0)
+        self.raw_at = raw
         h, r = pts[:, 2] - g.ground_z, np.hypot(pts[:, 0] - x, pts[:, 1] - y)
         p = pts[(h > 0.15) & (h < OBS_MAX_H) & (r > 0.5) & (r < 4.5), :2]
         if len(p) < self.MIN_PTS:
