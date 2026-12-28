@@ -939,6 +939,11 @@ def play(seed, kind="mission", verbose=False, over=None):
                                 secs=round(clock.t - info["t"], 1), collisions=r.collisions, hits=r.hits[:4], restart=info, recover=[], end=[a, l, w],
                                 p={k: round(float(v), 4) for k, v in p.items() if k != "kind"})
                 r.collisions, r.hits = 0, []
+            if kind == "map_off" and ctl.pad.pose is not None:              # the map is wrong about the charger, as after the fall on 2026-12-28
+                g = np.random.default_rng(seed + 5)
+                x, y, a_ = ctl.pad.pose
+                b, d, w = g.uniform(-math.pi, math.pi), g.uniform(.3, .8), math.radians(g.uniform(10, 35)) * g.choice((-1, 1))
+                ctl.pad.pose = x + d * math.cos(b), y + d * math.sin(b), wrap(a_ + w)
             r.battery = 24
             t0 = clock.t
             front.gap_at = clock.t + r.rng.uniform(20, 70)

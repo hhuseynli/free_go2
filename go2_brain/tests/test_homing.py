@@ -90,6 +90,57 @@ class HomingTest(unittest.TestCase):
         run(ctl, r, self.clock)
         self.arrived(ctl, r)
 
+    def coming(self, tag, secs=1., pose=(0., 0., 0.), pad=(3., 2., 1.)):
+        """A Homing that sees this from one place. pad: where the map has the charger."""
+        p = homing.Pad()
+        p.pose = pad
+        h = homing.Homing(Mock(blocked=Mock(return_value=np.zeros((4, 4), bool)), known=np.zeros((4, 4), bool)), Mock(), p, 0., log=Mock())
+        for k in range(int(secs * 10)):
+            if h._sight(tag, pose, k * .1):
+                return h, True
+        return h, False
+
+    def test_docks_from_where_he_sees_the_code(self):
+        """2026-12-28: it was 1.5 m in front of him, 14 deg to the left, and he turned to the right, where the map had the charger."""
+        h, go = self.coming((1.75, .38, .3, 12.))
+        self.assertTrue(go)
+        self.assertEqual(h.side, 1)
+        self.assertEqual(self.coming((1.75, -.38, .3, 12.))[0].side, -1)
+
+    def test_a_glimpse_is_not_enough(self):
+        self.assertFalse(self.coming((1.75, .38, .3, 12.), secs=.3)[1])
+
+    def test_too_far_or_aslant_it_only_corrects_the_map(self):
+        for tag in ((2.9, .2, .1, 3.), (1.6, .1, 1.4, 20.), (1.6, .1, .2, 50.)):
+            h, go = self.coming(tag)
+            self.assertFalse(go, tag)
+            x, y, a = h._pad().pose
+            self.assertAlmostEqual(x + homing.TAG_AHEAD * math.cos(a), tag[0], 5)
+            self.assertAlmostEqual(y + homing.TAG_AHEAD * math.sin(a), tag[1], 5)
+        self.assertEqual(h.pad.pose, (3., 2., 1.))                       # the saved place stays: only charging teaches it
+        h._sight(None, (0., 0., 0.), 1. + h.MARK_S + 1.)
+        self.assertIs(h._pad(), h.pad)
+
+    def test_not_again_from_where_docking_failed(self):
+        h, _ = self.coming((1.75, .38, .3, 12.))
+        h.tried.append((.1, .1))
+        self.assertFalse(any(h._sight((1.75, .38, .3, 12.), (0., 0., 0.), 5. + k * .1) for k in range(20)))
+        self.assertTrue(any(h._sight((1.75, .38, .3, 12.), (.6, 0., 0.), 8. + k * .1) for k in range(20)))
+
+    def test_the_camera_looks_for_the_code_only_on_the_way_home(self):
+        ctl, r = make("tight", self.TIGHT, (2., -1.4, 0.), (-2.9, -.6, math.pi))
+        ctl.args.sim, s = False, Mock(latest=Mock(return_value=([], "")))
+        ctl.dock_sens = s
+        self.assertIsNone(ctl._home_tag(1.))
+        s.set_enabled.assert_called_once_with(True)
+        ctl._home_eye_off(Mock(active=lambda: True), None)
+        s.set_enabled.assert_called_once_with(True)
+        ctl._home_eye_off(Mock(active=lambda: False), Mock(active=lambda: True))       # docking needs it
+        s.set_enabled.assert_called_once_with(True)
+        ctl._home_tag(2.)
+        ctl._home_eye_off(Mock(active=lambda: False), None)
+        s.set_enabled.assert_called_with(False)
+
     def test_specks_in_the_doorway(self):
         ctl, r = make("tight", self.TIGHT + [(x, 1.) for x in np.arange(-.6, .8, .1)], (.7, 1., 0.), (-2.9, -.6, math.pi))
         for y in np.arange(.65, 1.35, .1):

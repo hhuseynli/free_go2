@@ -147,6 +147,7 @@ class Homing:
     TRIES = 5
     BACK = (1.4, 1.9, 1.4, 1.4, 2.3)       # m behind the pad pose, per try
     SIDE = (0.0, 0.0, 0.5, -0.5, 0.0)
+    WIDE = 2                               # after so many of these
     EXPLORE_S, EXPLORES = 12.0, 6          # no way back / stuck: wander a bit, which also refreshes the map, then retry
     CARROT = 2.2                 # m along the route handed to the local planner (its window is 3.5 m)
     REPLAN_S = 2.0
@@ -162,6 +163,10 @@ class Homing:
     FACE_STALL_S = 4.0
     WAITS = (30.0, 60.0, 120.0, 300.0)      # s, before starting over; then always the last one
     LIMIT_S = 3600.0             # s after the start it does not start over any more
+    # The code on the charger, seen on the way. What he sees counts more than the map, which can be wrong (2026-12-28, after a fall:
+    # it was 1.5 m in front of him and he turned away from it, because the map had the charger somewhere else)
+    SEE_M, SEE_SIDE, SEE_DEG = 2.4, 1.2, 38.0      # from no further, no more to the side of its line and no more aslant: dock from here
+    SEE_S, MARK_S = 0.35, 90.0                     # s in view before that; s its place stays good without seeing it again
 
     def __init__(self, grid, gw, pad, now, log=print):
         self.grid, self.gw, self.pad, self.log = grid, gw, pad, log
@@ -173,6 +178,8 @@ class Homing:
         self.shut = []               # [(x, y, until)]: gaps it could not get through
         self.face_dir = 0
         self.fresh = True            # the planner is reset by the control loop, not by the thread that asked
+        self.mark = self.seen_t = None                 # (x, y, when): the code on the map as last seen; in view since
+        self.side = 1                                  # to which side it was: docking looks there first
         self._enter("go", now)
 
     def active(self):
@@ -200,7 +207,11 @@ class Homing:
         b, s = self.BACK[self.tries], self.SIDE[self.tries]
         c = sorted(((k * .15, m * .15) for k in range(8, 19) for m in range(-6, 7)),      # 1.2-2.7 m back, 0.9 m aside
                    key=lambda p: abs(p[0] - b) + abs(p[1] - s))
-        return [p for p in (self.pad.spot(*q) for q in c)
+        pad = self._pad()
+        if self.explores >= self.WIDE:          # no way to any of them, more than once: the map may be wrong. Then anywhere near it, and look for the code there
+            c += sorted(((k * .3, m * .3) for k in range(-3, 10) for m in range(-9, 10) if abs(m) > 3 or not 4 <= k <= 8),
+                        key=lambda p: math.hypot(p[0] - 1.4, p[1]))
+        return [p for p in (pad.spot(*q) for q in c)
                 if all(math.hypot(p[0] - t[0], p[1] - t[1]) > 0.4 for t in self.tried)]
 
     def _explore(self, why, now):
@@ -241,8 +252,34 @@ class Homing:
         self._enter("go", now)
         return "stop"
 
+    def _pad(self):
+        """The charger: where the map has it, moved to where its code was seen."""
+        if self.mark is None:
+            return self.pad
+        p, a = Pad(), self.pad.pose[2]
+        p.pose = self.mark[0] - TAG_AHEAD * math.cos(a), self.mark[1] - TAG_AHEAD * math.sin(a), a
+        return p
+
+    def _sight(self, tag, pose, now):
+        """tag: (forward, left, m to the side of its line, deg aslant) from the body centre, or None. -> True: dock from here."""
+        if self.mark is not None and now - self.mark[2] > self.MARK_S:
+            self.mark = None
+        if tag is None:
+            self.seen_t = None
+            return False
+        x, y, side, slant = tag
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        self.mark, self.side = (pose[0] + c * x - s * y, pose[1] + s * x + c * y, now), 1 if y >= 0 else -1
+        if (math.hypot(x, y) > self.SEE_M or abs(side) > self.SEE_SIDE or abs(slant) > self.SEE_DEG or self.tight is not None
+                or any(math.hypot(pose[0] - t[0], pose[1] - t[1]) < 0.4 for t in self.tried)):      # from here it did not work
+            self.seen_t = None
+            return False
+        if self.seen_t is None:
+            self.seen_t = now
+        return now - self.seen_t >= self.SEE_S
+
     def _in_front(self, view, pose):
-        back, left = self.pad.ahead(pose)
+        back, left = self._pad().ahead(pose)
         room = float(view.dist_at(np.array(pose[0]), np.array(pose[1])))
         if self.tries == 0 and 1.1 <= back <= 2.3 and abs(left) < 0.4 and room >= R_TURN + 0.03:
             return True
@@ -276,12 +313,17 @@ class Homing:
             return "stop"
         return cmd
 
-    def step(self, view, pose, speed, now, vel=None):
-        """-> (vx, vy, wz) or "stop". phase "dock" means: standing in front of the pad, start docking now."""
+    def step(self, view, pose, speed, now, vel=None, tag=None):
+        """-> (vx, vy, wz) or "stop". phase "dock" means: standing in front of the pad, start docking now. tag: see _sight."""
         if self.fresh:
             self.fresh = False
             self.gw.reset()
         self.at = pose[:2]
+        if self._sight(tag, pose, now):
+            self.log("[home] I see the code, %.1f m away: docking from here" % math.hypot(tag[0], tag[1]))
+            self.gw.reset()
+            self._enter("dock", now)
+            return "stop"
         if self.phase in ("go", "explore"):
             loose = self.wedge.step(pose, self.gw.sent, now)
             if isinstance(loose, str):
@@ -354,7 +396,7 @@ class Homing:
                 return "stop"
             return self.gw.step(view, pose, speed, now, vel)
         if self.phase in ("face", "settle"):
-            x, y, a = self.pad.pose
+            x, y, a = self._pad().pose
             err = wrap(math.atan2(y + TAG_AHEAD * math.sin(a) - pose[1], x + TAG_AHEAD * math.cos(a) - pose[0]) - pose[2])
             self.info = "Facing the charger"
             if self.phase == "face":

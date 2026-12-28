@@ -19,7 +19,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CASES, HISTORY = os.path.join(HERE, "sim_cases.json"), os.path.join(HERE, "logs", "exam.jsonl")
 # kind: (runs, at least this share must end up charging)
 PLAN = {"mission": (100, .98), "dock": (60, .98), "nasty": (80, .93), "restart": (30, .97), "restart_wrong": (20, .90),
-        "restart_other": (10, .97), "guard": (15, .97), "cars": (40, .90)}
+        "restart_other": (10, .97), "guard": (15, .97), "cars": (40, .90),
+        "map_off": (24, .93)}                                  # the map has the charger 0.3-0.8 m and 10-35 deg wrong
 # cars: that he gets where he should. Besides, one touch of a car in any run fails the whole exam
 
 

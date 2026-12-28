@@ -486,6 +486,7 @@ class Controller:
         cmd = None          # None -> send nothing, "stop" -> StopMove, tuple -> Move
         notes, info = [], ""
         dr = self.dockrun
+        self._home_eye_off(home, dr)
         if dr is not None and (remote or joy_on or busy):
             if dr.active():
                 self._dock_abort("remote" if remote else "joystick" if joy_on else "panel action")
@@ -1288,6 +1289,8 @@ class Controller:
                 self.disp.set_light(0, 0, 0)
             self.dock_info = "Starting"
             self.dockrun = dock40.DockRun(time.monotonic(), log=self.log)
+            if self.home is not None and self.home.phase == "dock":
+                self.dockrun.dir = self.home.side                      # look first where the code was
             self.dockrun.detour = self.pad.pose is not None and self.pose is not None and self.pose[3] == self.pad.src
             self.log("DOCK 40 cm started" + (" [dry-run]" if self.args.dry_run else ""))
 
@@ -3010,6 +3013,33 @@ class Controller:
             self.hold_until = time.monotonic() + 10.0            # stays with the person before it wanders on
             self._bark("happy" if ok else "no")
 
+    home_eye = False                  # the front camera looks for the charger's code because he is on his way home
+
+    def _home_tag(self, now):
+        """The charger's code in the front camera on the way home: (forward, left, m to the side of its line, deg aslant), or None."""
+        if self.args.sim:
+            return None
+        import dock
+        s = self._dock_sensors()
+        if not self.home_eye:
+            self.home_eye, self.home_eye_t = True, now
+            s.set_enabled(True)
+        tags, _ = s.latest(after=self.home_eye_t)
+        p = dock40.plan(tags)
+        if not (p["ok"] and p.get("locked") and "corners" in tags[-1]):
+            return None
+        q = dock.tag_view(tags[-1])
+        if q is None:
+            return None
+        return dock40.CAM_X + p["dist"], p["dist"] * math.tan(math.radians(p["e_b"])), q[1], q[2]
+
+    def _home_eye_off(self, home, dr):
+        """Not on the way home any more: the camera stops looking for the code, unless docking or somebody else needs it."""
+        if self.home_eye and not (home is not None and home.active()):
+            self.home_eye = False
+            if not (dr is not None and dr.active() or self.measure is not None and self.measure.active() or self.dock_on):
+                self.dock_sens.set_enabled(False)
+
     def _home_step(self, home, dr, obs, view, pose, lying, speed, now):
         if home.phase == "dock":
             if dr is not None and dr.started >= home.since:            # our docking run has ended
@@ -3032,8 +3062,9 @@ class Controller:
                 home.fail("Lost the LiDAR or the map position")
             return "stop", "Waiting for LiDAR", []
         self.home_blind = None
+        tag = self._home_tag(now)
         with self.cmd_lock:                    # STOP resets the planner: not in the middle of a step
-            raw = home.step(view, pose, speed, now, self.robot.velocity()) if home.active() else "stop"
+            raw = home.step(view, pose, speed, now, self.robot.velocity(), tag) if home.active() else "stop"
         if raw == "stop":
             return raw, home.info, []
         cmd, notes = check_cmd(view, pose, raw, obs.xy, horizon=getattr(home.tight, "look", 0.8))       # slow in tight places
@@ -3083,6 +3114,7 @@ class Controller:
         return cmd, "Measuring " + ms.name(), notes
 
     def _dock_release(self):
+        self.home_eye = False                       # still on the way home: _home_tag switches it on again
         if not self.dock_on:
             self.dock_sens.set_enabled(False)
             if self.disp is not None:
