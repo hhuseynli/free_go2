@@ -2989,6 +2989,8 @@ class Controller:
         names = [n for n in self.audio.status().get("names", []) if n.startswith("party")] if self.audio is not None else []
         if names:
             name = random.choice(names)
+            if self.tune is not None:                       # one party after the other: the old tune played on, and the new dance had none (2026-12-28)
+                self.audio.stop()
             self.tune = now
             self.log("Music: %s for %.0f s" % (name, secs) if self.audio.music(name, 1.3 * secs + 30.0) else "Music NOT played: " + name)
 

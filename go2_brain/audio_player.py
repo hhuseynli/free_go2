@@ -29,7 +29,6 @@ import base64
 import hashlib
 import io
 import json
-import math
 import os
 import queue
 import threading
@@ -48,7 +47,11 @@ STATE_TOPIC = "rt/audiohub/player/state"
 RETIRED = {"hi_neo"}      # replaced sounds: the robot keeps them for ever, and an old file may still lie here ("sigalla" is "sigallayin" since 2026-12-24)
 # The robot's own player stops a stored clip after 0.3-1 s or is barely heard, at volume 6 and 10 (14 of 14, heard with its microphone, 2026-12-23).
 # Streamed, every sound came out in full (13 of 13). 16 kHz in few big pieces starts 1 s after the command instead of 2.2 s.
-SAY_RATE, SAY_CHUNK = 16000, 60000
+# Measured with its microphone on 2026-12-28: it begins to play when ALL the pieces that were announced have come, about 0.1 s after the last one; every piece takes
+# 0.1-0.2 s, whether 60000 or 600000 characters; a new block cuts off the one that plays at its first piece; pieces sent side by side get no answer and nothing plays;
+# one piece missing and it is silent, sent again 2 s later it plays. 40 s of music in one block: heard after 0.6 s, to the end, without a gap.
+SAY_RATE, SAY_CHUNK = 16000, 600000
+PATIENCE_S, TRIES = 1.5, 3      # s for an answer, then the same again, so many times in all
 CHUNK = 16384          # base64 characters per request, as in unitree_webrtc_connect
 RATE = 44100           # the rate the reference uploader converts to; others not tested yet
 
@@ -89,6 +92,22 @@ def wav_bytes(path, rate=RATE, normalize_db=None):
     return buf.getvalue(), len(x) / float(rate)
 
 
+def looped(data, secs, rate=SAY_RATE):
+    """WAV bytes of wav_bytes() again and again, as one WAV of that length."""
+    w = wave.open(io.BytesIO(data))
+    raw = w.readframes(w.getnframes())
+    w.close()
+    n = max(2, int(secs * rate) * 2)
+    buf = io.BytesIO()
+    o = wave.open(buf, "wb")
+    o.setnchannels(1)
+    o.setsampwidth(2)
+    o.setframerate(rate)
+    o.writeframes((raw * (n // max(len(raw), 1) + 1))[:n])
+    o.close()
+    return buf.getvalue()
+
+
 def _chunks(data, size=CHUNK):
     b64 = base64.b64encode(data).decode("ascii")
     return [b64[i:i + size] for i in range(0, len(b64), size)]
@@ -100,7 +119,7 @@ class _DryHub:
     def __init__(self, log):
         self.log, self.clips, self.volume = log, {}, 5
 
-    def call(self, api, param):
+    def call(self, api, param, wait=None):
         p = json.loads(param)
         short = {k: (v if k != "block_content" else "<%d chars>" % len(v)) for k, v in p.items()}
         if api != API_MEGA_CHUNK and api != API_UPLOAD:
@@ -139,13 +158,14 @@ class _SdkHub:
                     self._RegistApi(a, 0)
 
         self.hub = _Hub()
-        self.hub.SetTimeout(timeout)
+        self.timeout = timeout
         self.hub.Init()
         self.vui = VuiClient()
         self.vui.SetTimeout(3.0)
         self.vui.Init()
 
-    def call(self, api, param):
+    def call(self, api, param, wait=None):
+        self.hub.SetTimeout(wait or self.timeout)
         return self.hub._Call(api, param)
 
     def set_volume(self, v):
@@ -170,6 +190,7 @@ class AudioPlayer:
         self._play_t = 0.0              # time of the last play command (audio thread only)
         self._clip_end = 0.0            # when the last clip should end, from its file length
         self.cut, self.cut_t = threading.Event(), 0.0       # stop(): ends the sound that is being streamed, and those asked for before
+        self.begins = 0.0               # s until the last sound was sent
         self.files = {}                 # bank clip name -> its WAV here: streamed, not played from the robot
         self.durations = {}             # bank clip name -> length in s (from the local WAV)
         self._st = {"ok": False, "error": "", "last": "", "last_t": 0.0, "played": 0,
@@ -192,11 +213,8 @@ class AudioPlayer:
         """Queue a WAV file for the megaphone (speech). Nothing is stored on the robot."""
         return self._put(("say", wav_path))
 
-    AHEAD_S = 8.0                   # music goes to the robot this far ahead of what he plays: the whole tune at once and he stopped answering (2026-12-28)
-    MISSED = 4                      # so many parts in a row without an answer: begin again
-
     def music(self, name, secs):
-        """A bank clip again and again for so long, or until stop(). A part that gets no answer does not end it."""
+        """A bank clip again and again for so long, or until stop()."""
         if name not in self.files:
             return self.play(name)
         return self._put(("music", (name, float(secs))))
@@ -247,19 +265,21 @@ class AudioPlayer:
             self._st.update(kw)
 
     # ------------------------------------------------------------ audio thread
-    def _call(self, api, param=None):
-        code, data = self.hub.call(api, json.dumps(param or {}))
+    def _call(self, api, param=None, wait=None):
+        code, data = self.hub.call(api, json.dumps(param or {}), wait)
         if code != 0:
             raise RuntimeError("audiohub api %d -> code %s" % (api, code))
         return data
 
-    def _call_twice(self, api):
-        """Once in a while the robot does not answer in time, mostly after a long sound (2026-12-23)."""
-        try:
-            self._call(api)
-        except RuntimeError as e:
-            self.log("[audio] %s, again" % e)
-            self._call(api)
+    def _sure(self, api, param=None, end=False):
+        """Now and then the robot does not answer, mostly while it moves: the same again. After stop() only what ends a sound (end)."""
+        for k in range(1, TRIES + 1):
+            try:
+                return self._call(api, param, PATIENCE_S)
+            except RuntimeError as e:
+                if k == TRIES or self.cut.is_set() and not end:
+                    raise
+                self.log("[audio] %s, again" % e)
 
     def _connect(self):
         if self.dry_run:
@@ -336,8 +356,11 @@ class AudioPlayer:
                 return
             time.sleep(0.05)
 
-    def _say(self, path):
+    def _say(self, path, secs=None):
+        """Streams a WAV to its end or until stop(). secs: again and again for so long."""
         data, dur = wav_bytes(path, SAY_RATE, normalize_db=-3.0)
+        if secs is not None:
+            data, dur = looped(data, secs), secs
         parts = _chunks(data, SAY_CHUNK)
         tw = time.time()
         self._wait_clip_end()
@@ -346,58 +369,24 @@ class AudioPlayer:
         self._set(megaphone=True)
         t0 = time.time()
         try:
-            self._call_twice(API_MEGA_ENTER)
-            t0 = time.time()
+            self._sure(API_MEGA_ENTER)
             for i, ch in enumerate(parts, 1):
                 if self.cut.is_set():
                     break
-                self._call(API_MEGA_CHUNK, {"current_block_size": len(ch), "block_content": ch,
+                self._sure(API_MEGA_CHUNK, {"current_block_size": len(ch), "block_content": ch,
                                             "current_block_index": i, "total_block_number": len(parts)})
-            # the robot plays while chunks arrive, but starts a little late; leaving megaphone mode
-            # stops playback, so wait for the audio length plus a tail (0.5 s cut the end off)
-            self.cut.wait(max(0.0, t0 + dur + self.tail - time.time()))
+            # it begins when the last piece is there; leaving megaphone mode stops playback, so wait for the audio length plus a tail (0.5 s cut the end off)
+            self.begins = time.time() - t0
+            self.cut.wait(max(0.0, dur + self.tail))
+        except RuntimeError:
+            if not self.cut.is_set():                      # stopped while it did not answer: no fault
+                raise
         finally:
             try:
-                self._call_twice(API_MEGA_EXIT)           # or it stays in this mode
+                self._sure(API_MEGA_EXIT, end=True)           # or it stays in this mode
             finally:
                 self._set(megaphone=False)
         return time.time() - t0, dur
-
-    def _music(self, path, secs):
-        data, dur = wav_bytes(path, SAY_RATE, normalize_db=-3.0)
-        parts = _chunks(data, SAY_CHUNK)
-        each, end, tries = dur / len(parts), time.time() + secs, 0
-        self._wait_clip_end()
-        while not self.cut.is_set() and time.time() < end - 1.0:
-            tries += 1
-            many = max(1, int(math.ceil((end - time.time()) / each)))
-            self._set(megaphone=True)
-            try:
-                self._call_twice(API_MEGA_ENTER)
-                t0, missed = time.time(), 0
-                for i in range(many):
-                    if self.cut.wait(max(0.0, t0 + i * each - self.AHEAD_S - time.time())) or time.time() >= end:
-                        break
-                    ch = parts[i % len(parts)]
-                    try:
-                        self._call(API_MEGA_CHUNK, {"current_block_size": len(ch), "block_content": ch, "current_block_index": i + 1, "total_block_number": many})
-                        missed = 0
-                    except RuntimeError as e:
-                        missed += 1
-                        self.log("[audio] music, part %d of %d: %s" % (i + 1, many, e))
-                        if missed >= self.MISSED:
-                            raise
-                self.cut.wait(max(0.0, end - time.time()))
-            except RuntimeError as e:
-                self.log("[audio] music: %s, once more" % e)
-                self.cut.wait(0.5)
-            finally:
-                try:
-                    self._call_twice(API_MEGA_EXIT)           # or it stays in this mode
-                except RuntimeError as e:
-                    self.log("[audio] music, end: %s" % e)
-                self._set(megaphone=False)
-        return tries
 
     def _setup(self):
         if self.hub is None:
@@ -434,7 +423,7 @@ class AudioPlayer:
 
         while True:
             t, (kind, arg) = self.q.get()
-            if kind in ("play", "say", "music") and time.time() - t > self.max_age:
+            if kind in ("play", "say", "music") and time.time() - t > self.max_age * (4 if kind == "music" else 1):      # a dance goes on for longer: late is better than silent
                 with self.lock:
                     self._st["dropped"] += 1
                 continue
@@ -456,15 +445,15 @@ class AudioPlayer:
                     if arg in self.durations:      # ~0.35 s from command to sound, measured
                         self._clip_end = self._play_t + 0.35 + self.durations[arg]
                 elif kind == "music":
-                    n = self._music(self.files[arg[0]], arg[1])
-                    self.log("[audio] music over: %s, begun %d times" % (arg[0], n))
+                    took, _ = self._say(self.files[arg[0]], arg[1])
+                    self.log("[audio] music over: %s, all sent after %.1f s, over after %.1f s" % (arg[0], self.begins, took))
                     arg = arg[0]
                 elif kind == "say":
                     took, dur = self._say(arg)
                     self.log("[audio] said %s (%.1f s audio, %.1f s total)" % (os.path.basename(arg), dur, took))
                 elif kind == "stop":
                     try:
-                        self._call(API_PAUSE)
+                        self._call(API_PAUSE, wait=PATIENCE_S)
                     except RuntimeError as e:                    # he often does not answer when nothing plays: no fault, the next sound comes all the same
                         self.log("[audio] stop: %s" % e)
                 elif kind == "volume":

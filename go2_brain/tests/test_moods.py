@@ -134,6 +134,14 @@ class ShowTest(Base):
             self.assertGreater(secs, self.clock.t - t0, mode)                         # longer than the dance took: it can not run out
             self.assertEqual(said()[1:], [("stop",), ("play", "happy_1")], mode)
 
+    def test_a_party_in_the_middle_of_a_party(self):
+        ctl, r = self.start()
+        said = self.music(ctl)
+        for _ in range(2):
+            self.assertTrue(ctl.api("/api/party", {"on": True, "mode": "classic"})["ok"])
+            self.go(ctl, 3)
+        self.assertEqual([q[0] for q in said()], ["music", "stop", "music"])
+
     def test_the_dance_buttons_have_music_too(self):
         for name in ("dance", "dance2"):
             for how in ("state", "time", "remote"):
