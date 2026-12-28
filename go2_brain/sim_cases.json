@@ -1,5 +1,5 @@
 {
- "next_seed": 6004400,
+ "next_seed": 6004500,
  "cases": [
   {
    "seed": 50084,
@@ -615,6 +615,11 @@
    "seed": 6004320,
    "kind": "goto",
    "note": "tapped: It is too narrow for him there, It is too narrow for him there"
+  },
+  {
+   "seed": 6004405,
+   "kind": "map_off",
+   "note": "timeout in go/-"
   }
  ]
 }
