@@ -1,5 +1,5 @@
 {
- "next_seed": 6003900,
+ "next_seed": 6004000,
  "cases": [
   {
    "seed": 50084,
@@ -500,6 +500,11 @@
    "seed": 7000222,
    "kind": "cars",
    "note": "froze next to the edge of the charger zone (6.0)"
+  },
+  {
+   "seed": 6003923,
+   "kind": "goto",
+   "note": "tapped: He cannot get there, He cannot get there, He cannot get there"
   }
  ]
 }
