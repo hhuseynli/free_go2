@@ -456,6 +456,8 @@ class MapLock:
     TURNING, TURN_WAIT = 0.3, 0.4                  # rad/s over the last second; s after it
     SPIN = 0.6                                     # rad/s: so fast nothing is drawn. From 0.3 on he learned nothing in a third of all the time, not even that somebody left the doorway
     SLACK, LEAK = math.radians(5.0), math.radians(10.0) / 60
+    # The place had no such limit: on 2026-12-28 he stood playing for five minutes and slid 1 m over the map, the walls "fitting" all the time
+    SLACK_M, LEAK_M, LEAK_WAY = 0.20, 0.06 / 60, 0.05      # m at once; m a second; m for every metre walked
     STILL = 0.015              # rad/s, averaged over 1 s: the gyro of the standing robot shows 0.006, for a moment up to 0.03
 
     def __init__(self, grid, log=print):
@@ -472,6 +474,7 @@ class MapLock:
         self.score = None
         self.level = self.mine = 0.0                  # heading correction that is believed; the last one made here
         self.level_t = None
+        self.slid, self.way, self.slid_t = (0.0, 0.0), 0.0, None      # shifts made here and not yet believed; metres since the last look
         self.said = 0.0                               # the drift rate stays: another map, but the same odometry
 
     def pose(self, p):
@@ -575,6 +578,26 @@ class MapLock:
             return 1.0
         return max(0.0, self.SLACK - math.copysign(off, off * dw)) / abs(dw)
 
+    def _raw(self, x, y, yaw):
+        """The odometry's own numbers for a corrected pose."""
+        a, b, w = self.fix
+        c, s = math.cos(w), math.sin(w)
+        return c * (x - a) + s * (y - b), -s * (x - a) + c * (y - b), wrap(yaw - w)
+
+    def _allowed(self, dx, dy, now):
+        """The part of a shift (dx, dy) that may be made: drift is slow, a wall he slides along is not."""
+        free = self.LEAK_M * (now - self.slid_t if self.slid_t is not None else 0.0) + self.LEAK_WAY * self.way
+        self.slid_t, self.way = now, 0.0
+        n = math.hypot(*self.slid)
+        keep = max(0.0, n - free) / n if n > 0 else 0.0
+        a, b = self.slid[0] * keep, self.slid[1] * keep
+        u, v = a + dx, b + dy
+        n, top = math.hypot(u, v), max(self.SLACK_M, math.hypot(a, b))
+        if n > top:
+            u, v = u * top / n, v * top / n
+        self.slid = u, v
+        return u - a, v - b
+
     def update(self, pts, pose, now, hold=False):
         """pts, pose already corrected. Changes fix; the caller applies it from the next picture on."""
         g = self.grid
@@ -587,9 +610,13 @@ class MapLock:
             self.old, self.snap_t = self._snapshot(x, y), now
         if hold or self.old is None or now - self.t < self.EVERY_S:
             return
-        if self.at is not None and math.hypot(x - self.at[0], y - self.at[1]) < 0.05 and abs(wrap(yaw - self.at[2])) < 0.03:
-            return
-        self.t, self.at = now, (x, y, yaw)
+        raw = self._raw(x, y, yaw)            # not the corrected pose: every correction then looked like a step and called for the next one
+        if self.at is not None:
+            step = math.hypot(raw[0] - self.at[0], raw[1] - self.at[1])
+            if step < 0.05 and abs(wrap(raw[2] - self.at[2])) < 0.03:
+                return
+            self.way += min(step, 1.0)
+        self.t, self.at = now, raw
         h, r = pts[:, 2] - g.ground_z, np.hypot(pts[:, 0] - x, pts[:, 1] - y)
         p = pts[(h > 0.15) & (h < OBS_MAX_H) & (r > 0.5) & (r < 4.5), :2]
         if len(p) < self.MIN_PTS:
@@ -633,7 +660,8 @@ class MapLock:
         if best[0] < self.GOOD or best[0] < base + self.GAIN:
             return
         k = self._believed(0.5 * best[1], now)
-        dw, dx, dy = 0.5 * best[1] * k, 0.5 * best[2] * k, 0.5 * best[3] * k
+        dw = 0.5 * best[1] * k
+        dx, dy = self._allowed(0.5 * best[2] * k, 0.5 * best[3] * k, now)
         c, s = math.cos(dw), math.sin(dw)                               # turn about the robot, then shift
         a, b, w = self.fix
         self.fix = (x + dx + c * (a - x) - s * (b - y), y + dy + s * (a - x) + c * (b - y), wrap(w + dw))
