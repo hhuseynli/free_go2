@@ -753,7 +753,7 @@ def tapped(ctl, r, g, clock, go, each=None, least=1.5):
         return a["error"], 0.
     trip = ctl.home
     go(240, each=each, until=lambda: not trip.active())
-    return None if trip.phase == "there" else trip.result or "timeout", math.hypot(ctl.pose[0] - x, ctl.pose[1] - y)
+    return None if trip.phase == "there" else trip.result or "timeout", math.hypot(ctl.pose[0] - x, ctl.pose[1] - y) if ctl.pose is not None else 9.      # he may have lost his place on the way
 
 
 def play_cars(seed, p, plan, r, ctl, eye, clock, say, go, log):

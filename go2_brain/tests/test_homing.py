@@ -491,10 +491,26 @@ class AirTest(unittest.TestCase):
         x, y = np.meshgrid(np.linspace(-3., 3., 40), np.linspace(-2., 2., 30))
         a, b, near = plain.dist_at(x, y), v.dist_at(x, y), np.hypot(x + 3.3, y - .2) < cars.AIR_PAD - .1
         self.assertTrue(np.allclose(a[near], b[near]))
-        far = np.hypot(x + 3.3, y - .2) > cars.AIR_PAD + .1
+        far = np.hypot(x + 3.3, y - .2) > cars.AIR_PAD + g.AIR_RISE + .1
         self.assertTrue(np.allclose(a[far] - cars.AIR, b[far], atol=1e-4))
         way = homing.route(g, (2.5, .8, 0.), [(0., 0.)], 0.)
         self.assertGreater(min(float(plain.dist_at(np.array(p[0]), np.array(p[1]))) for p in way[5:]), homing.R_PASS + cars.AIR - .08)
+
+    def test_less_when_he_stands_wedged_in(self):
+        """2026-12-28, simulator: between two things nearer than the extra distance he did not move for minutes."""
+        import cars
+        a = cars.Air()
+        for t in range(0, 20):
+            self.assertEqual(a.step(t, (0., 0., 0.), True, .1), cars.AIR)
+        self.assertAlmostEqual(a.step(21., (0., 0., 0.), True, .1), .07)         # so close already: no nearer
+        a.now = cars.AIR
+        self.assertEqual(a.step(42., (0., 0., 0.), True, .2), cars.Air.LEAST)
+        self.assertGreaterEqual(cars.Air.LEAST, .15)
+        self.assertEqual(a.step(43., (.5, 0., 0.), True, .2), cars.Air.LEAST)     # not out yet
+        self.assertEqual(a.step(44., (.9, 0., 0.), True, .4), cars.AIR)
+        a = cars.Air()
+        for t in range(0, 100):                                                  # standing with people or by hand is not being stuck
+            self.assertEqual(a.step(t, (0., 0., 0.), False, .1), cars.AIR)
 
     def test_he_stops_well_before_a_wall(self):
         import cars

@@ -78,6 +78,8 @@ class StrollTest(test_tricks.TrickBase):
             self.go(ctl, 1.)
             ctl.auto = True
             ctl.tricks.seen_t = ctl.tricks.cross_t = 0.
+            ctl.tricks.small_t = self.clock.t + 1e6                          # only the cross step is looked at here
+            ctl.life.whole, ctl.life._to_unseen = True, lambda *a: []         # he knows the place
             self.go(ctl, 120., lambda: "crossstep" in self.names())
             self.assertIn("crossstep", self.names())
             self.go(ctl, 1.)

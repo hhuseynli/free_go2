@@ -1,5 +1,5 @@
 {
- "next_seed": 6003800,
+ "next_seed": 6003900,
  "cases": [
   {
    "seed": 50084,
@@ -480,6 +480,26 @@
    "seed": 6003729,
    "kind": "goto",
    "note": "tapped: He knows no way there, He knows no way there"
+  },
+  {
+   "seed": 6003812,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, It is too narrow for him there, timeout"
+  },
+  {
+   "seed": 6003825,
+   "kind": "goto",
+   "note": "tapped: timeout, timeout"
+  },
+  {
+   "seed": 6003806,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 7000222,
+   "kind": "cars",
+   "note": "froze next to the edge of the charger zone (6.0)"
   }
  ]
 }

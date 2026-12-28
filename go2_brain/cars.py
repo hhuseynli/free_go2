@@ -281,6 +281,25 @@ LATELY = 30.                                   # s: so long he trusts that no ca
 LONG, WIDE = float(np.ptp(EDGE[:, 0])), float(np.ptp(EDGE[:, 1]))
 
 
+class Air:
+    """How much more distance he keeps from everything while cars are expected. Between two things that are nearer than that he could not move at
+    all (simulator, 2026-12-28: he stood for minutes): then less, until he is out. LEAST where he has that much: the LiDAR sees the sill of a car, its doors stick out."""
+    LEAST, STUCK_S, MOVED = .15, 20., .3
+
+    def __init__(self):
+        self.now, self.at, self.t = AIR, None, 0.
+
+    def step(self, now, pose, wants, room):
+        """wants: he walks by himself. room: m from his body to the nearest thing, measured. -> m"""
+        if not wants or self.at is None or math.hypot(pose[0] - self.at[0], pose[1] - self.at[1]) > self.MOVED:
+            self.at, self.t = tuple(pose[:2]), now
+        if now - self.t > self.STUCK_S:
+            self.now, self.t = min(self.now, max(min(self.LEAST, room - .03), 0.)), now       # he is that close already: from there he may go away, not nearer
+        elif self.now < AIR and room > AIR + .03:
+            self.now = AIR
+        return self.now
+
+
 class Car:
     KEEP = 9                                   # looks from different places
 

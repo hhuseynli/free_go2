@@ -310,18 +310,20 @@ class GridMap:
         m = self.zone_mask()
         return self.occupied() if m is None else self.occupied() | m
 
+    AIR_RISE = 1.2
     air, air_free = 0.0, None        # m more to keep from everything; (x, y, radius) where that does not hold: at the charger
 
     def thinner(self, dist, x0, y0, step=RES):
         """Distances to obstacles (cell 0, 0 begins at x0, y0) less the air he has to keep."""
         if not self.air:
             return dist
-        d = dist - np.float32(self.air)
+        air = np.float32(self.air)
         if self.air_free is not None:
             x, y, r = self.air_free
             i, j = np.ogrid[:dist.shape[0], :dist.shape[1]]
-            d = np.where((x0 + (i + .5) * step - x) ** 2 + (y0 + (j + .5) * step - y) ** 2 < r * r, dist, d)
-        return d
+            far = np.hypot(x0 + (i + .5) * step - x, y0 + (j + .5) * step - y) - r
+            air = air * np.clip(far / self.AIR_RISE, 0, 1).astype(np.float32)       # little by little: at a sharp edge he stood too close all at once, and could not move
+        return dist - air
 
     # ---------------------------------------------------------------- local view
     def local(self, x, y, now, half=3.5, zones=True):

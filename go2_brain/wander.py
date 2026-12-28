@@ -82,7 +82,7 @@ import wifi
 from nav import ROBOT_HALF_LEN, ROBOT_HALF_W, Follower, Obstacles, Wanderer, dock_filter, safety_filter, speed_factor
 from scene import Scene
 from sight import FRONT_H
-from gridnav import FP_OUTLINE, HALF_W, GridMap, GridWanderer, MapLock, check_cmd
+from gridnav import FP_OUTLINE, FP_PTS, HALF_W, GridMap, GridWanderer, MapLock, check_cmd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAP_DIR = os.path.join(HERE, "maps")
@@ -237,6 +237,7 @@ class Controller:
         self.greet_card = None             # result of the card for this person: None while it is under way
         self.mood = moods.Mood()
         self.idle = moods.Idle(now)
+        self.car_air = cars.Air()
         self.life = life.Life(now, log=lambda m: self.log(m))         # with --life: how a dog spends its day
         self.heat = heat.Heat(getattr(args, "motor_hot", heat.HOT))
         self.faults_on, self.card_fails = {}, 0      # what is in the alerts already
@@ -753,7 +754,13 @@ class Controller:
         if not self.map_pending:
             self.walls.refresh(self.grid, now)
         self.cars.refresh(self.grid)
-        self.grid.air = cars.AIR if self.cars.on and not docking and self.leave is None else 0.0
+        self.grid.air = 0.0
+        if self.cars.on and not docking and self.leave is None:
+            room = 9.0
+            if self.view is not None and self.pose is not None:
+                c, s = math.cos(pose[2]), math.sin(pose[2])
+                room = float(self.view.dist_at(pose[0] + c * FP_PTS[:, 0] - s * FP_PTS[:, 1], pose[1] + s * FP_PTS[:, 0] + c * FP_PTS[:, 1]).min()) + self.view.air
+            self.grid.air = self.car_air.step(now, pose, self.state in ("WANDER", "LIFE", "HOME"), room)
         self.grid.air_free = tuple(self.pad.pose[:2]) + (cars.AIR_PAD,) if self.pad.pose is not None else None
         self.view, self.pose = self.grid.local(pose[0], pose[1], now), pose
         if not getattr(self.args, "sim", False) and now - self.map_saved_t > MAP_SAVE_SEC and not self.map_pending:
@@ -1996,8 +2003,11 @@ class Controller:
         """On a stroll, now and then. -> True when one begins."""
         c = self.tricks
         if (not self.trick_set.on or self.life.now != life.STROLL or cam_snap is None or cam_snap.get("persons") or cam_snap.get("people")
-                or self.pending is not None or now < max(self.called_until, self.hold_until, self.play_want) or self.gw.stuck_acc != 0.0):
-            c.people(now)                                        # somebody is there, waits for him, or he has other worries
+                or self.pending is not None or now < max(self.called_until, self.hold_until, self.play_want)):
+            c.people(now)                                        # somebody is there or waits for him
+            return False
+        if self.gw.stuck_acc != 0.0:                             # he hesitates: not now, but that is not somebody walking by (8 s)
+            c.seen_t = max(c.seen_t, now - c.ALONE_S + 2.0)
             return False
         def may(k):
             return (self._no_trick(k, cam_snap, True, obs, now) is None if k in tricks.KINDS

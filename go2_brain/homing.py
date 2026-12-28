@@ -336,6 +336,8 @@ class Homing:
             path = tight.plan(view, pose, goal, margins=self.MARGINS) if goal is not None else []
             self.log("[home] tight place: %s" % ("careful manoeuvre, %d steps" % len(path) if path else "no way found"))
             if not path:
+                if self.LAST_AIR is not None:
+                    self.MARGINS, self.AIR = tight.MARGINS, self.LAST_AIR
                 return "stop"
             self.tight = tight.Follow(path, now, self.AIR)
         cmd = self.tight.step(view, pose, now, self.gw.sent)
@@ -476,6 +478,7 @@ class Goto(Homing):
     AT_M, NEAR_M = 0.35, 0.5         # there; the place itself may be taken: next to it is good enough
     EXPLORES = 2
     PUSH_S = 2.0
+    TIGHT_S, TIGHTS = 6.0, 8
     LAST_AIR = 0.001                 # after he got stuck: somebody wants him there, so all that fits, as on the way home
     MARGINS, AIR = (0.07, 0.05), 0.02     # no trip that has to be: a gap that is too narrow stays unused
 
