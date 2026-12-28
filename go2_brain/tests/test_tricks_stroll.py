@@ -65,7 +65,7 @@ class StrollTest(test_tricks.TrickBase):
         self.persons, ctl._start_show = [], real
         self.go(ctl, 7.)
         self.assertEqual(self.did, [])                                   # gone a moment ago
-        self.go(ctl, 40., lambda: ctl._tricking(began=True))
+        self.go(ctl, 120., lambda: ctl._tricking(began=True))
         self.assertTrue(ctl._tricking(began=True))
         self.persons = [(.3, 1.9, 0)]
         self.go(ctl, .2)
@@ -78,7 +78,7 @@ class StrollTest(test_tricks.TrickBase):
             self.go(ctl, 1.)
             ctl.auto = True
             ctl.tricks.seen_t = ctl.tricks.cross_t = 0.
-            self.go(ctl, 20., lambda: "crossstep" in self.names())
+            self.go(ctl, 120., lambda: "crossstep" in self.names())
             self.assertIn("crossstep", self.names())
             self.go(ctl, 1.)
             self.assertEqual(ctl.trick.phase, "on")

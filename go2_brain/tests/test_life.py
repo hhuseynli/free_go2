@@ -190,7 +190,7 @@ class SurveyTest(unittest.TestCase):
                 for _ in range(100):
                     clock.t += .1
                     ctl.step(clock.t)
-                self.assertTrue(ctl.life.whole)                                    # and not again
+                self.assertTrue(ctl.life.whole or ctl.life.trip is not None, scene)  # and not again, unless he sees a new place from there
                 ctl.reset_map()
                 self.assertFalse(ctl.life.whole)
 

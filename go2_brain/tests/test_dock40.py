@@ -290,3 +290,42 @@ class ControllerTest(unittest.TestCase):
         self.start()
         self.r.action.assert_not_called()
         self.r.move.assert_not_called()
+class QuickPictureTest(unittest.TestCase):
+    """2026-12-28: the picture in the app came 5 times a second."""
+
+    def run_it(self, **how):
+        import threading
+        import time as clock
+        import dock
+        with patch("threading.Thread"):
+            s = dock.DockSensors(Mock(), log=Mock())
+        s._cam, s._finder, n = Mock(), Mock(), [0]
+        s._finder.find = Mock(return_value=None)
+        end = clock.monotonic() + 1.2
+
+        def grab():
+            if clock.monotonic() > end:
+                raise SystemExit
+            n[0] += 1
+            return "picture"
+        s._cam.grab = grab
+        for k, v in how.items():
+            (s.set_enabled(v) if k == "enabled" else setattr(s, k, v))
+        t = threading.Thread(target=lambda: self.assertRaises(SystemExit, s._run))
+        t.start()
+        t.join(4)
+        return n[0], s.raw_n, s._finder.find.call_count
+
+    def test_quicker_while_somebody_watches_the_tag_as_often_as_before(self):
+        for how in (dict(raw_viewers=1), dict(raw_viewers=1, enabled=True, keep=True)):
+            n, raw, tags = self.run_it(**how)
+            self.assertGreaterEqual(n, 14)
+            self.assertEqual(raw, n)
+            self.assertTrue(7 <= tags <= 11, tags)
+
+    def test_docking_is_as_it_was(self):
+        n, raw, tags = self.run_it(raw_viewers=1, enabled=True)
+        self.assertEqual(n, tags)
+        self.assertLessEqual(n, 11)
+
+

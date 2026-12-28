@@ -206,7 +206,7 @@ class Both:
 
 class BothStream:
     """JPEGs for the app. Made once per front picture, however many phones watch."""
-    GAP_S = 0.12
+    GAP_S = 0.05
 
     def __init__(self, sensors, cam, shape=TALL):
         self.shape = shape
@@ -240,7 +240,7 @@ class BothStream:
                 if j is not None and n != last:
                     last = n
                     yield j
-                time.sleep(.03)
+                time.sleep(.015)
         finally:
             self.sensors.watch(-1)
 
