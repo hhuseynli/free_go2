@@ -85,6 +85,7 @@ class Pad:
         return x - back * math.cos(a) - left * math.sin(a), y - back * math.sin(a) + left * math.cos(a)
 
 
+SMALL = 0.2                  # m2 on the map: a person, a chair, a bag; not a wall
 STRIP = 0.35                 # m from floor that it has seen well
 
 
@@ -98,7 +99,7 @@ def route(grid, pose, spots, now, shut=(), hope=False):
     Only over floor it has seen. The map also holds false specks, often in doorways the robot walked through: where it
     walked before it may plan through them (at a high price). They are cleared, or prove real, when the LiDAR sees
     that place again; the local planner and check_cmd never drive into them.
-    hope: also over floor it has not seen, at a high price: a doorway often has a strip that nobody has looked at yet. He sees when he gets there."""
+    hope: also through small things that may be gone (never into them: he looks when he gets there) and over floor it has not seen, at a high price: a doorway often has a strip that nobody has looked at yet. He sees when he gets there."""
     occ = grid.blocked()
     ks, js = np.where(grid.known.any(1))[0], np.where(grid.known.any(0))[0]
     if grid.ox is None or not len(ks):
@@ -110,6 +111,11 @@ def route(grid, pose, spots, now, shut=(), hope=False):
     j0 = max(min([js[0]] + [c[1] for c in cells]) - m, 0)
     j1 = min(max([js[-1]] + [c[1] for c in cells]) + m, grid.n)
     occ = occ[i0:i1, j0:j1].copy()
+    small = None
+    if hope:                                                         # somebody stood there, or a chair did: go and look whether they still do
+        _, lab, st, _ = cv2.connectedComponentsWithStats(occ.astype(np.uint8), connectivity=8)
+        small = (st[:, cv2.CC_STAT_AREA] * RES ** 2 < SMALL)[lab] & occ
+        occ &= ~small
     for vx, vy, until, *_ in grid.virtual:
         a, b = grid.cell(vx, vy)
         if until > now and i0 <= a < i1 and j0 <= b < j1:
@@ -137,6 +143,8 @@ def route(grid, pose, spots, now, shut=(), hope=False):
         clear = clear & (sure | (r2 <= 9))
     trav = clear | walked | maybe | (r2 <= 9)                                 # the robot stands here, so it can leave
     cost = (1.0 + 4.0 * np.clip((0.65 - d) / (0.65 - R_PASS), 0, 1) ** 2 + 6.0 * (~clear & walked) + 4.0 * maybe).astype(np.float32)
+    if small is not None and small.any():
+        cost += 12.0 * (cv2.distanceTransform((~small).astype(np.uint8), cv2.DIST_L2, 5)[::k, ::k] * RES < R_PASS)
     D = GridWanderer._dijkstra(trav, cost, [r])
     for c, room in [(c, room) for room in ROOMS for c in cells[1:]]:       # rather a tight spot than no way back
         i, j = (c[0] - i0) // k, (c[1] - j0) // k
@@ -190,7 +198,7 @@ class Homing:
         self.phase, self.result, self.info = "go", "", "Going back to the charger"
         self.tries, self.tried, self.at = 0, [], None
         self.explores = 0
-        self.touches, self.narrow = 0, None            # pushed against something in a narrow place; where
+        self.touched, self.touches, self.narrow = -1e9, 0, None            # pushed against something in a narrow place; where
         self.rounds, self.began = 0, now
         self.wedge = tight.Wedge(self.PUSH_S)
         self.shut = []               # [(x, y, until)]: gaps it could not get through
@@ -299,6 +307,12 @@ class Homing:
             self.seen_t = now
         return now - self.seen_t >= self.SEE_S
 
+    def _touched(self, pose, now):
+        self.narrow = pose[:2]
+        if now - self.touched > 8.0:                    # the same one may be told twice
+            self.touches += 1
+        self.touched = now
+
     def _in_front(self, view, pose):
         back, left = self._pad().ahead(pose)
         room = float(view.dist_at(np.array(pose[0]), np.array(pose[1])))
@@ -323,13 +337,12 @@ class Homing:
             if not path:
                 return "stop"
             self.tight = tight.Follow(path, now, self.AIR)
-        cmd = self.tight.step(view, pose, now)
+        cmd = self.tight.step(view, pose, now, self.gw.sent)
         self.info = "Careful manoeuvre through a tight place"
         if isinstance(cmd, str):
             self.log("[home] manoeuvre " + cmd)
             if cmd == "touch":
-                self.touches += 1
-                self.narrow = pose[:2]
+                self._touched(pose, now)
             self.tight, self.path, self.plan_t = None, [], -1e9
             self.gw.reset()
             self.tight_t = now if cmd == "done" else now - self.TIGHT_S + 2.0       # stuck: plan anew from here
@@ -353,7 +366,7 @@ class Homing:
             if isinstance(loose, str):
                 self.log("[home] caught on something: " + ("loose again" if loose == "free" else "cannot get loose"))
                 self.tight, self.plan_t = None, -1e9
-                self.touches, self.narrow = self.touches + 1, pose[:2]
+                self._touched(pose, now)
                 self.gw.reset()
                 return "stop"
             if loose is not None:
@@ -475,8 +488,19 @@ class Goto(Homing):
         return [(self.goal[0] + x, self.goal[1] + y) for x, y in c]
 
     def reach(self, pose, now):
-        """Is there a way, or may there be one? He can walk up to a place that he has seen only from afar."""
-        return bool(self._route(pose, now, self.shut))
+        """Can he stand there at all? If he knows no way now, he looks round first: somebody may stand in the doorway."""
+        g = self.grid
+        if g.ox is None:
+            return False
+        v = [g.cell(*q) for q in self._spots()]
+        v = [(i, j) for i, j in v if 0 <= i < g.n and 0 <= j < g.n and g.known[i, j]]
+        if not v:
+            return False
+        i0, i1, j0, j1 = min(i for i, _ in v) - 10, max(i for i, _ in v) + 11, min(j for _, j in v) - 10, max(j for _, j in v) + 11
+        i0, j0 = max(i0, 0), max(j0, 0)
+        d = cv2.distanceTransform((~g.blocked()[i0:i1, j0:j1]).astype(np.uint8), cv2.DIST_L2, 5) * RES
+        d = g.thinner(d, g.ox + i0 * RES, g.oy + j0 * RES)
+        return max(float(d[i - i0, j - j0]) for i, j in v) >= min(ROOMS)
 
     def _route(self, pose, now, shut):
         return route(self.grid, pose, self._spots(), now, shut) or route(self.grid, pose, self._spots(), now, shut, hope=True)
@@ -488,7 +512,7 @@ class Goto(Homing):
         return False
 
     def _explore(self, why, now):
-        if self.explores >= self.EXPLORES or why.startswith("No way"):
+        if self.explores >= (1 if why.startswith("No way") else self.EXPLORES):
             return self.fail("He cannot get there")
         return super()._explore(why, now)
 

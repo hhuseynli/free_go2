@@ -423,6 +423,28 @@ class GotoTest(HomingTest):
             self.assertIn("charger", ctl.api("/api/goto", {"x": -2., "y": -1.})["error"])
         self.assertIsNone(ctl.home)
 
+    def test_somebody_stood_in_the_only_doorway(self):
+        """He remembers them there. He goes and looks, and does not walk into anybody who still stands there."""
+        import gridnav
+        ctl, r = make("tight", HomingTest.TIGHT, (2., -1.4, 0.), (-2.9, -.6, math.pi))
+        g, goal = ctl.grid, (-2.3, -.5)
+        way = homing.route(g, ctl.pose, [goal], 0.)
+        d = [float(ctl.view.dist_at(np.array(x), np.array(y))) if abs(y) < 9 else 9. for x, y in way]
+        x, y = way[int(np.argmin(d))]
+        i, j = g.cell(x, y)
+        ii, jj = np.ogrid[:g.n, :g.n]
+        ring = (np.hypot(ii - i, jj - j) < 5)
+        g.ev[ring] = g.ev.max()
+        g.visit[:] = 0.                                                          # seen from afar only
+        g.version += 1
+        self.assertTrue(g.blocked()[i, j])
+        self.assertEqual(homing.route(g, ctl.pose, [goal], 0.), [])
+        self.assertTrue(homing.route(g, ctl.pose, [goal], 0., hope=True))
+        self.assertTrue(ctl.api("/api/goto", {"x": goal[0], "y": goal[1]})["ok"])
+        run(ctl, r, self.clock, 240)
+        self.assertEqual(ctl.home.phase, "there", ctl.home.info)
+        self.assertEqual(r.collisions, 0)
+
     def test_what_the_app_counts_on(self):
         ctl, r = self.room()
         self.assertTrue(ctl.api("/api/goto", {"on": False})["ok"])               # nothing to stop

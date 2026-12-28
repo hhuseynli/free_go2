@@ -116,9 +116,10 @@ class Follow:
         self.at, self.at_t = None, now
         self.last, self.look = None, 0.5         # look: wander.py's last check looks ahead just as far
 
-    def step(self, view, pose, now):
+    def step(self, view, pose, now, sent=None):
+        """sent: what really went to the legs last (the last check may have stopped it)."""
         if self.air:
-            if self.last is None or self.at is None or math.hypot(pose[0] - self.at[0], pose[1] - self.at[1]) > 0.02 or abs(wrap(pose[2] - self.at[2])) > 0.05:
+            if self.last is None or sent is not None and not any(sent) or self.at is None or math.hypot(pose[0] - self.at[0], pose[1] - self.at[1]) > 0.02 or abs(wrap(pose[2] - self.at[2])) > 0.05:
                 self.at, self.at_t = tuple(pose[:3]), now
             elif now - self.at_t > self.PUSH_S:
                 return "touch"
@@ -140,6 +141,8 @@ class Follow:
             off = self._off(q, end) - (0.015 if w == self.last else 0.0)              # no dithering between two
             if (best is None or off < best[0]) and check_cmd(view, pose, w, horizon=T, margin=self.air)[0] == w:
                 best = (off, w)
+        if self.air and (best is None or best[1] != self.last):      # another small move, or none: that is not pushing
+            self.at = None
         self.last = best[1] if best else None
         return self.last or (0.0, 0.0, 0.0)
 
