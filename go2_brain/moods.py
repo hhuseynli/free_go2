@@ -83,30 +83,40 @@ def crazy(n):
     return [("body", (.8 * SIDE * r, .8 * NOD * p, TURN * y), BEAT) for r, p, y in (corners[k % 4] for k in range(n))]
 
 
-def party(dance):
+def dance(n):
+    """Our own dances. The two that the Go2 brings along take no STOP: he went on for up to 14 s (2026-12-28), so nothing starts them any more."""
+    if n == 1:
+        return side_to_side(8) + crazy(8) + up_and_down(8) + crazy(8) + [LEVEL]
+    swing = [("body", (SIDE * s, 0.0, TURN * s), 2 * BEAT) for s in (-1, 1) * 4]
+    return swing + up_and_down(8) + crazy(12) + swing + crazy(8) + [LEVEL]
+
+
+DANCES = {"dance": [("sound", "party")] + dance(1), "dance2": [("sound", "party")] + dance(2)}        # the buttons in the app
+
+
+def party(demo):
     """On the beat of the music. That plays until the last move is over, then comes a happy sound (wander.py)."""
     steps = [("sound", "party"), ("do", "hello", 5.0)] + side_to_side(8) + up_and_down(8) + [LEVEL, ("cross", True, 4.0), ("do", "balancestand", 0.8)]
-    return steps + crazy(8) + [LEVEL, ("do", "heart", 8.0)] + ([("do", "dance", 25.0)] if dance else [])
+    return steps + crazy(8) + [LEVEL, ("do", "heart", 8.0)] + ([("do", "balancestand", 1.0)] + dance(1) if demo else [])
 
 
 # What the app offers. secs: about how long, room: m around his middle, colours: change every so many beats, flash: ms or None.
-# "disco" and "show" use the two dances the Go2 brings along. Nobody has measured how far he moves in them: hence the room.
 READY_ROOM = 0.8             # m around his middle, set by the owner on 2026-12-25: 0.42 to turn + 0.35 that he may wander off, as for the cross step
 MODES = {
     "classic": {"title": "Classic", "secs": 35, "room": 0.8, "colours": ("purple", "cyan", "green", "yellow"), "beats": 4, "flash": None},
-    "disco": {"title": "Disco", "secs": 40, "room": READY_ROOM, "colours": ("red", "blue", "yellow", "purple", "green", "cyan"), "beats": 4, "flash": 500},
-    "show": {"title": "Show", "secs": 60, "room": READY_ROOM, "colours": ("blue", "white", "purple"), "beats": 8, "flash": None},
+    "disco": {"title": "Disco", "secs": 25, "room": READY_ROOM, "colours": ("red", "blue", "yellow", "purple", "green", "cyan"), "beats": 4, "flash": 500},
+    "show": {"title": "Show", "secs": 45, "room": READY_ROOM, "colours": ("blue", "white", "purple"), "beats": 8, "flash": None},
     "chill": {"title": "Chill", "secs": 25, "room": 0.8, "colours": ("cyan", "blue"), "beats": 8, "flash": None},
 }
 
 
-def party_steps(mode, dance=False):
+def party_steps(mode, demo=False):
     if mode == "classic":
-        return party(dance)
+        return party(demo)
     if mode == "disco":
-        return [("sound", "party")] + side_to_side(8) + [LEVEL, ("do", "dance", 25.0), ("do", "balancestand", 1.0)] + crazy(8) + [LEVEL]
+        return [("sound", "party")] + side_to_side(8) + dance(1) + crazy(8) + [LEVEL]
     if mode == "show":
-        return [("sound", "party"), ("do", "hello", 5.0)] + up_and_down(4) + [LEVEL, ("do", "dance2", 40.0), ("do", "balancestand", 1.0), ("do", "heart", 8.0)]
+        return [("sound", "party"), ("do", "hello", 5.0)] + up_and_down(4) + dance(2) + [("do", "heart", 8.0)]
     if mode == "chill":
         slow = [("body", (0.25 if k % 2 else -0.25, 0.0, 0.0), 2 * BEAT) for k in range(8)]
         return [("sound", "party")] + slow + [LEVEL, ("do", "stretch", 6.0), ("do", "heart", 8.0)]

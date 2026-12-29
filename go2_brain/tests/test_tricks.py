@@ -674,8 +674,9 @@ class PartsTest(unittest.TestCase):
         io.action("bound")
         io.action("upright")                                             # never two at once
         self.assertEqual(([c[0][0] for c in io.sport.FreeBound.call_args_list], io.mode_on), ([True, False], "upright"))
-        self.assertEqual((io.action("dance2"), io.action("pounce")), (0, 0))
-        io.sport.Dance2.assert_called_once_with()
+        self.assertEqual((io.action("dance"), io.action("dance2"), io.action("pounce")), (-1, -1, 0))       # the built-in dances take no STOP: not to be had
+        io.sport.Dance1.assert_not_called()
+        io.sport.Dance2.assert_not_called()
         io.sport.FrontPounce.assert_called_once_with()
 
     def arms(self, *elbows_wrists):

@@ -105,8 +105,8 @@ ACTIONS = {
     "hello": ("Hello", 5.0, False),
     "stretch": ("Stretch", 6.0, False),
     "heart": ("Heart", 8.0, False),
-    "dance": ("Dance", 25.0, False),
-    "dance2": ("Dance 2", 40.0, False),        # others measured 37 s on theirs, 17 for the first one; not measured on ours
+    "dance": ("Dance", 25.0, False),           # these two are our own (moods.DANCES), STOP ends them
+    "dance2": ("Dance 2", 40.0, False),
     "content": ("Happy", 8.0, False),
     "scrape": ("Paws together", 10.0, False),
 }
@@ -2431,7 +2431,7 @@ class Controller:
             self._music_off()
         self.trick_until = 0.0
         self._cross_off()                                    # also when the remote took over: it is no motion, it ends one
-        self._level(remote or stopped and (sh.name != "party" or now < self.busy_until))            # an action (sit) is no STOP; after STOP he stands straight, not leaning far over
+        self._level(remote or stopped and (not sh.name.startswith(("party", "Gesture")) or now < self.busy_until))            # an action (sit) is no STOP; after STOP he stands straight, not leaning far over
         if not sh.sitting or remote or stopped or self.args.dry_run:
             return False
         with self.lock:
@@ -3703,6 +3703,8 @@ class Controller:
             return "Not enough room here. He needs %.1f m free all around him" % moods.READY_ROOM
         if self.cars.on and name in TRICKS and self._room() < DANCE_ROOM:
             return "Not enough room beside the cars"
+        if name in moods.DANCES:
+            return self._start_asked("Gesture: " + label, moods.DANCES[name], moods.READY_ROOM)
         if self.args.dry_run:
             self.log("[dry-run] not sent: " + label)
             return "DRY-RUN: nothing is sent to the robot"
@@ -3744,8 +3746,6 @@ class Controller:
             with self.lock:
                 self.busy_until = self.trick_until = 0.0
             return "The robot did not accept it (code {})".format(code)
-        if name in ("dance", "dance2"):
-            self._music(time.monotonic(), dur)
         return None
 
 

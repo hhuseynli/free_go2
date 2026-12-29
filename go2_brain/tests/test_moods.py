@@ -81,11 +81,11 @@ class ShowTest(Base):
             self.assertTrue(ctl.api("/api/voice", {"text": "Neo, party time"})["ok"])
             x = r.x
             self.go(ctl, 90, lambda: ctl.state == "WANDER" and ctl.show and not ctl.show.active())
-            self.assertEqual(r.actions, ["hello", "crossstep", "crossstep_off", "balancestand", "heart"] + ["dance"] * demo)
+            self.assertEqual([a for a in r.actions if a != "balancestand"], ["hello", "crossstep", "crossstep_off", "heart"])
             leans = [c[0] for c in r.body.call_args_list]
             side, nod = [q[0] for q in leans if q[0] and not q[1]], [q[1] for q in leans if q[1] and not q[0]]
             for w in (side, nod):
-                self.assertEqual(len(w), 8)                                   # none is lost on the way
+                self.assertEqual(len(w), 16 if demo else 8)                   # none is lost on the way
                 self.assertTrue(all(a == -b for a, b in zip(w, w[1:])))
             self.assertLess(leans.index((-moods.SIDE, 0., 0.)), leans.index((0., -moods.NOD, 0.)))
             self.assertLessEqual(max(abs(v) for q in leans for v in q), .5)
@@ -94,7 +94,7 @@ class ShowTest(Base):
             self.assertEqual(r.body.call_args[0], (0., 0., 0.))
 
     def test_party_modes_lights_and_room(self):
-        for mode, dance in (("classic", None), ("disco", "dance"), ("show", "dance2"), ("chill", None)):
+        for mode in ("classic", "disco", "show", "chill"):
             for room in (3., .82, .75):
                 ctl, r = self.start()
                 ctl.lights = Mock()
@@ -106,7 +106,7 @@ class ShowTest(Base):
                     continue
                 self.go(ctl, 90, lambda: not (ctl.show and ctl.show.active()))
                 self.assertFalse(ctl.show.active())
-                self.assertEqual([q for q in r.actions if q.startswith("dance")], [dance] if dance else [], mode)
+                self.assertEqual([q for q in r.actions if q.startswith("dance")], [], mode)         # the Go2's own dances take no STOP
                 used = [c[0][0] for c in ctl.lights.show.call_args_list]
                 self.assertEqual(set(used), set(moods.MODES[mode]["colours"]))
                 n = len(used)
@@ -144,19 +144,32 @@ class ShowTest(Base):
 
     def test_the_dance_buttons_have_music_too(self):
         for name in ("dance", "dance2"):
-            for how in ("state", "time", "remote"):
+            for how in ("end", "stop", "remote"):
                 ctl, r = self.start()
                 ctl.auto, said = False, self.music(ctl)
-                r.state.error_code = wander.READY_MOVE if how == "state" else None
                 self.assertTrue(ctl.api("/api/action", {"name": name})["ok"])
                 self.go(ctl, 10)
                 self.assertEqual([q[0] for q in said()], ["music"], (name, how))
-                if how == "state":
-                    r.state.error_code = 100                                         # he is through before the time is over
+                if how == "stop":
+                    ctl.api("/api/stop", {})
                 elif how == "remote":
                     r.remote = True
-                self.go(ctl, 1 if how != "time" else wander.ACTIONS[name][1])
-                self.assertEqual([q[0] for q in said()], ["music", "stop"], (name, how))
+                self.go(ctl, 1 if how != "end" else 30)
+                self.assertEqual({q[0] for q in said()}, {"music", "stop"}, (name, how))
+                self.assertFalse(ctl.show is not None and ctl.show.active())
+
+    def test_stop_ends_our_own_dances_at_once(self):
+        for path, body in (("/api/action", {"name": "dance"}), ("/api/action", {"name": "dance2"}), ("/api/party", {"on": True, "mode": "disco"})):
+            ctl, r = self.start()
+            self.assertTrue(ctl.api(path, body)["ok"])
+            self.go(ctl, 5)
+            self.assertNotIn("dance", " ".join(r.actions))
+            ctl.api("/api/stop", {})
+            self.go(ctl, .3)
+            n = len(r.body.call_args_list)
+            self.assertEqual(r.body.call_args[0], (0., 0., 0.))                       # he stands straight
+            self.go(ctl, 10)
+            self.assertEqual(len(r.body.call_args_list), n)
 
     def test_no_nonsense_about_leaning_in_his_own_dance(self):
         ctl, r = self.start()
@@ -180,14 +193,9 @@ class ShowTest(Base):
         said = [c[0][0] for c in ctl.log.call_args_list if "leaned" in c[0][0]]
         self.assertRegex(said[0], r"leaned 0/(\d\d)/0 deg, asked for 0/\1/0")
 
-    def test_stop_ends_the_lights_and_the_dance_needs_its_room_until_the_end(self):
+    def test_stop_ends_the_lights(self):
         ctl, r = self.start()
         ctl.lights = Mock()
-        ctl._room = lambda: 3.
-        ctl.api("/api/party", {"on": True, "mode": "disco"})
-        ctl._room = lambda: .75                                                       # somebody came closer before the dance began
-        self.go(ctl, 90, lambda: not ctl.show.active())
-        self.assertNotIn("dance", r.actions)
         ctl._room = lambda: 3.
         ctl.api("/api/party", {"on": True, "mode": "disco"})
         self.go(ctl, 3)
@@ -245,12 +253,12 @@ class ShowTest(Base):
                     self.assertGreaterEqual(b[0] - a[0], s[2] - .25, name)          # and each had its full time
                 self.assertLess(len(r.lost), 5)
 
-    def test_stop_during_a_dance(self):
+    def test_stop_during_a_ready_move(self):
         """It went on for 14 s after STOP (2026-12-26)."""
         ctl, r = self.start()
         self.real(r)
         ctl._room = lambda: 3.
-        self.assertTrue(ctl.api("/api/action", {"name": "dance"})["ok"])
+        self.assertTrue(ctl.api("/api/action", {"name": "scrape"})["ok"])
         r.state.error_code = 1006
         self.go(ctl, 2)
         ctl.api("/api/stop", {})

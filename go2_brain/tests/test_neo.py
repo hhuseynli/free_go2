@@ -200,7 +200,8 @@ class VoiceTest(Base):
         self.assertIn("0.8 m", str(ctl.api("/api/voice", {"text": "Neo, dance"})))      # this room is too small for a dance nobody has measured
         ctl._room = lambda: 3.
         self.assertTrue(ctl.api("/api/voice", {"text": "Neo, dance"})["ok"])
-        ctl.robot.action.assert_called_with("dance")
+        self.assertEqual(ctl.show.name, "Gesture: Dance")                               # our own: STOP ends it
+        self.assertNotIn(("dance",), [c[0] for c in ctl.robot.action.call_args_list])
         self.clock.t += 30
         del ctl._room
         ctl.view = None

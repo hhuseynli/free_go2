@@ -65,7 +65,7 @@ def quat_to_rot(q):
     ], np.float32)
 
 
-TRICKS = ("hello", "stretch", "heart", "dance", "dance2", "content", "scrape", "pounce", "crossstep", "crossstep_off")       # the Go2 answers these only when they are over (the cross step: not known)
+TRICKS = ("hello", "stretch", "heart", "content", "scrape", "pounce", "crossstep", "crossstep_off")       # the Go2 answers these only when they are over (the cross step: not known)
 
 
 class RobotIO:
@@ -401,8 +401,6 @@ class RobotIO:
             "sitdown": self.sport.Sit,                          # sits like a dog; "standdown" lies down
             "situp": self.sport.RiseSit,
             "heart": getattr(self.sport, "Heart", None),        # depends on the SDK version
-            "dance": getattr(self.sport, "Dance1", None),
-            "dance2": getattr(self.sport, "Dance2", None),
             "pounce": getattr(self.sport, "FrontPounce", None),
             "content": getattr(self.sport, "Content", None),
             "scrape": getattr(self.sport, "Scrape", None),
