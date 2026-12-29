@@ -19,11 +19,11 @@ Times are the PC's. "Hand" = needs a person. State: OPEN not measured with this 
 | 5b | Lying down, standing up | body height and tilt | 10 of 10 | PART 5 of 5 |
 | 6 | Finding and greeting people (hand) | somebody walks up; sound heard through his microphone | 9 of 10 within 5 s, no greeting without a person in 30 min | OPEN |
 | 7a | Cards (hand) | card really taken, his sensor says so | 10 of 10 | OPEN |
-| 7b | Dispenser's Wi-Fi | one request a second for 30 min | 99 %, no gap over 5 s | FAIL so far: gaps of 2 to 19 s in his log |
+| 7b | Dispenser's Wi-Fi | one request a second for 30 min | 99 %, no gap over 5 s | FAIL 98.6 %, longest gap 15 s |
 | 8a | Sounds | every sound played once and found in the microphone | all | OPEN |
 | 8b | Voice commands | see the microphone session, last | 9 of 10 at the distance we then state | OPEN |
 | 9 | Faces (hand) | known people walk up, and somebody unknown | 9 of 10 right, never a wrong name | OPEN |
-| 10a | App | all buttons by script, connection for 60 min | no wrong answer, no break over 3 s | OPEN |
+| 10a | App | all buttons by script, connection for 60 min | no wrong answer, no break over 3 s | PART connection 30 min: no break from Neo's side; buttons open |
 | 10b | Alerts, login, working hours | test alert, wrong password, end of the hours | every case right | OPEN |
 | 11 | Games, party, tricks | one at a time, dispenser off, 0.8 m free | each ends by itself, STOP within 1 s | FAIL: the two built-in dances; replaced, not on Neo yet |
 
@@ -85,3 +85,15 @@ The charger needs at least 35 cm from the middle of the tag to anything on the l
 - The angle he measures from 1.1 m is corrected by 1.4 deg (`FAR_YAW`), and he steers harder back to his line while he walks in. 155 docking tests passed.
 - 30 simulated dockings, the same seeds: before 5.1 cm too far right (spread 3.7), after 1.9 cm (spread 3.2); 30 of 30 charged both times, nothing touched.
 - Still open: the target line itself (`LINE_L`, 4 cm right of the tag). Waits for the tape. The simulator has the same 4 cm built in (`chg_c`), so it cannot decide this.
+
+## 7b and 10a. Connection, 30 minutes, one request a second from the PC (2026-12-29, 13:41 to 14:12)
+
+| What | Answered | Gaps |
+|---|---|---|
+| dispenser, its status page | 98.6 % | 15, the longest 15 s; signal between -51 and -79 dBm, no restart |
+| dispenser, ping | 94.7 % | |
+| Neo's app over https | 99.5 % | one of 6 s (my own restart of his program); three of 3 s in which the router did not answer the PC either |
+| router, ping | 99.6 % | |
+
+So the dispenser's own Wi-Fi is weak, not Neo's and not the router's. Neo's app did not break off by itself in these 30 minutes; why it did for the owner is still open.
+One copy over ssh ended with "message authentication code incorrect": a packet arrived damaged. Neo's Wi-Fi stick (MediaTek, driver mt76x2u) has checksums switched off in hardware, so the system does them; his counter showed 0 bad segments. Seen once: to be watched.
