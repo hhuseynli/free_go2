@@ -11,12 +11,14 @@ Robot, read again with the lens corrected: every dock that charged stood at l +0
 import math
 from statistics import median
 
-LINE_L = 0.04                   # m, middle of the places that charged (see above)
+LINE_L = 0.0                    # m, the middle of the tag. Was 0.04, the middle of the places that charged: he had stood too far right in all of them,
+#                                 so the error confirmed itself. The owner sees him right of the pad; by LiDAR its edges are 25 cm left and 23 cm right of the tag
 STAGE_M = 1.20                  # m camera to tag: off the pad, and near enough for a steady angle
 MIN_STAGE_M = 1.00              # m: closer than this there is no room to line up any more
 MAX_SIDE = 0.90                 # m, longest sidestep
 GO_L, GO_YAW = 0.08, 7.0        # good enough to walk in: the rest is steered out on the way
-PAD_L, PAD_YAW = 0.09, 9.0      # good enough to lie down
+CHARGE_L = 0.04                 # m, middle of the places that charged: only for "may he lie down here", never the aim
+PAD_L, PAD_YAW = 0.09, 9.0      # good enough to lie down, around CHARGE_L
 SIDE_V, WALK_V = 0.25, 0.25     # m/s
 STEER = 0.20                    # rad/s, gentle steering while walking in (never a turn on the spot)
 LEAN = math.radians(8)          # turned away from square to get back onto the line, if there is no room beside it
@@ -130,4 +132,4 @@ def ok_to_go(l, yaw, fixes=0):
 
 
 def ok_on_pad(l, yaw):
-    return abs(l - LINE_L) <= PAD_L and abs(yaw) <= PAD_YAW
+    return abs(l - CHARGE_L) <= PAD_L and abs(yaw) <= PAD_YAW

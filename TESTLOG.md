@@ -9,7 +9,7 @@ Times are the PC's. "Hand" = needs a person. State: OPEN not measured with this 
 | 1b | Lost Wi-Fi | the joystick goes silent while he moves | 10 of 10: stands within 1.0 s (0.5 s of that is the waiting time) | PASS 10 of 10 |
 | 2a | Obstacles | joystick towards a wall, a chair leg, a box; closest distance by LiDAR and tape | 20 of 20 without touching | PART 14 of 14, by LiDAR; backwards he does not see: tape |
 | 2b | Lines on the map | line on the map, joystick across it from both sides | 10 of 10, body stays on his side | OPEN |
-| 3a | Docking | charging current in the recording; place from the tag, seen while he lies | 9 of 10 at the first try, 10 of 10 in the end | PART 4 of 4 with the charger at its old place; then it was moved, see below |
+| 3a | Docking | charging current in the recording; place from the tag, seen while he lies | 9 of 10 at the first try, 10 of 10 in the end | PART 5 of 5 when the charger has room; 9 tries failed while it stood too close to the wall corner, see below |
 | 3b | Place on the charger | same, plus the tape for the middle of the pad | mean within 2 cm of the middle, never more than 5 cm, charging every time | FAIL, see below |
 | 3c | Leaving the charger | gets up, 1 m back, stands | 10 of 10 | PART 5 of 5 |
 | 4a | Map keeps still | 5 min standing or playing in one place; the shift in the recording | under 0.10 m and 3 deg | OPEN |
@@ -25,7 +25,7 @@ Times are the PC's. "Hand" = needs a person. State: OPEN not measured with this 
 | 9 | Faces (hand) | known people walk up, and somebody unknown | 9 of 10 right, never a wrong name | OPEN |
 | 10a | App | all buttons by script, connection for 60 min | no wrong answer, no break over 3 s | PART connection 30 min: no break from Neo's side; buttons open |
 | 10b | Alerts, login, working hours | test alert, wrong password, end of the hours | every case right | OPEN |
-| 11 | Games, party, tricks | one at a time, dispenser off, 0.8 m free | each ends by itself, STOP within 1 s | FAIL: the two built-in dances; replaced, not on Neo yet |
+| 11 | Games, party, tricks | one at a time, dispenser off, 0.8 m free | each ends by itself, STOP within 1 s | FAIL: the two built-in dances; replaced on Neo, to be measured |
 
 ## 1. STOP
 
@@ -54,7 +54,7 @@ Times are the PC's. "Hand" = needs a person. State: OPEN not measured with this 
 **Joystick goes silent (lost Wi-Fi), 10 of 10:** forward 0.53 and 0.65 s, back 0.59 and 0.65 s, sideways 0.45 and 0.49 s, turning 0.59, 0.84 and 0.59 s, curve 0.53 s until he stands. At most 25 cm further at 0.38 m/s, 37 deg in a turn.
 
 **The Go2's own dances take no STOP.** From his logs: after STOP he went on for 7.8 s (17:23, 2026-12-28) and 11.0 s (23:27). Fix (29b6587): these two are not used any more, "Dance 1", "Dance 2" and the party
-are made of our own body moves. Unit tests passed, not on Neo yet. His own Hello went on for 1.3 to 3.2 s after STOP at a party; Heart, Stretch, Happy and Paws together: to be measured.
+are made of our own body moves. On Neo since 13:56, 2026-12-29; STOP during them not measured yet. His own Hello went on for 1.3 to 3.2 s after STOP at a party; Heart, Stretch, Happy and Paws together: to be measured.
 **Found on the way:** after STOP in a gesture he was not told to stand straight again, only after a party. Fixed in the same commit.
 
 ## 3. He lies too far right on the charger
@@ -84,7 +84,13 @@ The charger needs at least 35 cm from the middle of the tag to anything on the l
 
 - The angle he measures from 1.1 m is corrected by 1.4 deg (`FAR_YAW`), and he steers harder back to his line while he walks in. 155 docking tests passed.
 - 30 simulated dockings, the same seeds: before 5.1 cm too far right (spread 3.7), after 1.9 cm (spread 3.2); 30 of 30 charged both times, nothing touched.
-- Still open: the target line itself (`LINE_L`, 4 cm right of the tag). Waits for the tape. The simulator has the same 4 cm built in (`chg_c`), so it cannot decide this.
+- **The aim is now the middle of the tag** (`LINE_L` 4 cm -> 0). The owner sees him right of the pad too, and the pad's edges are even around the tag. Where he may lie down stays as it was, from real chargings (`CHARGE_L`).
+  155 docking tests passed. The same 30 simulated dockings: 30 charged, nothing touched. The simulator still has the old 4 cm built in (`chg_c`), so the place itself can only be measured on Neo.
+- He also slides to the right while lying down (1 to 6 cm). To be seen after the install whether that needs its own fix.
+
+**b0, 2026-12-29 14:26, charger moved away from the corner, old steering, "Go charge" from 1.6 m away:** first try, 7.8 A after 44 s. Standing 4.3 cm, lying 10.4 cm right of the tag, turned -3.0 deg.
+
+**Install order, a mistake:** 29b6587 (own dances, straightening after STOP) went on Neo at 13:56 after unit tests only. It touches what happens after STOP, so it needed the full exam first. He drove one trip home with it. The exam was started at 14:28 and he does not move until it has passed.
 
 ## 7b and 10a. Connection, 30 minutes, one request a second from the PC (2026-12-29, 13:41 to 14:12)
 
