@@ -10,7 +10,7 @@ Times are the PC's. "Hand" = needs a person. State: OPEN not measured with this 
 | 2a | Obstacles | joystick towards a wall, a chair leg, a box; closest distance by LiDAR and tape | 20 of 20 without touching | PART 14 of 14, by LiDAR; backwards he does not see: tape |
 | 2b | Lines on the map | line on the map, joystick across it from both sides | 10 of 10, body stays on his side | OPEN |
 | 3a | Docking | charging current in the recording; place from the tag, seen while he lies | 9 of 10 at the first try, 10 of 10 in the end | PART 5 of 5 when the charger has room; 9 tries failed while it stood too close to the wall corner, see below |
-| 3b | Place on the charger | same, plus the tape for the middle of the pad | mean within 2 cm of the middle, never more than 5 cm, charging every time | FAIL, see below |
+| 3b | Place on the charger | same, plus the tape for the middle of the pad | mean within 2 cm of the middle, never more than 5 cm, charging every time | PART, 6 of 10 done: mean 0.3 cm, worst 3.0 cm, 6 of 6 charged |
 | 3c | Leaving the charger | gets up, 1 m back, stands | 10 of 10 | PART 5 of 5 |
 | 4a | Map keeps still | 5 min standing or playing in one place; the shift in the recording | under 0.10 m and 3 deg | OPEN |
 | 4b | Way home | "Go charge" from another place in the room | 9 of 10 | OPEN |
@@ -109,3 +109,24 @@ The unit test `test_tricks_stroll` failed once in the exam and passed 5 of 5 on 
 
 So the dispenser's own Wi-Fi is weak, not Neo's and not the router's. Neo's app did not break off by itself in these 30 minutes; why it did for the owner is still open.
 One copy over ssh ended with "message authentication code incorrect": a packet arrived damaged. Neo's Wi-Fi stick (MediaTek, driver mt76x2u) has checksums switched off in hardware, so the system does them; his counter showed 0 bad segments. Seen once: to be watched.
+
+## 3b, after the fix (84c4522), 2026-12-29, 14:45 to 14:54
+
+| Run | Tries | Standing: from the tag's middle, + = right | Lying | Lying: turned | Current (battery 85 to 87 %) |
+|---|---|---|---|---|---|
+| c1 | 1 | -0.2 cm | 0.0 cm | -6.4 deg | 2.9 A |
+| c2 | 1 | 0.3 cm | -0.9 cm | 0.6 deg | 2.6 A |
+| c3 | 1 | 1.4 cm | 2.6 cm | -0.1 deg | 2.8 A |
+| c4 | 2, too close to the tag | -3.3 cm | -3.0 cm | 13.9 deg | 3.1 A |
+| c5 | 1 | 2.1 cm | 1.1 cm | -4.7 deg | 3.4 A |
+| c6 | 1 | -3.6 cm | 1.9 cm | -11.1 deg | 3.6 A |
+
+Mean 0.3 cm (before 7.6 to 10.4 cm), worst 3.0 cm, 6 of 6 charged, 5 of 6 at the first try. The current is normal for this battery level: in the old place 86 to 87 % took as long (1.4 to 1.7 min).
+Still weak: how far he walks in (33 to 42 cm before the tag, 40 wanted; once too far, as on 6.2 too), and he turns up to 14 deg while lying down.
+
+**c7: ended by the Go2, not by the docking.** 14:54:47, 1 m before the tag, walking slowly and level: all legs went soft (state 1001, battery current 3.9 -> 1.3 A), he sank down. No command from this program, no key of the remote seen, motors at most 42 deg C.
+Looks like an emergency stop from outside. Cause open; the series was stopped.
+
+**Does the charger slip?** (owner's hint.) It stands loose on foam mats and the tag is fixed to its frame, so he follows it when it moves. Distance from the tag to the wall corner on its left, both seen at the same moment, error about 2 to 3 cm:
+a1 39, a2 34, a3 35, a4 27 cm; moved by the owner; b0 69, c1 66, c2 68, c3 68, c4 67, c5 67, c6 63 cm. So probably yes, towards the corner, a few cm at a time: the 10 cm of a1 to a4 can be his own work, not only the plugging in.
+Aiming at the tag does not help against the pad moving away until the corner is in his way. That needs something against slipping under it.
