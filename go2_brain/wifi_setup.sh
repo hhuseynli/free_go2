@@ -22,4 +22,5 @@ echo "$user ALL=(root) NOPASSWD: NOLOG_INPUT: NOLOG_OUTPUT: $tool check, $tool s
 visudo -cqf "$new" || { echo "sudo does not like the rule. Nothing was changed"; exit 1; }
 install -o root -g root -m 0755 wifi_helper.py "$tool"
 install -o root -g root -m 0440 "$new" "$rule"
-"$tool" check >/dev/null && echo "Done. $user may change the Wi-Fi network of wlan0 now. Undo: sudo ./wifi_setup.sh undo"
+sync                                                  # switched off right after this, both files were empty once (2026-12-29)
+[ -s "$tool" ] && [ -s "$rule" ] && "$tool" check >/dev/null && echo "Done. $user may change the Wi-Fi network of wlan0 now. Undo: sudo ./wifi_setup.sh undo"
