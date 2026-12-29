@@ -316,8 +316,8 @@ He jumps forward for 4 seconds, hard on his front legs. He starts with 0.8 m fre
 Soft floor that does not slip. Press STOP first, and keep the remote in your hand. | Döşəmə yumşaq olsun və sürüşməsin. Əvvəlcə STOP basın və pultu əlinizdə saxlayın.
 First try it: Drive, the paw button, Big moves | Əvvəlcə sınayın: GO, pəncə düyməsi, Böyük hərəkətlər
 Hello, a wild dance on the spot, cross step and heart, with changing lights. | Salam, yerində coşqun rəqs, çarpaz addım və ürək, dəyişən işıqlarla.
-A fast dance on the spot with flashing lights. | Yerində sürətli rəqs, yanıb-sönən işıqlarla.
-Hello, a long dance on the spot and a heart. | Salam, yerində uzun rəqs və ürək.
+His first ready dance with flashing lights. Not tried on Neo yet: stand beside him with the remote. | Birinci hazır rəqsi, yanıb-sönən işıqlarla. Neo-da hələ sınanmayıb: pultla yanında durun.
+Hello, his second ready dance and a heart. Not tried on Neo yet: stand beside him with the remote. | Salam, ikinci hazır rəqsi və ürək. Neo-da hələ sınanmayıb: pultla yanında durun.
 Slow leaning, a stretch and a heart, with blue light. | Yavaş əyilmələr, gərinmə və ürək, mavi işıqla.
 About {#} seconds. | Təxminən {} saniyə.
 He needs {} m of free space all around him. | Ətrafında {} m boş yer lazımdır.
@@ -338,6 +338,8 @@ Sit like a dog | İt kimi otur
 Ready moves, not tried yet | Hazır hərəkətlər, hələ sınanmayıb
 Dance 1 | Rəqs 1
 Dance 2 | Rəqs 2
+Dance 1? | Rəqs 1?
+Dance 2? | Rəqs 2?
 Happy | Sevinc
 Happy? | Sevinc?
 Paws together | Pəncələr birlikdə
