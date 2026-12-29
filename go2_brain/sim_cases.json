@@ -1,5 +1,5 @@
 {
- "next_seed": 6004700,
+ "next_seed": 6004800,
  "cases": [
   {
    "seed": 50084,
@@ -639,6 +639,31 @@
   {
    "seed": 6004614,
    "kind": "turns",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6004700,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6004709,
+   "kind": "restart_other",
+   "note": "FOUND a map of another office"
+  },
+  {
+   "seed": 6004704,
+   "kind": "goto",
+   "note": "tapped: He cannot get there, He cannot get there, He cannot get there"
+  },
+  {
+   "seed": 6004717,
+   "kind": "turns",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6004700,
+   "kind": "guard",
    "note": "timeout in go/-"
   }
  ]
