@@ -269,7 +269,7 @@ class DockRun:
             side = l - dl.LINE_L
             self.log("[dock40] measured at %.2f m: %.0f cm %s of the pad line, turned %.1f deg" % (
                 p["dist"] if seen else 0.0, abs(side) * 100, "right" if side > 0 else "left", abs(yaw)))
-            self.line = dl.Line(pose, l, yaw)
+            self.line = dl.Line(pose, l, yaw - dl.FAR_YAW)
             if dl.ok_to_go(l, yaw, self.fixes):
                 if not seen:
                     return "stop", None, "Measuring the angle"

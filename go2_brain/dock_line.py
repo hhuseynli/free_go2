@@ -20,6 +20,8 @@ PAD_L, PAD_YAW = 0.09, 9.0      # good enough to lie down
 SIDE_V, WALK_V = 0.25, 0.25     # m/s
 STEER = 0.20                    # rad/s, gentle steering while walking in (never a turn on the spot)
 LEAN = math.radians(8)          # turned away from square to get back onto the line, if there is no room beside it
+FAR_YAW = 1.4                   # deg: from 1.1 m away the tag's corners read this much too far left, against close up (28 walk-ins, 2026-12-24 to 29: 1.8 +- 0.9 deg).
+#                                 Over the 0.7 m he walks in that made him believe 1.8 cm too little; 1.4 brings it to 0 +- 1.4 cm
 CRAB_V = 0.12                   # m/s sideways while walking in: it pulls 5-10 cm to the right on the way (2026-12-22)
 
 
@@ -113,10 +115,10 @@ class Line:
     def steer(self, pose):
         """(m/s sideways, rad/s) while walking in"""
         side, turn = self.errors(pose)
-        self.pull = clip(self.pull + 0.08 * side, 0.08)
+        self.pull = clip(self.pull + 0.15 * side, 0.10)
         if self.no_side:
             return 0.0, round(clip(1.5 * (turn + clip(2.5 * side + self.pull, LEAN)), STEER), 3)
-        return round(clip(1.5 * side + self.pull, CRAB_V), 3), round(clip(1.5 * turn, STEER), 3)
+        return round(clip(3.0 * side + self.pull, CRAB_V), 3), round(clip(1.5 * turn, STEER), 3)
 
     def along(self, pose):
         return math.cos(self.heading) * pose[0] + math.sin(self.heading) * pose[1]

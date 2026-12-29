@@ -78,4 +78,10 @@ The charger needs at least 35 cm from the middle of the tag to anything on the l
 
 ## 2. Obstacles
 
-**2026-12-29, 6.2, joystick at full speed (up to 0.64 m/s) towards walls and furniture, 14 directions, no "Cars here":** the guard held him 14 of 14 times, nothing touched. Closest distance by LiDAR: median 0.14 m, smallest 0.03 m, at an angle to a wall. Behind him he sees nothing, so one of the 14 (backwards) has no distance.
+**2026-12-29, 6.2, joystick at full speed (up to 0.64 m/s) towards walls and furniture, 14 directions, no "Cars here":** the guard held him 14 of 14 times, nothing touched. Closest distance by LiDAR: median 0.13 m, smallest 0.03 m, at an angle to a wall. Behind him he sees nothing, so one of the 14 (backwards) has no distance.
+
+### 3b, fix in the making (not on Neo)
+
+- The angle he measures from 1.1 m is corrected by 1.4 deg (`FAR_YAW`), and he steers harder back to his line while he walks in. 155 docking tests passed.
+- 30 simulated dockings, the same seeds: before 5.1 cm too far right (spread 3.7), after 1.9 cm (spread 3.2); 30 of 30 charged both times, nothing touched.
+- Still open: the target line itself (`LINE_L`, 4 cm right of the tag). Waits for the tape. The simulator has the same 4 cm built in (`chg_c`), so it cannot decide this.
