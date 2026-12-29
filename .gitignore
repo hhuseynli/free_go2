@@ -33,3 +33,7 @@ go2_brain/tricks.json
 go2_brain/wifi_last.json*
 # password of the app, as a hash
 go2_brain/login.json*
+bench/out/
+bench/runs/
+bench/ut*/
+*.npz
