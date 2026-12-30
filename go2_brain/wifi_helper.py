@@ -6,9 +6,10 @@
     neo-wifi use        goes to a stored network.  stdin: {"uuid": "..."}
     neo-wifi join       goes to a new network.     stdin: {"ssid": "<hex>", "password": "...", "hidden": false}
 
-Two more words are for root alone, the app cannot use them:
+Three more words are for root alone, the app cannot use them:
     neo-wifi hotspot         the service neo-hotspot: his own network, whenever he is in no other one (class Hotspot)
     neo-wifi hotspot-setup   stores its password.  stdin: the password
+    neo-wifi phone-setup     stores NEO-SETUP, a hotspot somebody opens on a phone to reach him.  stdin: the password
 
 No other words and nothing else on the command line: names and passwords come in through stdin, so nobody sees them in "ps".
 
@@ -40,6 +41,7 @@ MARK = "app "               # names of the networks added here begin with this
 WIFI = "802-11-wireless"
 HOT = "6e656f00-0000-4000-8000-000000000001"      # his own network: the same name, password and address on every start. wifi.py knows this number too
 HOT_NAME, HOT_IP = "NEO-ROBOT", "10.42.0.1"
+PHONE, PHONE_NAME, PHONE_FILE = "6e656f00-0000-4000-8000-000000000002", "NEO-SETUP", DISK + "neo-phone.nmconnection"
 HOT_FILE = DISK + "neo-hotspot.nmconnection"
 SEEN = RUN + "/seen.txt"    # the networks he saw before he opened it: with one radio he cannot look around meanwhile
 ALONE = 60.0                # s without a network, then he opens his own. After a start the adapter alone needs 50
@@ -157,6 +159,8 @@ def connect(u):
 
 def keep(u, new):
     """It worked: he may take it by himself, and prefers it after a restart. -> is it stored?"""
+    if u == PHONE:
+        return True                                            # the last choice, also after somebody tapped it in the app
     first = [0]
     for r in rows("UUID,TYPE,AUTOCONNECT-PRIORITY"):
         if r[1] == WIFI and r[0] != u and re.fullmatch(r"-?\d+", r[2]):
@@ -364,15 +368,22 @@ def hotspot_file(password):
             % (HOT, DEV, HOT_NAME, key, HOT_IP))
 
 
-def hotspot_setup(password):
-    text = hotspot_file(password)
-    if os.path.exists(HOT_FILE):
-        os.remove(HOT_FILE)
-    with os.fdopen(os.open(HOT_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+def phone_file(password):
+    """Joined by himself, but only when no other network he knows is there: the lowest priority."""
+    if not password:
+        raise No("bad password")
+    t = keyfile(PHONE_NAME.encode(), password, PHONE, False)
+    return t.replace("id=%s%s\n" % (MARK, PHONE_NAME), "id=neo phone\n").replace("autoconnect=false\n", "autoconnect=true\nautoconnect-priority=-50\nautoconnect-retries=0\n")
+
+
+def store(path, text):
+    if os.path.exists(path):
+        os.remove(path)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         f.write(text)
         f.flush()
         os.fsync(f.fileno())
-    if run("nmcli", "connection", "load", HOT_FILE)[0]:
+    if run("nmcli", "connection", "load", path)[0]:
         raise No("failed")
 
 
@@ -380,9 +391,10 @@ def main(argv):
     os.umask(0o022)
     if argv[1:] == ["hotspot"]:
         return Hotspot(log=lambda t: print(t, flush=True)).loop()
-    if argv[1:] == ["hotspot-setup"]:
+    if argv[1:] in (["hotspot-setup"], ["phone-setup"]):
+        path, text = (HOT_FILE, hotspot_file) if argv[1] == "hotspot-setup" else (PHONE_FILE, phone_file)
         try:
-            hotspot_setup(sys.stdin.buffer.read(256).decode("utf-8", "replace").rstrip("\r\n"))
+            store(path, text(sys.stdin.buffer.read(256).decode("utf-8", "replace").rstrip("\r\n")))
         except No as e:
             print("Not stored: " + str(e))
             return 1

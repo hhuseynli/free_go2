@@ -326,6 +326,10 @@ class HelperTest(unittest.TestCase):
         self.assertNotIn(("nmcli", "connection", "delete", "uuid", U[1]), self.args)         # a stored one stays stored
         self.assertEqual(self.on, U[0])
 
+    def test_the_phone_network_never_gets_a_higher_place(self):
+        self.assertTrue(H.keep(H.PHONE, False))
+        self.assertFalse([q for q in self.args if "modify" in q])
+
     def test_tries_to_go_back_more_than_once(self):
         self.up.update({U[5]: 3, U[0]: 3})
         self.on = U[0]
@@ -691,6 +695,15 @@ class HotspotTest(unittest.TestCase):
             self.assertIn(q + "\n", t)
         for bad in ("short", "x" * 64, "a\nb=c12345", "şifrəşifrə"):
             self.assertRaises(H.No, H.hotspot_file, bad)
+
+    def test_the_phone_network_is_the_last_choice(self):
+        t = H.phone_file(SECRET)
+        self.assertNotIn(SECRET, t)
+        for q in ("id=neo phone", "uuid=" + H.PHONE, "autoconnect=true", "autoconnect-priority=-50", "mode=infrastructure", "ssid=" + "".join("%d;" % b for b in b"NEO-SETUP"), "method=auto"):
+            self.assertIn(q + "\n", t)
+        self.assertEqual(re.findall(r"^\[.*", t, re.M), ["[connection]", "[wifi]", "[wifi-security]", "[ipv4]", "[ipv6]"])
+        for bad in ("", "short"):
+            self.assertRaises(H.No, H.phone_file, bad)
 
     def test_the_page(self):
         with tempfile.TemporaryDirectory() as d:

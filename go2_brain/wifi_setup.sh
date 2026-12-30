@@ -2,6 +2,7 @@
 # Once, on Neo: lets the app change his Wi-Fi network. Please read it first, it is short.
 #   sudo ./wifi_setup.sh        installs it
 #   sudo ./wifi_setup.sh hotspot   the same, and asks for a new password for his own network
+#   sudo ./wifi_setup.sh phone     stores NEO-SETUP: open a hotspot with this name and password on a phone, and he joins it when he knows no other network here
 #   sudo ./wifi_setup.sh undo   takes it away again (networks that were added stay stored)
 #
 # It puts two files on the robot:
@@ -18,8 +19,8 @@ hot=/etc/NetworkManager/system-connections/neo-hotspot.nmconnection
 [ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo ./wifi_setup.sh"; exit 1; }
 if [ "${1:-}" = undo ]; then
     systemctl disable --now neo-hotspot 2>/dev/null || true
-    rm -f "$unit" "$hot" "$rule" "$tool"; systemctl daemon-reload; nmcli connection reload; echo "Taken away. The app can only look at the Wi-Fi now."; exit; fi
-[ $# = 0 ] || [ "$*" = hotspot ] || { echo "sudo ./wifi_setup.sh   or   sudo ./wifi_setup.sh hotspot   or   sudo ./wifi_setup.sh undo"; exit 1; }
+    rm -f "$unit" "$hot" /etc/NetworkManager/system-connections/neo-phone.nmconnection "$rule" "$tool"; systemctl daemon-reload; nmcli connection reload; echo "Taken away. The app can only look at the Wi-Fi now."; exit; fi
+[ $# = 0 ] || [ "$*" = hotspot ] || [ "$*" = phone ] || { echo "sudo ./wifi_setup.sh   or   sudo ./wifi_setup.sh hotspot   or   sudo ./wifi_setup.sh phone   or   sudo ./wifi_setup.sh undo"; exit 1; }
 user=${SUDO_USER:-}
 [[ "$user" =~ ^[a-z_][a-z0-9_-]*$ ]] && [ "$user" != root ] || { echo "Run it with sudo as the user that runs Neo (unitree)"; exit 1; }
 cd "$(dirname "$0")"
@@ -30,6 +31,16 @@ install -o root -g root -m 0755 wifi_helper.py "$tool"
 install -o root -g root -m 0440 "$new" "$rule"
 sync                                                  # switched off right after this, both files were empty once (2026-12-29)
 [ -s "$tool" ] && [ -s "$rule" ] && "$tool" check >/dev/null && echo "Done. $user may change the Wi-Fi network of wlan0 now. Undo: sudo ./wifi_setup.sh undo"
+if [ "${1:-}" = phone ]; then
+    [ -t 0 ] || { echo "Nobody can type a password here"; exit 1; }
+    while :; do
+        read -rsp "Choose a password for NEO-SETUP (8 to 63 letters, nothing shows): " a; echo
+        read -rsp "Once more: " b; echo
+        [ "$a" = "$b" ] || { echo "Not the same"; continue; }
+        printf '%s' "$a" | "$tool" phone-setup && break
+    done
+    sync; echo "NEO-SETUP is stored. Give your phone's hotspot exactly this name and this password."; exit 0
+fi
 # his own network. Not with the MediaTek adapter he has (mt76x2u, kernel 5.10.104-tegra): the whole Jetson freezes in the second a phone joins, until
 # the watchdog starts it again. Measured twice on 2026-12-30, the second time with disable_usb_sg=1. Opening and closing it alone is harmless
 drv=$(basename "$(readlink -f /sys/class/net/wlan0/device/driver 2>/dev/null)")
