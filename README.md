@@ -272,6 +272,7 @@ Without an object model (`models/objects.engine`) only tables and chairs on four
 - His own network: in no Wi-Fi for a minute, he opens `NEO-ROBOT` (always the same name, password and address). Join it with a phone, open http://10.42.0.1:8080 and
   choose a network under Wi-Fi. He looks for networks he knows every 3 minutes, but not while a phone is in it. A service of its own (`neo-hotspot`), so it works without
   Neo's program. `sudo ./wifi_setup.sh` sets it up and asks for the password; `sudo ./wifi_setup.sh hotspot` changes it. Not in his own network: internet, card dispenser.
+  **Off with the present adapter** (MediaTek mt76x2u): the Jetson freezes when a phone joins (measured twice, 2026-12-30). The setup refuses it there.
 - Wi-Fi page (More, Wi-Fi): networks of Neo and of the card dispenser. Looking works at once; changing Neo's network needs `sudo ./wifi_setup.sh` once on the robot
   (undo: `sudo ./wifi_setup.sh undo`). It gives his user four fixed commands of a small root helper (`wifi_helper.py`), for wlan0 only. A new network gets 25 s to work, else he
   goes back by himself, also when `wander.py` died. His address changes with the network: the app shows where to find him, and phones with alerts are told.

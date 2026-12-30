@@ -131,3 +131,14 @@ Looks like an emergency stop from outside. Cause open; the series was stopped. A
 **Does the charger slip?** (owner's hint.) It stands loose on foam mats and the tag is fixed to its frame, so he follows it when it moves. Distance from the tag to the wall corner on its left, both seen at the same moment, error about 2 to 3 cm:
 a1 39, a2 34, a3 35, a4 27 cm; moved by the owner; b0 69, c1 66, c2 68, c3 68, c4 67, c5 67, c6 63 cm. So probably yes, towards the corner, a few cm at a time: the 10 cm of a1 to a4 can be his own work, not only the plugging in.
 Aiming at the tag does not help against the pad moving away until the corner is in his way. That needs something against slipping under it.
+
+## 2026-12-30: his own Wi-Fi network (second Go2, adapter MediaTek mt76x2u, kernel 5.10.104-tegra)
+
+| Test | Result |
+|---|---|
+| Opens by itself without a known network | yes, 1 of 1 |
+| Open and close without a phone | 4 of 4 opened, 3 of 3 closed |
+| A phone joins | **FAIL 0 of 2**: the Jetson freezes in the same second (cable silent too), the watchdog (BCCPLEXWDT) restarts it |
+| The same with disable_usb_sg=1 | the second of the two: no help |
+
+Switched off, and wifi_setup.sh refuses it with this adapter.

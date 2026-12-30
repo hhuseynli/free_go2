@@ -719,6 +719,12 @@ class SetupTest(unittest.TestCase):
             rule = re.search(r'^echo "\$user (.*)" > "\$new"', f.read(), re.M).group(1)
         self.assertEqual(rule, "ALL=(root) NOPASSWD: NOLOG_INPUT: NOLOG_OUTPUT: $tool check, $tool scan, $tool use, $tool join")
 
+    def test_no_hotspot_with_the_adapter_that_freezes_him(self):
+        with open(os.path.join(wander.HERE, "wifi_setup.sh")) as f:
+            s = f.read()
+        self.assertLess(s.index('= mt76x2u ]'), s.index("hotspot-setup"))
+        self.assertLess(s.index('= mt76x2u ]'), s.index("systemctl enable"))
+
 
 if __name__ == "__main__":
     unittest.main()

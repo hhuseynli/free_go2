@@ -30,7 +30,13 @@ install -o root -g root -m 0755 wifi_helper.py "$tool"
 install -o root -g root -m 0440 "$new" "$rule"
 sync                                                  # switched off right after this, both files were empty once (2026-12-29)
 [ -s "$tool" ] && [ -s "$rule" ] && "$tool" check >/dev/null && echo "Done. $user may change the Wi-Fi network of wlan0 now. Undo: sudo ./wifi_setup.sh undo"
-# his own network
+# his own network. Not with the MediaTek adapter he has (mt76x2u, kernel 5.10.104-tegra): the whole Jetson freezes in the second a phone joins, until
+# the watchdog starts it again. Measured twice on 2026-12-30, the second time with disable_usb_sg=1. Opening and closing it alone is harmless
+drv=$(basename "$(readlink -f /sys/class/net/wlan0/device/driver 2>/dev/null)")
+if [ "$drv" = mt76x2u ]; then
+    systemctl disable --now neo-hotspot 2>/dev/null || true; sync
+    echo "His own network NEO-ROBOT stays off: with this Wi-Fi adapter the robot freezes when a phone joins it"; exit 0
+fi
 if [ ! -s "$hot" ] || [ "${1:-}" = hotspot ]; then
     [ -t 0 ] || { echo "His own network: not set up, nobody can type a password here"; exit 0; }
     command -v dnsmasq >/dev/null || { echo "His own network: not set up, dnsmasq is missing (sudo apt install dnsmasq-base)"; exit 1; }
