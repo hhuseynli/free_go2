@@ -6,6 +6,10 @@
     neo-wifi use        goes to a stored network.  stdin: {"uuid": "..."}
     neo-wifi join       goes to a new network.     stdin: {"ssid": "<hex>", "password": "...", "hidden": false}
 
+Two more words are for root alone, the app cannot use them:
+    neo-wifi hotspot         the service neo-hotspot: his own network, whenever he is in no other one (class Hotspot)
+    neo-wifi hotspot-setup   stores its password.  stdin: the password
+
 No other words and nothing else on the command line: names and passwords come in through stdin, so nobody sees them in "ps".
 
 use and join answer at once and go on in a process of their own, that nobody but root can stop. It gives the new network LIMIT seconds to
@@ -34,6 +38,12 @@ TRIAL = "/run/NetworkManager/system-connections/neo-wifi-trial.nmconnection"
 DISK = "/etc/NetworkManager/system-connections/"
 MARK = "app "               # names of the networks added here begin with this
 WIFI = "802-11-wireless"
+HOT = "6e656f00-0000-4000-8000-000000000001"      # his own network: the same name, password and address on every start. wifi.py knows this number too
+HOT_NAME, HOT_IP = "NEO-ROBOT", "10.42.0.1"
+HOT_FILE = DISK + "neo-hotspot.nmconnection"
+SEEN = RUN + "/seen.txt"    # the networks he saw before he opened it: with one radio he cannot look around meanwhile
+ALONE = 60.0                # s without a network, then he opens his own. After a start the adapter alone needs 50
+AGAIN = 180.0               # s: so often he looks for a network he knows, while no phone is in his own
 UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
 
@@ -177,6 +187,8 @@ def twins(u, ssid):
 def change(u, new, name, job):
     """In its own process. Whatever goes wrong in here, he ends on the old network."""
     old, why = active(), "failed"
+    if old == HOT:
+        old = None                                             # nothing to go back to: the service opens it again
     prev = {"uuid": old, "ssid": ""}
     try:
         if old:
@@ -250,8 +262,131 @@ def start(word, ask):
         os._exit(0)
 
 
+def phones():
+    """Is a phone in his own network?"""
+    code, out, _ = run("iw", "dev", DEV, "station", "dump")
+    if code == 0:
+        return "Station " in out
+    return bool(re.search(r"REACHABLE|DELAY|PROBE", run("ip", "neigh", "show", "dev", DEV)[1]))
+
+
+def known(text):
+    """Stored networks he may join by himself and that are in the air now, best first. text: nmcli's list"""
+    air = {}
+    for q in text.splitlines():
+        c = [re.sub(r"\\(.)", r"\1", x) for x in re.findall(r"(?:^|:)((?:\\.|[^:\\])*)", q)]
+        if len(c) == 5 and re.fullmatch(r"([0-9A-Fa-f]{2}){1,32}", c[1]) and c[2].isdigit():
+            n = bytes.fromhex(c[1]).decode("utf-8", "replace")
+            air[n] = max(air.get(n, 0), int(c[2]))
+    l = []
+    for u, typ, auto, prio in (r for r in rows("UUID,TYPE,AUTOCONNECT,AUTOCONNECT-PRIORITY") if len(r) == 4):
+        if typ == WIFI and auto == "yes" and u != HOT:
+            try:
+                n = profile(u).get("802-11-wireless.ssid", "")
+            except No:
+                continue
+            if n in air:
+                l.append((int(prio) if re.fullmatch(r"-?\d+", prio) else 0, air[n], u))
+    return [u for _, _, u in sorted(l, reverse=True)]
+
+
+class Hotspot:
+    """The service. He is in no network for ALONE seconds: he opens his own, so that a phone can reach the app and choose one. Nothing here
+    needs Neo's program. While a phone is in it he stays; else he looks every AGAIN seconds whether a network he knows is back."""
+
+    def __init__(self, clock=time.monotonic, sleep=time.sleep, log=print):
+        self.clock, self.sleep, self.log = clock, sleep, log
+        self.gone, self.looked, self.mine = None, clock(), False      # mine: his own network was on at the last look
+
+    def tick(self):
+        t, u = self.clock(), active()
+        if u == HOT:
+            self.gone, self.mine = None, True
+            if phones():
+                self.looked = t
+            elif t - self.looked >= AGAIN:
+                self.look()
+            return
+        if u:
+            self.mine = False
+            if addresses()[0] is not None:
+                self.gone = None
+                return
+        if self.gone is None:
+            self.gone = t
+        if self.mine or t - self.gone >= ALONE:               # mine: the app tried a network and it did not work. Open again at once
+            self.look()
+
+    def look(self):
+        """A network he knows, else his own."""
+        if active() == HOT:
+            run("nmcli", "connection", "down", "uuid", HOT)
+        run("nmcli", "device", "wifi", "rescan", "ifname", DEV)
+        self.sleep(5.0)
+        text = run("nmcli", "-t", "-f", "IN-USE,SSID-HEX,SIGNAL,FREQ,SECURITY", "device", "wifi", "list", "ifname", DEV, "--rescan", "no")[1]
+        if text.strip():
+            with open(SEEN + ".new", "w") as f:
+                f.write(text)
+            os.chmod(SEEN + ".new", 0o644)
+            os.replace(SEEN + ".new", SEEN)
+        self.mine, self.gone = False, None
+        for u in known(text)[:3]:
+            if connect(u) is None:
+                self.log("in a network he knows again")
+                return
+        ok = run("nmcli", "--wait", str(LIMIT), "connection", "up", "uuid", HOT, "ifname", DEV, wait=LIMIT + 5)[0] == 0
+        self.log("no network: his own one is " + ("on" if ok else "NOT on"))
+        self.mine, self.looked = ok, self.clock()
+
+    def loop(self):
+        os.makedirs(RUN, 0o755, exist_ok=True)
+        os.chmod(RUN, 0o755)
+        while True:
+            lock = os.open(RUN + "/lock", os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.tick()
+            except BlockingIOError:                            # the app is changing his network right now
+                self.gone = None
+            except Exception as e:  # noqa: BLE001  it must never end
+                self.log("error: " + type(e).__name__)
+            finally:
+                os.close(lock)
+            self.sleep(3.0)
+
+
+def hotspot_file(password):
+    if not (8 <= len(password) <= 63 and all(" " <= c <= "~" for c in password)):
+        raise No("bad password")
+    key = hashlib.pbkdf2_hmac("sha1", password.encode(), HOT_NAME.encode(), 4096, 32).hex()
+    return ("[connection]\nid=neo hotspot\nuuid=%s\ntype=wifi\ninterface-name=%s\nautoconnect=false\n\n[wifi]\nmode=ap\nband=bg\nchannel=6\nssid=%s\n\n"
+            "[wifi-security]\nkey-mgmt=wpa-psk\nproto=rsn;\npairwise=ccmp;\ngroup=ccmp;\npsk=%s\n\n[ipv4]\nmethod=shared\naddress1=%s/24\n\n[ipv6]\nmethod=ignore\n"
+            % (HOT, DEV, HOT_NAME, key, HOT_IP))
+
+
+def hotspot_setup(password):
+    text = hotspot_file(password)
+    if os.path.exists(HOT_FILE):
+        os.remove(HOT_FILE)
+    with os.fdopen(os.open(HOT_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    if run("nmcli", "connection", "load", HOT_FILE)[0]:
+        raise No("failed")
+
+
 def main(argv):
     os.umask(0o022)
+    if argv[1:] == ["hotspot"]:
+        return Hotspot(log=lambda t: print(t, flush=True)).loop()
+    if argv[1:] == ["hotspot-setup"]:
+        try:
+            hotspot_setup(sys.stdin.buffer.read(256).decode("utf-8", "replace").rstrip("\r\n"))
+        except No as e:
+            print("Not stored: " + str(e))
+            return 1
+        return 0
     if len(argv) != 2 or argv[1] not in ("check", "scan", "use", "join"):
         print(json.dumps({"ok": False, "error": "refused"}))
         return 2

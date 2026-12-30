@@ -570,6 +570,149 @@ class RobotTest(Base):
         self.assertEqual(len(self.ctl.alerts.list()), 2)
 
 
+class HotspotTest(unittest.TestCase):
+    """His own network: when it opens, when it closes, and that the app works from inside it."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        for k, v in (("RUN", d.name), ("STATE", d.name + "/state.json"), ("TRIAL", d.name + "/nm/trial"), ("SEEN", d.name + "/seen.txt"), ("run", self.nm)):
+            p = patch.object(H, k, v)
+            p.start()
+            self.addCleanup(p.stop)
+        self.t, self.on, self.phone, self.log, self.ups = 0.0, None, False, [], []
+        self.air, self.fails = {"NEO": 60, "Other": 90}, set()
+        self.stored = {U[1]: ("NEO", "yes", "0"), U[2]: ("HUAWEI", "yes", "5"), U[3]: ("OFF", "no", "9"), H.HOT: (H.HOT_NAME, "no", "0")}
+        p = patch.object(H, "time", SimpleNamespace(monotonic=lambda: self.t, sleep=self.sleep))
+        p.start()
+        self.addCleanup(p.stop)
+        self.h = H.Hotspot(lambda: self.t, self.sleep, self.log.append)
+
+    def sleep(self, s):
+        self.t += s
+
+    def nm(self, *a, wait=10.0):
+        s = " ".join(a)
+        if a[0] == "iw":
+            return 0, "Station aa:bb (on wlan0)" if self.phone else "", ""
+        if a[0] == "ip":
+            return 0, "2: eth0    inet 192.168.123.18/24 x" + ("\n3: wlan0    inet 10.0.0.7/24 x" if self.on else ""), ""
+        if " up " in s:
+            u = a[a.index("uuid") + 1]
+            self.ups.append(u)
+            self.t += 2
+            if u in self.fails or u != H.HOT and self.stored[u][0] not in self.air:
+                return 4, "", ""
+            self.on = u
+        elif " down " in s:
+            self.on = None
+        elif "--active" in a:
+            return 0, "%s:802-11-wireless:wlan0" % self.on if self.on else "", ""
+        elif "SSID-HEX" in s:
+            self.assertIsNone(self.on)                                  # he cannot look around while his own is on
+            return 0, "\n".join(" :%s:%d:2412 MHz:WPA2" % (n.encode().hex().upper(), q) for n, q in self.air.items()), ""
+        elif "UUID,TYPE,AUTOCONNECT,AUTOCONNECT-PRIORITY" in a:
+            return 0, "\n".join("%s:802-11-wireless:%s:%s" % ((u,) + q[1:]) for u, q in self.stored.items()), ""
+        elif "show" in a and a[-1] in self.stored:
+            return 0, "connection.uuid:%s\nconnection.type:802-11-wireless\nconnection.interface-name:wlan0\n802-11-wireless.mode:%s\n802-11-wireless.ssid:%s" % (
+                a[-1], "ap" if a[-1] == H.HOT else "infrastructure", self.stored[a[-1]][0]), ""
+        return 0, "", ""
+
+    def wait(self, s):
+        end = self.t + s
+        while self.t < end:
+            self.h.tick()
+            self.t += 3
+
+    def test_opens_only_after_a_minute_without_a_network(self):
+        self.air = {"Other": 90}
+        self.wait(H.ALONE - 10)
+        self.assertIsNone(self.on)
+        self.wait(25)
+        self.assertEqual((self.on, self.ups), (H.HOT, [H.HOT]))
+        with open(H.SEEN) as f:
+            self.assertEqual([n["ssid"] for n in wifi.networks(f.read())], ["Other"])
+
+    def test_never_while_he_is_in_a_network(self):
+        self.on = U[1]
+        self.wait(1000)
+        self.assertEqual((self.on, self.ups), (U[1], []))
+
+    def test_takes_a_known_network_first(self):
+        self.wait(H.ALONE + 20)
+        self.assertEqual(self.on, U[1])                                 # never OFF (not by himself), never Other (unknown)
+        self.assertNotIn(H.HOT, self.ups)
+
+    def test_goes_back_when_the_network_returns_but_not_under_a_phone(self):
+        self.air = {}
+        self.wait(H.ALONE + 20)
+        self.assertEqual(self.on, H.HOT)
+        self.air, self.phone = {"HUAWEI": 50}, True
+        self.wait(1000)
+        self.assertEqual(self.on, H.HOT)
+        self.phone = False
+        self.wait(H.AGAIN + 30)
+        self.assertEqual(self.on, U[2])
+
+    def test_known_network_that_does_not_work(self):
+        self.fails = {U[1]}
+        self.wait(H.ALONE + 20)
+        self.assertEqual((self.on, self.ups), (H.HOT, [U[1], H.HOT]))
+
+    def test_wrong_password_from_inside_opens_it_again_at_once(self):
+        self.air = {}
+        self.wait(H.ALONE + 20)
+        self.stored[U[5]], self.fails = ("NEW", "no", "0"), {U[5]}
+        with patch.object(H, "drop", lambda u: setattr(self, "on", None)):
+            H.change(U[5], True, "NEW", 1)
+        with open(H.STATE) as f:
+            s = json.load(f)
+        self.assertEqual((s["state"], s["prev"]["uuid"], self.on), ("failed", None, None))
+        self.wait(1)
+        self.assertEqual(self.on, H.HOT)
+
+    def test_join_from_inside(self):
+        self.air = {}
+        self.wait(H.ALONE + 20)
+        self.stored[U[5]], self.air = ("NEW", "no", "0"), {"NEW": 70}
+        H.change(U[5], True, "NEW", 1)
+        with open(H.STATE) as f:
+            self.assertEqual(json.load(f)["state"], "ok")
+        self.wait(400)
+        self.assertEqual(self.on, U[5])
+
+    def test_the_app_cannot_choose_or_change_it(self):
+        self.assertRaises(H.No, H.profile, H.HOT)
+
+    def test_the_file(self):
+        t = H.hotspot_file(SECRET)
+        self.assertNotIn(SECRET, t)
+        for q in ("mode=ap", "autoconnect=false", "method=shared", "address1=10.42.0.1/24", "ssid=NEO-ROBOT", "uuid=" + wifi.HOT):
+            self.assertIn(q + "\n", t)
+        for bad in ("short", "x" * 64, "a\nb=c12345", "şifrəşifrə"):
+            self.assertRaises(H.No, H.hotspot_file, bad)
+
+    def test_the_page(self):
+        with tempfile.TemporaryDirectory() as d:
+            nm = FakeNM(d)
+            seen = os.path.join(d, "seen.txt")
+            with open(seen, "w") as f:
+                f.write(" :%s:70:2412 MHz:WPA2\n" % b"HUAWEI".hex().upper())
+
+            def run(args, data=None, wait=10.0):
+                a = " ".join(args)
+                if "UUID,TYPE,DEVICE,TIMESTAMP" in a:
+                    return 0, "%s:802-11-wireless:wlan0:9\n%s:802-11-wireless::5" % (wifi.HOT, U[0])
+                if args[-1] == wifi.HOT:
+                    return 0, H.HOT_NAME + "\n" if "-g" in args else "connection.interface-name:wlan0\n802-11-wireless.mode:ap\n802-11-wireless.ssid:NEO-ROBOT\n"
+                return nm.run(args, data, wait)
+            w = wifi.Wifi(lambda *a: None, run=run, helper=__file__, state=nm.state, last=os.path.join(d, "l"), clock=nm.clock, sleep=nm.sleep, seen=seen)
+            w.read()
+            v = w.view()
+        self.assertEqual((v["hotspot"], v["now"], [q["ssid"] for q in v["saved"]], [q["ssid"] for q in v["networks"]]), ("NEO-ROBOT", None, ["HUAWEI"], ["HUAWEI"]))
+        self.assertIsNone(w.join(b"HUAWEI".hex(), "password1"))
+
+
 class SetupTest(unittest.TestCase):
     def test_the_right_is_four_words_and_nothing_else(self):
         with open(os.path.join(wander.HERE, "wifi_setup.sh")) as f:

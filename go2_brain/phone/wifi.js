@@ -24,7 +24,7 @@ const DISP = { password: "The dispenser does not take this password", name: "The
 function outcome(j) {
   if (j.state === "ok") return "He is in " + j.ssid + " now" + (j.take ? ", and the card dispenser was sent there too" : "");
   const [a, b] = j.why.split(":");
-  if (a !== "disp") return "Changing to " + j.ssid + " did not work. " + (WHY[a] || "He could not join it") + ". " + (net.now ? "He is in " + net.now.ssid : "He is in no network");
+  if (a !== "disp") return "Changing to " + j.ssid + " did not work. " + (WHY[a] || "He could not join it") + ". " + (net.now ? "He is in " + net.now.ssid : net.hotspot ? "His own network is open again" : "He is in no network");
   return b === "alone" ? "He is in " + j.ssid + ", but he could not go back for the card dispenser. It is still in the old network"
     : b === "ahead" ? "The card dispenser went to " + j.ssid + ", but Neo could not follow. Try to send him there again" : "Neo and the dispenser stay where they are. " + (DISP[b] || "The dispenser could not join") + ". " + j.ssid + " is saved on Neo";
 }
@@ -38,7 +38,7 @@ function drawWifi() {
   if (!going && following && (!following.t || performance.now() - following.t > 3000)) following = null;
   if (dispWait && !sending) dispWait = false;
   // Neo
-  text($("wlNow"), now ? now.ssid : "No network"); text($("wlSub"), now ? [now.signal != null && bars(now.signal), now.ip].filter(Boolean).join(", ") : "");
+  text($("wlNow"), now ? now.ssid : n.hotspot || "No network"); text($("wlSub"), !now && n.hotspot ? "His own network, without internet. Choose one below. The list is from before he opened it" : now ? [now.signal != null && bars(now.signal), now.ip].filter(Boolean).join(", ") : "");
   wlSee("wlNeed", !n.right);
   text($("wlInfo"), job && !going ? outcome(job) : ""); $("wlInfo").classList.toggle("bad", !!(job && job.state !== "ok"));
   const known = new Set(n.saved.map(q => q.ssid)), back = n.saved.find(q => q.uuid === n.prev);

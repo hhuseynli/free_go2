@@ -21,6 +21,8 @@ import time
 DEV = "wlan0"
 HELPER = "/usr/local/sbin/neo-wifi"
 STATE = "/run/neo-wifi/state.json"
+HOT = "6e656f00-0000-4000-8000-000000000001"               # his own network, see Hotspot in wifi_helper.py
+SEEN = "/run/neo-wifi/seen.txt"                            # what he saw before he opened it
 LAST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wifi_last.json")        # his last address in each network
 LOOK = 8.0                 # s: the page asked not longer ago than this
 EVERY = 2.0                # s between two looks
@@ -76,10 +78,11 @@ def networks(text):
 
 
 class Wifi:
-    def __init__(self, log=print, disp=None, done=None, port=8080, run=run, helper=HELPER, state=STATE, last=LAST, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, log=print, disp=None, done=None, port=8080, run=run, helper=HELPER, state=STATE, last=LAST, clock=time.monotonic, sleep=time.sleep, seen=SEEN):
         self.log, self.disp, self.done, self.port = log, disp, done, port
         self.run, self.helper, self.state, self.last_file, self.clock, self.sleep = run, helper, state, last, clock, sleep
         self.lock, self.wake = threading.Lock(), threading.Event()
+        self.seen, self.hotspot = seen, ""                  # hotspot: name of his own network while it is on
         self.look_t, self.read_t, self.right, self.right_t = -1e9, -1e9, False, -1e9
         self.now, self.saved, self.nets, self.names, self.names_t = None, [], [], {}, -1e9
         self.want_scan = self.scanning = False
@@ -116,7 +119,7 @@ class Wifi:
             known = {q["uuid"] for q in self.saved}
             return {"right": self.right, "now": self.now, "saved": self.saved, "networks": self.nets, "scanning": self.want_scan or self.scanning, "job": j,
                     "prev": prev.get("uuid") if prev.get("uuid") in known and prev.get("uuid") != (self.now or {}).get("uuid") else None,
-                    "port": self.port, "name": self._name()}
+                    "hotspot": self.hotspot, "port": self.port, "name": self._name()}
 
     def scan(self):
         if not self.right:
@@ -216,6 +219,14 @@ class Wifi:
         if {r[0] for r in conns} != set(self.names) or t - self.names_t > 60.0:
             self.names, self.names_t = {r[0]: self._setting(r[0]) for r in conns}, t
         nets = networks(self.run(["nmcli", "-t", "-f", "IN-USE,SSID-HEX,SIGNAL,FREQ,SECURITY", "device", "wifi", "list", "ifname", DEV, "--rescan", "no"])[1])
+        hot = ""
+        if any(r[0] == HOT and r[2] == DEV for r in conns):
+            hot = self.run(["nmcli", "-g", "802-11-wireless.ssid", "connection", "show", "uuid", HOT])[1].strip() or "?"
+            try:
+                with open(self.seen) as f:
+                    nets = networks(f.read())
+            except OSError:
+                nets = []
         now, saved, had = None, [], set()
         conns.sort(key=lambda r: (r[2] != DEV, -int(r[3]) if r[3].isdigit() else 0))       # the present one, then the last used
         for uuid, _, dev, _ in conns:
@@ -231,7 +242,7 @@ class Wifi:
             near = next((n for n in nets if n["ssid"] == ssid), None)
             saved.append({"uuid": uuid, "ssid": ssid, "last": self.last.get(uuid, ""), "signal": near["signal"] if near else None})
         with self.lock:
-            self.now, self.saved, self.nets = now, saved, nets
+            self.now, self.saved, self.nets, self.hotspot = now, saved, nets, hot
         self.read_t = self.clock()
 
     def _remember(self, uuid, ip):

@@ -516,6 +516,8 @@ Changing to {} did not work. | {} şəbəkəsinə keçmək alınmadı.
 He could not join it | Qoşula bilmədi
 He is in {} | Bu şəbəkədədir: {}
 He is in no network | Heç bir şəbəkədə deyil
+His own network is open again | Öz şəbəkəsi yenidən açıqdır
+His own network, without internet. Choose one below. The list is from before he opened it | Öz şəbəkəsi, internetsiz. Aşağıdan birini seçin. Siyahı onu açmazdan əvvəlkidir
 He is in {}, but he could not go back for the card dispenser. | Bu şəbəkədədir: {}, amma kart aparatı üçün geri qayıda bilmədi.
 It is still in the old network | O hələ köhnə şəbəkədədir
 The card dispenser went to {}, but Neo could not follow. | Kart aparatı {} şəbəkəsinə keçdi, amma Neo arxasınca gedə bilmədi.
