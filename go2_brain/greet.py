@@ -58,7 +58,8 @@ class Greet:
     """turn -> look (-> card (-> intro)) -> wiggle -> level -> done.
     step() returns (command, body pose or None, event or None). Events: "hi", "decide", "card", "intro", "happy", "sorry".
     After "decide" the caller sets want_card and want_intro: by then it knows who it is."""
-    TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 1.5, 3.5, 40.0, 25.0, 2.0
+    TURN_S, LOOK_S, WHO_S, CARD_S, INTRO_S, WIGGLE_S = 8.0, 2.6, 3.5, 40.0, 25.0, 2.0      # LOOK_S: "Men Neoyam, meni sigalla" takes 2.3 s
+    PET_S, PET_M = 8.0, 1.5  # he asked to be stroked: stands still while somebody is this close, this long at most
     TURN = 0.5
 
     def __init__(self, now, why, want_card=False, camera_up=0.0):
@@ -66,7 +67,7 @@ class Greet:
         self.why, self.want_card, self.want_intro, self.name = why, want_card, False, None
         self.phase, self.since, self.began = "turn", now, now
         self.info = "Hello there"
-        self.asked = False
+        self.asked, self.close_t = False, -1e9
 
     def active(self):
         return self.phase != "done"
@@ -78,6 +79,8 @@ class Greet:
         """person: (angle, distance) or None. who: "wait" while the face is being recognised, else None.
         card: None while the dispenser works, then True (given) or False. talking: a sound is playing."""
         t = now - self.since
+        if person is not None and person[1] is not None and person[1] < self.PET_M:
+            self.close_t = now
         if self.phase == "turn":
             if person is None or abs(person[0]) < math.radians(12) or t > self.TURN_S:
                 self._go("look", now)
@@ -118,6 +121,6 @@ class Greet:
                 return "stop", (0.18 * math.copysign(1.0, math.sin(2 * math.pi * 1.5 * t + 0.01)), self.lean / 2, 0.0), None
             self._go("level", now)
             return "stop", (0.0, 0.0, 0.0), None
-        if self.phase == "level" and t > 0.8:
+        if self.phase == "level" and t > 0.8 and (t > self.PET_S or now - self.close_t > 1.0):
             self.phase = "done"
         return "stop", None, None

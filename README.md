@@ -155,10 +155,14 @@ cd ~/free_go2/go2_brain
 
 - The introduction is `intro*.wav` in `sounds/` (about 15 s, at most 25 s). It plays after the card was taken.
 - Nobody gets two cards: strangers are told apart by the colours they wear, for 20 minutes, in memory only.
-- Faces: `faces.py --get-models`, then `--enroll NAME --consent`. Only with written consent. Stored in `go2_brain/faces/` on the Jetson, not in git.
+- After a greeting he stands still up to 8 s while somebody is within 1.5 m, so that people can stroke him (`PET_S` in `greet.py`).
+- Faces: YOLO (the pose model that finds people) finds eyes and nose, SFace says who it is; works with the Jetson's OpenCV 4.1. On public pictures (LFW)
+  as exact as OpenCV's own face finder: 99.4 %. `faces.py --get-models`, then `--enroll NAME --consent`. Only with written consent. Stored in `go2_brain/faces/` on the Jetson, not in git.
 
 ## Speaking to Neo
 
+- In the app: More, "People he knows": add (only with written consent, wandering off), edit name and note, remove. Names and face numbers stay in
+  `faces/people.json` on the Jetson; the app gets names and notes only. There is no login: whoever is on the Wi-Fi can see and change the list.
 - Hold to talk in the app (needs HTTPS): the phone sends the recording to `/api/talk`; the name "Neo" is not needed there.
 - A microphone on the robot: `./run_ears.sh --mic plughw:2,0`. Here the name is needed. It does not listen while Neo itself makes a sound.
 - Both use the same speech-to-text on the robot (see above), so they work without internet.

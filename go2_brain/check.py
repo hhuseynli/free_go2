@@ -35,7 +35,7 @@ def main():
     say(os.path.exists(p("models", "yolov8n-pose.engine")), "pose model", "without it Neo sees no people", True)
     names = any(os.path.exists(p("models", "yolov8n" + e)) for e in (".engine", ".onnx"))
     say(names, "object model", "" if names else "the app shows shapes without names: README, The phone app")
-    faces_ok = all(os.path.exists(p("models", n)) for n in ("face_detection_yunet_2023mar.onnx", "face_recognition_sface_2021dec.onnx"))
+    faces_ok = os.path.exists(p("models", "face_recognition_sface_2021dec.onnx"))
     say(faces_ok, "face models", "" if faces_ok else "python3 faces.py --get-models")
     try:
         import faces
