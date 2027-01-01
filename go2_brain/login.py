@@ -21,6 +21,7 @@ FILE = os.path.join(HERE, "login.json")
 COOKIE = "neo_login"
 KEEP_S = 180 * 86400            # a phone stays logged in this long
 PHONES = 40                     # so many at once, the oldest goes first
+FAR = "internet "               # before the address of somebody who came through the tunnel
 LEAST, MOST = 8, 128            # letters in a password
 TRIES, ALL_TRIES, WAIT_S = 5, 30, 60.0      # wrong ones in WAIT_S: from one address / from all of them
 
@@ -82,7 +83,8 @@ class Login:
         with self.slow:
             now = self.clock()
             self.wrong = [w for w in self.wrong if 0 <= now - w[0] < WAIT_S]
-            if len(self.wrong) >= ALL_TRIES or sum(w[1] == who for w in self.wrong) >= TRIES:
+            mine = [w for w in self.wrong if w[1].startswith(FAR) == who.startswith(FAR)]      # strangers on the internet do not lock out his own Wi-Fi
+            if len(mine) >= ALL_TRIES or sum(w[1] == who for w in mine) >= TRIES:
                 return "Too many wrong passwords. Wait a minute"
             if hmac.compare_digest(_hash(password, base64.b64decode(self.d["salt"])), base64.b64decode(self.d["hash"])):
                 return None
@@ -97,9 +99,9 @@ class Login:
         self._save(d)
         return token
 
-    def ask(self, body, who, cookie=None):
+    def ask(self, body, who, cookie=None, far=False):
         """POST /api/login. {"password"}: log in, or choose it when there is none. {"password", "new"}: change it, all other phones are out.
-        {"out": true}: this phone logs out. -> (answer, new key of this phone / "" to forget it / None)"""
+        {"out": true}: this phone logs out. far: over the internet. -> (answer, new key of this phone / "" to forget it / None)"""
         def no(text):
             return {"ok": False, "error": text}, None
         if body.get("out"):
@@ -117,6 +119,8 @@ class Login:
             password.encode("utf-8"), (new or "").encode("utf-8")
         except UnicodeEncodeError:              # half a sign
             return no("Type the password")
+        if far and not self.is_set():           # else the first stranger who finds the address owns him
+            return no("Choose the password in his own Wi-Fi first")
         fresh = password if not self.is_set() else new
         if fresh is not None and not LEAST <= len(fresh) <= MOST:
             return no("Take at least %d letters or numbers" % LEAST)
@@ -143,8 +147,8 @@ class Login:
             return no("Neo could not store it. Is his disk full?")
 
 
-def cookie(token):
-    return "%s=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d" % (COOKIE, token, KEEP_S if token else 0)
+def cookie(token, secure=False):
+    return "%s=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d%s" % (COOKIE, token, KEEP_S if token else 0, "; Secure" if secure else "")
 
 
 if __name__ == "__main__":

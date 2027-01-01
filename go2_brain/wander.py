@@ -177,6 +177,7 @@ class Controller:
         self.guard = True
         self.joy = (0.0, 0.0, 0.0)
         self.joy_t = 0.0
+        self.shots = {w: Shots(lambda w=w: self.both_frames(w)) for w in (False, True)}
         self.joy_last, self.joy_stop = {}, -1e9      # page -> number of its newest command; when STOP was pressed
         self.heartbeat = 0.0
         self.busy_until = 0.0
@@ -3789,6 +3790,37 @@ PHONE = {              # the phone app: only these files are served
 MOST = {"/api/talk": 4_000_000, "/api/people": 12_200_000}       # bytes in one request: a recording; 6 pictures of 1.5 MB as base64
 
 
+class Shots:
+    """Single pictures. Through a tunnel a stream piles up on the way, and he would be driven by what was there seconds ago. The phone asks for the next
+    one when it has the last one, so it always gets the newest. The camera goes on while somebody asks."""
+    def __init__(self, frames, keep=3.0):
+        self.frames, self.keep, self.cond = frames, keep, threading.Condition()
+        self.jpeg, self.n, self.asked, self.on = None, 0, -1e9, False
+
+    def _run(self):
+        try:
+            for j in self.frames():
+                with self.cond:
+                    self.jpeg, self.n = j, self.n + 1
+                    self.cond.notify_all()
+                    if time.monotonic() - self.asked > self.keep:
+                        return
+        finally:
+            with self.cond:
+                self.on, self.jpeg = False, None                  # never an old one when somebody comes back
+
+    def newer(self, than, wait=1.5):
+        """-> (the newest picture after number than, its number), or (None, 0)"""
+        than = int(than) if str(than).isdigit() and len(str(than)) < 15 else -1
+        with self.cond:
+            self.asked = time.monotonic()
+            if not self.on:
+                self.on = True
+                threading.Thread(target=self._run, daemon=True, name="shots").start()
+            self.cond.wait_for(lambda: self.jpeg is not None and self.n != than, wait)
+            return (self.jpeg, self.n) if self.jpeg is not None and self.n != than else (None, 0)
+
+
 class TLSServer(ThreadingHTTPServer):
     """HTTPS. The handshake happens in the thread of that phone, so a slow one does not block the others."""
     context = None
@@ -3824,17 +3856,24 @@ def serve(ctl, port, tls=None):
         def log_message(self, *a):
             pass
 
+        def _far(self):
+            """Came through the tunnel (remote_setup.sh): from a program on Neo, but for somebody else. -> that address, or None"""
+            if self.client_address[0] != "127.0.0.1":
+                return None
+            if ((self.headers.get("Host") or "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost")
+                    and not any(k.lower().startswith(("x-forwarded", "forwarded", "cf-", "x-real-ip", "via")) for k in self.headers.keys())):
+                return None
+            return login.FAR + (self.headers.get("Cf-Connecting-Ip") or "?")[:45]      # Cloudflare writes this one itself
+
         def _inside(self):
             """Logged in, or a program on Neo himself (ears.py). ctl.login is None only in tests and simulations.
             A tunnel or proxy on Neo also comes from 127.0.0.1, with people from anywhere behind it: it brings their address or asks for another name."""
-            own = (self.client_address[0] == "127.0.0.1" and (self.headers.get("Host") or "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost")
-                   and not any(k.lower().startswith(("x-forwarded", "forwarded", "tailscale-", "cf-", "x-real-ip", "via")) for k in self.headers.keys()))
-            return ctl.login is None or own or ctl.login.inside(self.headers.get("Cookie"))
+            return ctl.login is None or self.client_address[0] == "127.0.0.1" and self._far() is None or ctl.login.inside(self.headers.get("Cookie"))
 
         def _send(self, code, ctype, data, cookie=None):
             self.send_response(code)
             if cookie is not None:
-                self.send_header("Set-Cookie", login.cookie(cookie))
+                self.send_header("Set-Cookie", login.cookie(cookie, self._far() is not None))
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -3865,7 +3904,7 @@ def serve(ctl, port, tls=None):
                 self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
             elif self.path == "/api/status?app=1":        # the phone, 4-5 times a second: without what only the old panel draws (76 of 80 KB)
                 d = ctl.api("/api/status", {})
-                d = dict(d, clk=time.monotonic(), status={k: v for k, v in (d.get("status") or {}).items() if k not in ("grid", "pts", "cpts")})
+                d = dict(d, clk=time.monotonic(), far=self._far() is not None, status={k: v for k, v in (d.get("status") or {}).items() if k not in ("grid", "pts", "cpts")})
                 self._send(200, "application/json", json.dumps(d).encode())
             elif self.path in ("/api/people", "/api/people?short=1"):              # names are not in the status, that everybody asks for all the time
                 self._send(200, "application/json", json.dumps(ctl.people(self.path.endswith("=1"))).encode())
@@ -3891,6 +3930,16 @@ def serve(ctl, port, tls=None):
                 self._send(200, "application/json", json.dumps(ctl.scene_json(int(have) if have.isdigit() else 0, "me" in q)).encode())
             elif self.path.startswith("/api/view.json"):
                 self._send(200, "application/json", json.dumps(ctl.view_json("wide" in self.path)).encode())
+            elif self.path.startswith("/shot?") and not getattr(ctl.args, "sim", False):      # one picture: over the internet, see Shots
+                j, n = ctl.shots["wide" in self.path].newer(parse_qs(self.path.partition("?")[2]).get("n", ["-1"])[0])
+                if j is None:
+                    self._send(503, "text/plain", b"no picture yet")
+                    return
+                self.send_response(200)
+                for k, v in (("Content-Type", "image/jpeg"), ("Content-Length", str(len(j))), ("Cache-Control", "no-store"), ("X-N", str(n))):
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(j)
             elif self.path.startswith(("/front", "/both")) and not getattr(ctl.args, "sim", False):
                 self._pictures()
                 try:
@@ -3940,7 +3989,7 @@ def serve(ctl, port, tls=None):
             except ValueError:
                 body = {}
             if self.path == "/api/login":
-                res, token = ctl.login.ask(body, self.client_address[0], self.headers.get("Cookie")) if ctl.login is not None else ({"ok": True}, None)
+                res, token = ctl.login.ask(body, self._far() or self.client_address[0], self.headers.get("Cookie"), self._far() is not None) if ctl.login is not None else ({"ok": True}, None)
                 self._send(200, "application/json", json.dumps(res).encode(), token)
                 return
             if self.path == "/api/stop":            # he stops first. Only then, whoever is not logged in is told nothing about him
@@ -3950,6 +3999,9 @@ def serve(ctl, port, tls=None):
                 except Exception:  # noqa: BLE001  a damaged login must not get in the way of STOP
                     inside = False
                 self._send(200, "application/json", json.dumps(res if inside else {"ok": bool(res.get("ok"))}).encode())
+                return
+            if self.path == "/api/joy" and self._far() is not None and "at" not in body:       # cannot be checked for being late
+                self._send(200, "application/json", b'{"ok": false, "late": true}')
                 return
             try:
                 res = ctl.api(self.path, body)

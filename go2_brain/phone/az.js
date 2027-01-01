@@ -172,6 +172,7 @@ Doing a trick | Fənd göstərir
 Measuring | Ölçür
 Waiting | Gözləyir
 Standing still | Hərəkətsiz durur
+Choose the password in his own Wi-Fi first | Əvvəlcə parolu onun öz Wi-Fi şəbəkəsində seçin
 The connection is too slow to drive | Bağlantı idarə etmək üçün çox yavaşdır
 No answer from Neo | Neo cavab vermir
 That did not work | Alınmadı

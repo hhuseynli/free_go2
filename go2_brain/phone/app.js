@@ -31,7 +31,7 @@ async function post(path, data) {
 // ---------------------------------------------------------------- status
 async function poll() {
   const j = document.hidden ? null : await call("/api/status?app=1", undefined, 1000);
-  if (j && j.status && j.status.state) { okT = performance.now(); clk = j.clk - okT / 1000; render(j.status); }
+  if (j && j.status && j.status.state) { okT = performance.now(); clk = j.clk - okT / 1000; if (far !== !!j.far) { far = !!j.far; delete $("v-front").querySelector("img").dataset.on; views(); } render(j.status); }
   if (!document.hidden) connection();
   setTimeout(poll, 200);
 }
@@ -189,12 +189,24 @@ function views() {                                       // only the picture on 
   for (const v of ["scene", "front"]) { const e = $("v-" + v); e.classList.toggle("main", v === main); e.classList.toggle("pip", v !== main); }
   const e = $("v-front"), img = e.querySelector("img");
   const src = innerHeight > innerWidth ? "/both?tall" : "/both?wide";         // both cameras as one picture, tall or wide
-  if (live && img.dataset.on !== src) { img.dataset.on = src; eye.map = null; img.src = src + "&t=" + Date.now(); }
+  if (live && img.dataset.on !== src) { img.dataset.on = src; eye.map = null; if (far) shots(img, src); else img.src = src + "&t=" + Date.now(); }
   if (!live && img.dataset.on) { delete img.dataset.on; img.src = "data:,"; e.classList.remove("none"); }
   document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.v === main));
   $("fit").hidden = main !== "front"; stage(); place();
 }
 // The camera picture: fills the screen, or shows its full width. A finger moves it, two fingers make it bigger.
+let far = false, shotRun = 0;
+async function shots(img, src) {                         // over the internet: one picture after the other, always the newest. A stream would pile up on the way
+  const run = ++shotRun; let n = -1, old = "", bad = 0;
+  while (run === shotRun && far && img.dataset.on === src) {
+    const c = new AbortController(), h = setTimeout(() => c.abort(), 5000); let b = null;
+    try { const r = await fetch("/shot?" + src.split("?")[1] + "&n=" + n, { cache: "no-store", signal: c.signal }); if (r.ok) { n = r.headers.get("X-N") || -1; b = await r.blob(); } } catch (_) { } finally { clearTimeout(h); }
+    if (run !== shotRun || img.dataset.on !== src) break;
+    if (b) { const u = URL.createObjectURL(b); bad = 0; img.src = u; if (old) URL.revokeObjectURL(old); old = u; }
+    else { if (++bad === 3) $("v-front").classList.add("none"); await new Promise(r => setTimeout(r, 700)); }      // no picture is better than an old one
+  }
+  if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+}
 const eye = { full: store("full") === "1", x: .5, y: .35, z: 1, map: null, busy: false, r: null };
 function place() {
   const e = $("v-front"), img = e.querySelector("img"), w = e.clientWidth, h = e.clientHeight, a = img.naturalWidth, b = img.naturalHeight, big = main === "front";

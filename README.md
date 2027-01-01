@@ -269,7 +269,8 @@ Without an object model (`models/objects.engine`) only tables and chairs on four
   Without a name of your own: `./make_cert.sh` on the Jetson (phones warn once), then `https://<IP>:8443`.
 - **After a reboot**: `./start_at_boot.sh on` starts everything by itself, standing still, wandering off. `off` ends that.
 - There is no login: whoever is on the Wi-Fi can drive. Keep the robot off the guest network.
-- Over the internet, also when the Wi-Fi keeps its devices apart: `sudo ./remote_setup.sh` once on the robot (Tailscale, private), the Tailscale app on the phone, then `http://neo:8080`.
+- Over the internet, on any phone, also when the Wi-Fi keeps its devices apart: a Cloudflare Tunnel. `sudo ./remote_setup.sh try`: a random address at each start, to try it out.
+  `sudo ./remote_setup.sh`: a fixed address, needs a domain at Cloudflare. Everybody with the address sees the login page: take a long password.
   A joystick command that was under way longer than 0.6 s, or comes after STOP or after letting go, is not obeyed. Without any for 0.5 s he stops.
   STOP over the internet needs the internet: the remote has to be next to him.
 - Wi-Fi page (More, Wi-Fi): networks of Neo and of the card dispenser. Looking works at once; changing Neo's network needs `sudo ./wifi_setup.sh` once on the robot
