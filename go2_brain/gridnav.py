@@ -140,6 +140,7 @@ class GridMap:
         self.src = None
         self.version = 0
         self.virtual = []          # [(x, y, end time)] - obstacles the LiDAR does not see (glass etc.)
+        self.zones, self.zone_key, self.zone_at = [], None, None      # [(closed outline, margin m)]: cars (cars.py). Only ever more obstacles
         self.pose = None
         self.trail = []
 
@@ -289,8 +290,43 @@ class GridMap:
     def occupied(self):
         return self.ev >= self.OCC_T
 
+    def zone_mask(self):
+        """Cells inside the zones, or None."""
+        if not self.zones or self.ox is None:
+            return None
+        at = (self.zone_key, self.ox, self.oy)
+        if self.zone_at is None or self.zone_at[0] != at:
+            m = np.zeros((self.n, self.n), np.uint8)
+            for line, wide in self.zones:
+                q = np.asarray(line, float)
+                q = np.round(np.stack(((q[:, 1] - self.oy) / RES - .5, (q[:, 0] - self.ox) / RES - .5), 1)).astype(np.int32)      # (column, row)
+                cv2.fillPoly(m, [q], 1)
+                cv2.polylines(m, [q], True, 1, 2 * int(math.ceil(wide / RES)) + 1)
+            self.zone_at = at, m > 0
+        return self.zone_at[1]
+
+    def blocked(self):
+        """Obstacles and zones: for everything that plans a way or looks for room. The map itself stays as the LiDAR made it."""
+        m = self.zone_mask()
+        return self.occupied() if m is None else self.occupied() | m
+
+    AIR_RISE = 1.2
+    air, air_free = 0.0, None        # m more to keep from everything; (x, y, radius) where that does not hold: at the charger
+
+    def thinner(self, dist, x0, y0, step=RES):
+        """Distances to obstacles (cell 0, 0 begins at x0, y0) less the air he has to keep."""
+        if not self.air:
+            return dist
+        air = np.float32(self.air)
+        if self.air_free is not None:
+            x, y, r = self.air_free
+            i, j = np.ogrid[:dist.shape[0], :dist.shape[1]]
+            far = np.hypot(x0 + (i + .5) * step - x, y0 + (j + .5) * step - y) - r
+            air = air * np.clip(far / self.AIR_RISE, 0, 1).astype(np.float32)       # little by little: at a sharp edge he stood too close all at once, and could not move
+        return dist - air
+
     # ---------------------------------------------------------------- local view
-    def local(self, x, y, now, half=3.5):
+    def local(self, x, y, now, half=3.5, zones=True):
         ix, iy = self.cell(x, y)
         h = int(half / RES)
         i0, j0 = max(ix - h, 0), max(iy - h, 0)
@@ -303,7 +339,12 @@ class GridMap:
                 a, b = int((vx - self.ox) / RES) - i0, int((vy - self.oy) / RES) - j0
                 if 0 <= a < occ.shape[0] and 0 <= b < occ.shape[1]:
                     occ[a, b] = True
-        return LocalView(self.ox + i0 * RES, self.oy + j0 * RES, occ, self.known[i0:i1, j0:j1].copy())
+        m = self.zone_mask() if zones else None
+        if m is not None:
+            occ = occ | m[i0:i1, j0:j1]
+        v = LocalView(self.ox + i0 * RES, self.oy + j0 * RES, occ, self.known[i0:i1, j0:j1].copy())
+        v.dist, v.air = self.thinner(v.dist, v.ox, v.oy), self.air
+        return v
 
     # ---------------------------------------------------------------- saving / picture
     fix = (0.0, 0.0, 0.0)      # MapLock: odometry -> map, kept with the map
@@ -409,6 +450,14 @@ class MapLock:
     EVERY_S, HOLD_S = 0.5, 10.0
     MIN_PTS, GOOD, GAIN = 120, 0.45, 0.02
     FOLLOW = 0.02              # of the difference, every HOLD_S
+    # While he turns the LiDAR picture runs ahead of him, and the map followed: on 2026-12-28 by 29 deg in one turn, his own heading
+    # was right to 2 deg (seen against the code on the charger). So no comparing and no new walls for the reference then. And drift is
+    # slow, 7 deg a minute was the most: a correction that wants more than SLACK at once and LEAK after that follows a wrong wall.
+    TURNING, TURN_WAIT = 0.3, 0.4                  # rad/s over the last second; s after it
+    SPIN = 0.6                                     # rad/s: so fast nothing is drawn. From 0.3 on he learned nothing in a third of all the time, not even that somebody left the doorway
+    SLACK, LEAK = math.radians(5.0), math.radians(10.0) / 60
+    # The place had no such limit: on 2026-12-28 he stood playing for five minutes and slid 1 m over the map, the walls "fitting" all the time
+    SLACK_M, LEAK_M, LEAK_WAY = 0.20, 0.06 / 60, 0.05      # m at once; m a second; m for every metre walked
     STILL = 0.015              # rad/s, averaged over 1 s: the gyro of the standing robot shows 0.006, for a moment up to 0.03
 
     def __init__(self, grid, log=print):
@@ -423,6 +472,10 @@ class MapLock:
         self.seen, self.org = 0, None
         self.at = None
         self.score = None
+        self.level = self.mine = 0.0                  # heading correction that is believed; the last one made here
+        self.level_t = None
+        self.raw_at = None
+        self.slid, self.way, self.slid_t = (0.0, 0.0), 0.0, None      # shifts made here and not yet believed; metres since the last look
         self.said = 0.0                               # the drift rate stays: another map, but the same odometry
 
     def pose(self, p):
@@ -435,6 +488,7 @@ class MapLock:
     def quiet(self):
         """Forgets the drift rate: another odometry, another start."""
         self.last, self.second, self.stood, self.rate = None, collections.deque(), (0.0, 0.0), None
+        self.turn_t = self.spin_t = -1e9                 # when he last turned / turned fast
 
     def stand(self, raw, vel, now):
         """Every step, before the picture is used. raw: odometry, vel: what the legs and the gyro say. The LiDAR odometry turns
@@ -450,6 +504,10 @@ class MapLock:
         while now - q[0][0] > 1.0:
             q.popleft()
         n, t = len(q), sum(k[1] for k in q)
+        if t > 0.3 and abs(sum(k[2] for k in q)) / t > self.TURNING:
+            self.turn_t = now
+            if abs(sum(k[2] for k in q)) / t > self.SPIN:
+                self.spin_t = now
         if (t > 0.9 and max(k[4] for k in q) < 0.03 and sum(k[3] for k in q) / n < self.STILL
                 and abs(sum(k[2] for k in q)) / t < self.STILL):
             m = q[n // 2]                         # half a second ago: neither the end of the last step nor the start of the next
@@ -466,6 +524,14 @@ class MapLock:
         w = wrap(self.fix[2] - d)
         c, s = math.cos(w), math.sin(w)
         self.fix = x - (c * raw[0] - s * raw[1]), y - (s * raw[0] + c * raw[1]), w
+
+    def turning(self, now):
+        """The LiDAR picture is crooked now: it says nothing about where he is."""
+        return now - self.turn_t < self.TURN_WAIT
+
+    def spinning(self, now):
+        """So crooked that its walls must not go into the map. A map only just begun: better those than none."""
+        return now - self.spin_t < self.TURN_WAIT and self.old is not None
 
     def points(self, pts):
         a, b, w = self.fix
@@ -501,19 +567,57 @@ class MapLock:
         d = cv2.distanceTransform((~occ).astype(np.uint8), cv2.DIST_L2, 5).astype(np.float32) * RES
         return g.ox + i0 * RES, g.oy + j0 * RES, np.exp(-np.minimum(d / 0.07, 3.0) ** 2), self.ref_known[w].copy()
 
+    def _believed(self, dw, now):
+        """How much of a heading correction dw is allowed, 0-1. What others changed (stand, another map) counts as true."""
+        w = self.fix[2]
+        self.level += wrap(w - self.mine)
+        self.mine = w
+        off, t = wrap(w - self.level), self.LEAK * (now - self.level_t if self.level_t is not None else 0.0)
+        self.level, self.level_t = wrap(self.level + max(-t, min(t, off))), now
+        off = wrap(w - self.level)
+        if abs(off + dw) <= max(self.SLACK, abs(off)):
+            return 1.0
+        return max(0.0, self.SLACK - math.copysign(off, off * dw)) / abs(dw)
+
+    def _raw(self, x, y, yaw):
+        """The odometry's own numbers for a corrected pose."""
+        a, b, w = self.fix
+        c, s = math.cos(w), math.sin(w)
+        return c * (x - a) + s * (y - b), -s * (x - a) + c * (y - b), wrap(yaw - w)
+
+    def _allowed(self, dx, dy, now):
+        """The part of a shift (dx, dy) that may be made: drift is slow, a wall he slides along is not."""
+        free = self.LEAK_M * (now - self.slid_t if self.slid_t is not None else 0.0) + self.LEAK_WAY * self.way
+        self.slid_t, self.way = now, 0.0
+        n = math.hypot(*self.slid)
+        keep = max(0.0, n - free) / n if n > 0 else 0.0
+        a, b = self.slid[0] * keep, self.slid[1] * keep
+        u, v = a + dx, b + dy
+        n, top = math.hypot(u, v), max(self.SLACK_M, math.hypot(a, b))
+        if n > top:
+            u, v = u * top / n, v * top / n
+        self.slid = u, v
+        return u - a, v - b
+
     def update(self, pts, pose, now, hold=False):
         """pts, pose already corrected. Changes fix; the caller applies it from the next picture on."""
         g = self.grid
         if g.ground_z is None or g.ox is None:
             return
         x, y, yaw = pose[:3]
+        if self.turning(now) and self.old is not None:
+            return
         if now - self.snap_t > self.HOLD_S:
             self.old, self.snap_t = self._snapshot(x, y), now
         if hold or self.old is None or now - self.t < self.EVERY_S:
             return
         if self.at is not None and math.hypot(x - self.at[0], y - self.at[1]) < 0.05 and abs(wrap(yaw - self.at[2])) < 0.03:
-            return
+            return                             # tried 2026-12-28: odometry steps only. The heading then stayed behind the drift, he got lost in turns
         self.t, self.at = now, (x, y, yaw)
+        raw = self._raw(x, y, yaw)             # metres really walked, not those of the corrections
+        if self.raw_at is not None:
+            self.way += min(math.hypot(raw[0] - self.raw_at[0], raw[1] - self.raw_at[1]), 1.0)
+        self.raw_at = raw
         h, r = pts[:, 2] - g.ground_z, np.hypot(pts[:, 0] - x, pts[:, 1] - y)
         p = pts[(h > 0.15) & (h < OBS_MAX_H) & (r > 0.5) & (r < 4.5), :2]
         if len(p) < self.MIN_PTS:
@@ -556,10 +660,13 @@ class MapLock:
         self.score = round(best[0], 2)
         if best[0] < self.GOOD or best[0] < base + self.GAIN:
             return
-        dw, dx, dy = 0.5 * best[1], 0.5 * best[2], 0.5 * best[3]
+        k = self._believed(0.5 * best[1], now)
+        dw = 0.5 * best[1] * k
+        dx, dy = self._allowed(0.5 * best[2] * k, 0.5 * best[3] * k, now)
         c, s = math.cos(dw), math.sin(dw)                               # turn about the robot, then shift
         a, b, w = self.fix
         self.fix = (x + dx + c * (a - x) - s * (b - y), y + dy + s * (a - x) + c * (b - y), wrap(w + dw))
+        self.mine = self.fix[2]
         if abs(wrap(self.fix[2] - self.said)) > math.radians(5):
             self.said = self.fix[2]
             self.log("Map: %.0f deg of drift taken out so far" % math.degrees(self.fix[2]))
@@ -568,6 +675,7 @@ class MapLock:
 # =============================================================================
 class LocalView:
     """Cut-out of the map around the robot + distance to obstacles (for planning)."""
+    air = 0.0                    # already taken off the distances
 
     def __init__(self, ox, oy, occ, known):
         self.ox, self.oy, self.occ, self.known = ox, oy, occ, known

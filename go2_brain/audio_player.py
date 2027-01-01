@@ -44,8 +44,21 @@ API_MEGA_ENTER, API_MEGA_EXIT, API_MEGA_CHUNK = 4001, 4002, 4003
 APIS = (API_LIST, API_PLAY, API_PAUSE, API_SET_MODE, API_GET_MODE, API_UPLOAD,
         API_MEGA_ENTER, API_MEGA_EXIT, API_MEGA_CHUNK)
 STATE_TOPIC = "rt/audiohub/player/state"
+RETIRED = {"hi_neo"}      # replaced sounds: the robot keeps them for ever, and an old file may still lie here ("sigalla" is "sigallayin" since 2026-12-24)
+# The robot's own player stops a stored clip after 0.3-1 s or is barely heard, at volume 6 and 10 (14 of 14, heard with its microphone, 2026-12-23).
+# Streamed, every sound came out in full (13 of 13). 16 kHz in few big pieces starts 1 s after the command instead of 2.2 s.
+# Measured with its microphone on 2026-12-28: it begins to play when ALL the pieces that were announced have come, about 0.1 s after the last one; every piece takes
+# 0.1-0.2 s, whether 60000 or 600000 characters; a new block cuts off the one that plays at its first piece; pieces sent side by side get no answer and nothing plays;
+# one piece missing and it is silent, sent again 2 s later it plays. 40 s of music in one block: heard after 0.6 s, to the end, without a gap.
+SAY_RATE, SAY_CHUNK = 16000, 600000
+PATIENCE_S, TRIES = 1.5, 3      # s for an answer, then the same again, so many times in all
 CHUNK = 16384          # base64 characters per request, as in unitree_webrtc_connect
 RATE = 44100           # the rate the reference uploader converts to; others not tested yet
+
+
+SOUNDS = ("play", "say", "music", "announce")
+LOUDEST = 10                     # of 0-10
+VOICE_RMS = 0.45                 # how loud a voice is made for an announcement, of full scale
 
 
 def wav_bytes(path, rate=RATE, normalize_db=None):
@@ -84,6 +97,44 @@ def wav_bytes(path, rate=RATE, normalize_db=None):
     return buf.getvalue(), len(x) / float(rate)
 
 
+def louder(data):
+    """WAV bytes of a voice from a phone -> the same, as loud as it goes: the quiet parts up, the peaks rounded instead of cut."""
+    import numpy as np
+    w = wave.open(io.BytesIO(data))
+    rate, x = w.getframerate(), np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768.0
+    w.close()
+    n = max(1, rate // 50)
+    k = len(x) // n
+    if k:
+        rms = np.sqrt((x[:k * n].reshape(k, n) ** 2).mean(1))
+        voice = float(np.sqrt((rms[rms >= 0.3 * rms.max()] ** 2).mean()))           # without the pauses
+        x = np.tanh(x * min(VOICE_RMS / max(voice, 1e-6), 30.0)) * 0.98
+    buf = io.BytesIO()
+    o = wave.open(buf, "wb")
+    o.setnchannels(1)
+    o.setsampwidth(2)
+    o.setframerate(rate)
+    o.writeframes((x * 32767).astype(np.int16).tobytes())
+    o.close()
+    return buf.getvalue()
+
+
+def looped(data, secs, rate=SAY_RATE):
+    """WAV bytes of wav_bytes() again and again, as one WAV of that length."""
+    w = wave.open(io.BytesIO(data))
+    raw = w.readframes(w.getnframes())
+    w.close()
+    n = max(2, int(secs * rate) * 2)
+    buf = io.BytesIO()
+    o = wave.open(buf, "wb")
+    o.setnchannels(1)
+    o.setsampwidth(2)
+    o.setframerate(rate)
+    o.writeframes((raw * (n // max(len(raw), 1) + 1))[:n])
+    o.close()
+    return buf.getvalue()
+
+
 def _chunks(data, size=CHUNK):
     b64 = base64.b64encode(data).decode("ascii")
     return [b64[i:i + size] for i in range(0, len(b64), size)]
@@ -95,7 +146,7 @@ class _DryHub:
     def __init__(self, log):
         self.log, self.clips, self.volume = log, {}, 5
 
-    def call(self, api, param):
+    def call(self, api, param, wait=None):
         p = json.loads(param)
         short = {k: (v if k != "block_content" else "<%d chars>" % len(v)) for k, v in p.items()}
         if api != API_MEGA_CHUNK and api != API_UPLOAD:
@@ -134,13 +185,14 @@ class _SdkHub:
                     self._RegistApi(a, 0)
 
         self.hub = _Hub()
-        self.hub.SetTimeout(timeout)
+        self.timeout = timeout
         self.hub.Init()
         self.vui = VuiClient()
         self.vui.SetTimeout(3.0)
         self.vui.Init()
 
-    def call(self, api, param):
+    def call(self, api, param, wait=None):
+        self.hub.SetTimeout(wait or self.timeout)
         return self.hub._Call(api, param)
 
     def set_volume(self, v):
@@ -164,6 +216,9 @@ class AudioPlayer:
         self._state = {}
         self._play_t = 0.0              # time of the last play command (audio thread only)
         self._clip_end = 0.0            # when the last clip should end, from its file length
+        self.cut, self.cut_t = threading.Event(), 0.0       # stop(): ends the sound that is being streamed, and those asked for before
+        self.begins = 0.0               # s until the last sound was sent
+        self.files = {}                 # bank clip name -> its WAV here: streamed, not played from the robot
         self.durations = {}             # bank clip name -> length in s (from the local WAV)
         self._st = {"ok": False, "error": "", "last": "", "last_t": 0.0, "played": 0,
                     "dropped": 0, "failed": 0, "megaphone": False, "busy": False}
@@ -176,7 +231,7 @@ class AudioPlayer:
 
     def play(self, name):
         """Queue a stored clip by bank name. Returns False if the clip is unknown or the queue is full."""
-        if self.status()["ok"] and name not in self.clips:
+        if self.status()["ok"] and name not in self.clips and name not in self.files:
             self.log("[audio] unknown clip: " + name)
             return False
         return self._put(("play", name))
@@ -185,7 +240,21 @@ class AudioPlayer:
         """Queue a WAV file for the megaphone (speech). Nothing is stored on the robot."""
         return self._put(("say", wav_path))
 
+    def music(self, name, secs):
+        """A bank clip again and again for so long, or until stop()."""
+        if name not in self.files:
+            return self.play(name)
+        return self._put(("music", (name, float(secs))))
+
+    def announce(self, wav):
+        """A voice recorded in the app (WAV bytes), at full volume, in place of what plays now. Only in memory: it is stored nowhere."""
+        data, dur = wav_bytes(io.BytesIO(wav), SAY_RATE)
+        self.stop()
+        return dur if self._put(("announce", (louder(data), dur))) else None
+
     def stop(self):
+        self.cut_t = time.monotonic()
+        self.cut.set()
         return self._put(("stop", None))
 
     def set_volume(self, v):
@@ -197,18 +266,18 @@ class AudioPlayer:
             d = dict(self._st)
             # the robot's state topic sometimes says idle while the clip is still audible, so the
             # clip length from the bank file decides; the state only helps for unknown clips
-            d["playing"] = time.time() < self._clip_end or bool(self._state.get("is_playing"))
+            d["playing"] = d["megaphone"] or time.monotonic() < self._clip_end or bool(self._state.get("is_playing"))
             d["clip"] = self._state.get("current_audio_custom_name", "")
-            d["clips"] = len(self.clips)
-            d["names"] = sorted(self.clips)   # self.clips is only ever replaced, never mutated
+            d["clips"] = len(set(self.clips) | set(self.files))
+            d["names"] = sorted(set(self.clips) | set(self.files))   # both are only ever replaced or grow at the start
             d["queued"] = self.q.qsize()
             return d
 
     def wait_idle(self, timeout=10.0):
         """For the CLI: wait until the queue is empty and nothing is playing."""
-        t_end = time.time() + timeout
+        t_end = time.monotonic() + timeout
         time.sleep(0.6)
-        while time.time() < t_end:
+        while time.monotonic() < t_end:
             st = self.status()
             if st["queued"] == 0 and not st["busy"] and not st["playing"] and not st["megaphone"]:
                 return True
@@ -217,7 +286,7 @@ class AudioPlayer:
 
     def _put(self, req):
         try:
-            self.q.put_nowait((time.time(), req))
+            self.q.put_nowait((time.monotonic(), req))
             return True
         except queue.Full:
             with self.lock:
@@ -229,11 +298,21 @@ class AudioPlayer:
             self._st.update(kw)
 
     # ------------------------------------------------------------ audio thread
-    def _call(self, api, param=None):
-        code, data = self.hub.call(api, json.dumps(param or {}))
+    def _call(self, api, param=None, wait=None):
+        code, data = self.hub.call(api, json.dumps(param or {}), wait)
         if code != 0:
             raise RuntimeError("audiohub api %d -> code %s" % (api, code))
         return data
+
+    def _sure(self, api, param=None, end=False):
+        """Now and then the robot does not answer, mostly while it moves: the same again. After stop() only what ends a sound (end)."""
+        for k in range(1, TRIES + 1):
+            try:
+                return self._call(api, param, PATIENCE_S)
+            except RuntimeError as e:
+                if k == TRIES or self.cut.is_set() and not end:
+                    raise
+                self.log("[audio] %s, again" % e)
 
     def _connect(self):
         if self.dry_run:
@@ -258,7 +337,7 @@ class AudioPlayer:
         out = {}
         for it in data.get("audio_list", []):
             out.setdefault(str(it.get("CUSTOM_NAME", "")), str(it.get("UNIQUE_ID", "")))
-        return out
+        return {n: i for n, i in out.items() if n not in RETIRED}
 
     def _upload(self, name, path):
         data, dur = wav_bytes(path, self.rate)
@@ -276,10 +355,11 @@ class AudioPlayer:
         if self.bank_dir and os.path.isdir(self.bank_dir):
             for fn in os.listdir(self.bank_dir):
                 name, ext = os.path.splitext(fn)
-                if ext.lower() == ".wav":
+                if ext.lower() == ".wav" and name not in RETIRED:
                     try:
                         w = wave.open(os.path.join(self.bank_dir, fn))
                         self.durations[name] = w.getnframes() / float(w.getframerate())
+                        self.files[name] = os.path.join(self.bank_dir, fn)
                         w.close()
                     except (wave.Error, OSError, EOFError):
                         pass
@@ -287,7 +367,7 @@ class AudioPlayer:
             return
         for fn in sorted(os.listdir(self.bank_dir)):
             name, ext = os.path.splitext(fn)
-            if ext.lower() != ".wav" or name in self.clips:
+            if ext.lower() != ".wav" or name in RETIRED or name in self.clips or name in self.files:         # ours are streamed: no need for them on the robot
                 continue
             try:
                 self._upload(name, os.path.join(self.bank_dir, fn))
@@ -300,38 +380,46 @@ class AudioPlayer:
         computed from the file length (the robot's state topic can report idle too early, seen
         2026-12-21). Other clips: the state, with the first second after a play counted as playing
         because the state shows a new clip only ~0.25-0.4 s after the command."""
-        t_end = time.time() + limit
-        while time.time() < t_end:
+        t_end = time.monotonic() + limit
+        while time.monotonic() < t_end:
             with self.lock:
                 playing = bool(self._state.get("is_playing"))
-            now = time.time()
+            now = time.monotonic()
             if now >= self._clip_end and not playing and now - self._play_t > 1.0:
                 return
             time.sleep(0.05)
 
-    def _say(self, path):
-        data, dur = wav_bytes(path, self.rate, normalize_db=-3.0)
-        parts = _chunks(data)
-        tw = time.time()
+    def _say(self, path, secs=None):
+        """Streams a WAV to its end or until stop(). secs: again and again for so long."""
+        data, dur = path if isinstance(path, tuple) else wav_bytes(path, SAY_RATE, normalize_db=-3.0)
+        if secs is not None:
+            data, dur = looped(data, secs), secs
+        parts = _chunks(data, SAY_CHUNK)
+        tw = time.monotonic()
         self._wait_clip_end()
-        if time.time() - tw > 0.1:
-            self.log("[audio] speech waited %.1f s for a clip to end" % (time.time() - tw))
+        if time.monotonic() - tw > 0.1:
+            self.log("[audio] speech waited %.1f s for a clip to end" % (time.monotonic() - tw))
         self._set(megaphone=True)
-        t0 = time.time()
+        t0 = time.monotonic()
         try:
-            self._call(API_MEGA_ENTER)
+            self._sure(API_MEGA_ENTER)
             for i, ch in enumerate(parts, 1):
-                self._call(API_MEGA_CHUNK, {"current_block_size": len(ch), "block_content": ch,
+                if self.cut.is_set():
+                    break
+                self._sure(API_MEGA_CHUNK, {"current_block_size": len(ch), "block_content": ch,
                                             "current_block_index": i, "total_block_number": len(parts)})
-            # the robot plays while chunks arrive, but starts a little late; leaving megaphone mode
-            # stops playback, so wait for the audio length plus a tail (0.5 s cut the end off)
-            time.sleep(max(0.0, t0 + dur + self.tail - time.time()))
+            # it begins when the last piece is there; leaving megaphone mode stops playback, so wait for the audio length plus a tail (0.5 s cut the end off)
+            self.begins = time.monotonic() - t0
+            self.cut.wait(max(0.0, dur + self.tail))
+        except RuntimeError:
+            if not self.cut.is_set():                      # stopped while it did not answer: no fault
+                raise
         finally:
             try:
-                self._call(API_MEGA_EXIT)
+                self._sure(API_MEGA_EXIT, end=True)           # or it stays in this mode
             finally:
                 self._set(megaphone=False)
-        return time.time() - t0, dur
+        return time.monotonic() - t0, dur
 
     def _setup(self):
         if self.hub is None:
@@ -356,7 +444,7 @@ class AudioPlayer:
             try:
                 self._setup()
                 self._set(ok=True, error="")
-                self.log("[audio] ready: %d clips on the robot" % len(self.clips))
+                self.log("[audio] ready: %d sounds of ours, %d on the robot" % (len(self.files), len(self.clips)))
                 self.ready.set()
                 break
             except Exception as e:  # noqa: BLE001
@@ -368,30 +456,54 @@ class AudioPlayer:
 
         while True:
             t, (kind, arg) = self.q.get()
-            if kind in ("play", "say") and time.time() - t > self.max_age:
+            if kind in SOUNDS and time.monotonic() - t > self.max_age * (4 if kind in ("music", "announce") else 1):      # a dance goes on for longer: late is better than silent
                 with self.lock:
                     self._st["dropped"] += 1
                 continue
             self._set(busy=True)
+            if kind in SOUNDS:
+                self.cut.clear()
+                if t <= self.cut_t:                       # stopped before its turn came
+                    self._set(busy=False)
+                    continue
             try:
-                if kind == "play":
+                if kind == "play" and arg in self.files:
+                    self._say(self.files[arg])
+                elif kind == "play":
                     uid = self.clips.get(arg)
                     if uid is None:
                         raise RuntimeError("unknown clip " + arg)
                     self._call(API_PLAY, {"unique_id": uid})
-                    self._play_t = time.time()
+                    self._play_t = time.monotonic()
                     if arg in self.durations:      # ~0.35 s from command to sound, measured
                         self._clip_end = self._play_t + 0.35 + self.durations[arg]
+                elif kind == "music":
+                    took, _ = self._say(self.files[arg[0]], arg[1])
+                    self.log("[audio] music over: %s, all sent after %.1f s, over after %.1f s" % (arg[0], self.begins, took))
+                    arg = arg[0]
+                elif kind == "announce":
+                    sound, arg = arg, "announcement"
+                    code, was = self.hub.get_volume()
+                    self._volume_once(LOUDEST)
+                    try:
+                        took, dur = self._say(sound)
+                    finally:
+                        if code == 0 and was != LOUDEST:
+                            self._volume_once(was)
+                    self.log("[audio] announcement over (%.1f s, all sent after %.1f s)" % (dur, self.begins))
                 elif kind == "say":
                     took, dur = self._say(arg)
                     self.log("[audio] said %s (%.1f s audio, %.1f s total)" % (os.path.basename(arg), dur, took))
                 elif kind == "stop":
-                    self._call(API_PAUSE)
+                    try:
+                        self._call(API_PAUSE, wait=PATIENCE_S)
+                    except RuntimeError as e:                    # he often does not answer when nothing plays: no fault, the next sound comes all the same
+                        self.log("[audio] stop: %s" % e)
                 elif kind == "volume":
                     self._volume_once(arg)
-                if kind in ("play", "say"):
+                if kind in SOUNDS:
                     with self.lock:
-                        self._st.update(last=str(arg), last_t=time.time())
+                        self._st.update(last=str(arg), last_t=time.time(), error="")       # it speaks again
                         self._st["played"] += 1
             except Exception as e:  # noqa: BLE001
                 with self.lock:
@@ -416,22 +528,22 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     p = AudioPlayer(a.iface, a.bank, a.volume, dry_run=a.dry_run, rate=a.rate, tail=a.tail).start()
-    t_end = time.time() + 20.0
-    while not p.status()["ok"] and time.time() < t_end:   # covers the first retries
+    t_end = time.monotonic() + 20.0
+    while not p.status()["ok"] and time.monotonic() < t_end:   # covers the first retries
         time.sleep(0.2)
     if not p.status()["ok"]:
         return 1
     if a.list:
         for name, uid in sorted(p.clips.items()):
             print("%s\t%s" % (uid, name))
-    t0 = time.time()
+    t0 = time.monotonic()
     if a.play:                       # queued back to back, like the control loop would
         p.play(a.play)
     if a.say:
         p.say(a.say)
     if a.play or a.say:
         p.wait_idle(60)
-        print("[audio] done in %.1f s" % (time.time() - t0))
+        print("[audio] done in %.1f s" % (time.monotonic() - t0))
     print("[audio] status:", json.dumps(p.status()))
     return 0
 

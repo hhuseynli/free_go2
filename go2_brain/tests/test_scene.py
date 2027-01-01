@@ -1,9 +1,11 @@
 """What the app shows around Neo: walls, table legs, people, names. No robot, no camera."""
 import math
+import os
+import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -85,7 +87,7 @@ class RoomTest(unittest.TestCase):
         for P in r["walls"]:
             self.assertFalse(any(2.3 < x < 3.7 and y < 3.6 and y > .5 for x, y in P), P)
         n = scene.Names()
-        for k in (0.0, 1.0):
+        for k in (0.0, 1.0, 2.0):
             n.add(k, "chair", 3.0, 3.2, 1.6)                           # the model says chair, the size says sofa
         t = n.onto(r["things"], r["walls"])[0]
         self.assertEqual(t["k"], "sofa")
@@ -216,6 +218,46 @@ class MoreTest(unittest.TestCase):
         self.assertEqual(s._stay([], lambda x, y: True), [])                 # carried away
 
 
+class SteadyTest(unittest.TestCase):
+    """2026-12-26, Neo lay still in an empty room: 53 of 60 pictures were different."""
+    POST, BOX = dict(k="post", x=1.16, y=-.49, a=0., l=.08, w=.08), dict(k="object", x=1.35, y=-.30, a=1.3, l=.33, w=.31)
+
+    def test_trembling_shapes_stand_still(self):
+        rng, s, seen = np.random.default_rng(1), scene.Steady(), []
+        for n in range(200):
+            now = [dict(t, x=t["x"] + rng.normal(0, .015), y=t["y"] + rng.normal(0, .015)) for t in (self.POST, self.BOX) if rng.random() < .6]
+            seen.append(s.things(now, [], lambda x, y: False))
+        self.assertTrue(all(sorted(t["k"] for t in q) == ["object", "post"] for q in seen[10:]))
+        self.assertLessEqual(sum(a != b for a, b in zip(seen[10:], seen[11:])), 2)
+
+    def test_moved_gone_and_another_name(self):
+        s = scene.Steady()
+        look = lambda now, free=False, n=1, people=(): [s.things([dict(t) for t in now], [], lambda x, y: free, people) for _ in range(n)][-1]
+        look([self.BOX], n=10)
+        self.assertAlmostEqual(look([dict(self.BOX, x=1.6)], n=20)[0]["x"], 1.6, delta=.13)      # pushed a bit: it follows
+        self.assertEqual(len(look([], free=True, n=3)), 1)
+        self.assertEqual(look([], free=True), [])                                                 # bare floor there: gone soon
+        look([self.BOX], n=5)
+        self.assertEqual(len(look([], n=14)), 1)                                                  # only not seen: it stays for a while
+        self.assertEqual(look([]), [])
+        look([self.BOX], n=5)
+        chair = dict(self.BOX, k="chair")
+        self.assertEqual(look([chair], n=5)[0]["k"], "object")
+        self.assertEqual(look([chair])[0]["k"], "chair")
+        look([self.BOX], n=30)
+        self.assertEqual(look([], people=[(1.4, -.3)]), [])                                       # that was somebody who stood there
+
+    def test_the_outline(self):
+        F = lambda x: np.array([[0., 0.], [x, 0.], [x, 3.], [0., 3.]])
+        s = scene.Steady()
+        s.outline(F(4.), [F(4.)])
+        for x in (4.05, 3.95, 5., 4., 5., 5., 4.02) * 5:
+            self.assertEqual(s.outline(F(x), [F(x)])[0][1][0], 4.)
+        for _ in range(4):
+            got = s.outline(F(5.), [F(5.)])
+        self.assertEqual(got[0][1][0], 5.)                                                        # really different, four looks long
+
+
 class SceneTest(unittest.TestCase):
     def test_people_are_not_furniture_and_not_in_the_wall(self):
         s, g, hit = scene.Scene(), world([(3.0, 3.3, 1.8, 2.1)], pose=(1.0, 2.0, 0.0)), [[2.0, 0.0], [2.0, .05]]
@@ -252,6 +294,24 @@ class SceneTest(unittest.TestCase):
         d = s.json(0)
         self.assertEqual((len(d["people"]), d["room"]["things"]), (1, []))
 
+    def test_both_cameras_one_person(self):
+        s, g = scene.Scene(), world(pose=(1.0, 2.0, 0.0))
+        up = []
+        for k in range(1, 25):                                             # the depth camera sees the raised hand, the front camera only legs
+            look = {"t": k * .2, "list": [(0.0, 1.6, True, None)]}
+            front = {"t": k // 2 * .4, "list": [(.05, 1.9, False, None), (-.5, 2.0, False, None)]}
+            s.look(k * .2, g, None, dict(t=k * .2 + (k % 3) * .06, seen=look, front=front))
+            up.append([p.get("hand") for p in s.json(0)["people"]])
+        self.assertEqual(up[-10:], [[True, False]] * 10)
+        s.look(20.0, g, None, dict(t=20.0, seen=look, front=front))         # an old look is no look
+        self.assertEqual(s.json(0)["people"], [])
+
+    def test_a_robot_is_shown_as_a_robot(self):
+        s, g = scene.Scene(), world(pose=(1.0, 2.0, 0.0))
+        for k in range(1, 9):
+            s.look(k * .2, g, None, dict(t=k, seen=[(0.0, 1.6, False, None if k > 5 else True), (.5, 1.6, False, False)]))
+        self.assertEqual([p.get("robot", False) for p in s.json(0)["people"]], [True, False])
+
     def test_a_plant_behind_a_sofa_is_not_on_it(self):
         n, sofa = scene.Names(), [dict(k="object", x=2.0, y=3.0, a=0.0, l=2.1, w=1.0, sure=True)]
         for k in (0.0, 1.0, 2.0):
@@ -272,22 +332,142 @@ class NamesTest(unittest.TestCase):
         n = scene.Names()
         box = [dict(k="object", x=2.0, y=1.0, a=0.0, l=.5, w=1.2)]
         n.add(0.0, "sofa", 2.1, 1.1, .9)
-        self.assertEqual(n.onto(box)[0]["k"], "object")                   # once is not enough
         n.add(1.0, "sofa", 2.0, 1.0)
-        n.add(1.0, "plant", 5.0, 1.0)
+        self.assertEqual(n.onto(box)[0]["k"], "object")                   # twice is not enough
+        n.add(2.0, "sofa", 2.0, 1.0)
+        n.add(1.0, "plant", 5.0, 1.0, 0.0, True)
+        self.assertEqual(len(n.onto(box)), 1)                             # nor once, however sure
         n.add(2.0, "plant", 5.1, 1.0)
         t = n.onto(box)
         self.assertEqual([q["k"] for q in t], ["sofa", "plant"])
         self.assertGreater(t[0]["l"], t[0]["w"])
         self.assertEqual(box[0]["k"], "object")
 
+    def test_chairs_in_a_row_are_no_sofa(self):
+        n, row = scene.Names(), [dict(k="object", x=2.0, y=1.0, a=0.0, l=1.7, w=.6)]
+        for k in range(6):
+            n.add(k, "chair", 2.0, 1.0, .55)
+        self.assertEqual(n.onto(row)[0]["k"], "chair")
+        for k in range(6, 12):
+            n.add(k, "sofa", 2.0, 1.0, .75)
+        self.assertEqual(n.onto(row)[0]["k"], "sofa")
+
+    def test_what_the_picture_cuts_off_makes_no_name_and_changes_none(self):
+        n = scene.Names()
+        for k in range(20):
+            n.add(k, "sofa", 2.0, 1.0, 1.7, True, True)
+        self.assertEqual(n.list, [])
+        for k in range(3):
+            n.add(k, "sofa", 2.0, 1.0, 1.7)
+        a = dict(n.list[0])
+        for k in range(20, 40):
+            n.add(k, "chair", 2.3, 1.2, .4, True, True)
+        self.assertEqual(n.list, [dict(a, t=39)])
+
+    def test_two_chairs_in_one_picture_are_not_two_looks(self):
+        n, box = scene.Names(), [dict(k="object", x=2.0, y=1.0, a=0.0, l=.5, w=.5), dict(k="object", x=2.0, y=1.7, a=0.0, l=.5, w=.5)]
+        for k in range(3):
+            self.assertEqual([q["k"] for q in n.onto(box)], ["object"] * 2)
+            for y in (1.0, 1.1, 1.7):
+                n.add(k, "chair", 2.0, y, .5)
+        self.assertEqual([q["k"] for q in n.onto(box)], ["chair"] * 2)
+
+    def test_the_whole_way_from_the_picture_to_the_app(self):
+        """Both cameras: a sofa in view for some looks, then only a piece of the sofa, called a chair."""
+        for front in (True, False):
+            g, s, W, H = world(rects=((3.0, 3.6, .2, 1.8),)), scene.Scene(), *((1920, 1080) if front else (640, 480))
+            sp = spotter.Spotter.__new__(spotter.Spotter)
+            sp.worker = Mock(cam_x=.3, stand=lambda: (0.0, .35), scan=lambda: np.array([[2.0, y] for y in np.linspace(-.45, .45, 40)]))
+            sp.cam = sight.View()
+            sp.cam.fx = sp.cam.fy = 600.0
+            sp.cam.cx, sp.cam.cy = W / 2, H / 2
+
+            def look(t, *boxes):
+                net = lambda img: [(k, tuple(v * q for v, q in zip(b, (W, H, W, H))), sc) for k, b, sc in boxes]  # noqa: E731
+                img = np.zeros((H, W, 3), np.uint8)
+                L = sp.look_front(net, img) if front else sp.look(net, img, np.full((H, W), 1.7, np.float32))
+                self.assertEqual(len(L), len(boxes))
+                s.look(t, g, np.array([[2.0, 0.0]] * 5), None, .3, {"t": t, "pose": g.pose, "list": L})
+                return [q["k"] for q in s.json(0)["room"]["things"]]
+            seen = [look(t, ("sofa", (.3, .4, .7, .8) if front else (.1, .4, .9, .8), .7)) for t in range(12)]
+            self.assertNotIn("sofa", seen[0] + seen[1])
+            self.assertIn("sofa", seen[-1])
+            for t in range(12, 40):
+                self.assertEqual(look(t, ("chair", (.0, .4, .55, .8), .9)).count("sofa"), 1)
+                self.assertNotIn("chair", look(t + .5))
+
     def test_decode(self):
-        out = np.zeros((1, 84, 5), np.float32)
-        for k, (c, x) in enumerate(((56, 100), (56, 102), (58, 100), (0, 300), (56, 500))):
-            out[0, :4, k], out[0, 4 + c, k] = (x, 200, 80, 120), .9 - .1 * k
+        out = np.zeros((1, 84, 10), np.float32)
+        for k, (c, x, y, w, s) in enumerate(((56, 100, 200, 80, .9), (56, 102, 200, 80, .8), (58, 100, 200, 80, .7), (0, 300, 200, 80, .9), (56, 500, 200, 80, .66),
+                                             (72, 1000, 200, 80, .84), (60, 700, 200, 80, .69), (24, 300, 190, 40, .9), (26, 900, 200, 40, .81), (39, 1100, 200, 80, .9))):
+            out[0, :4, k], out[0, 4 + c, k] = (x, y, w, 120), s
         r = spotter.decode(out, 1.0, 0, 80)
-        self.assertEqual(sorted(k for k, _, _ in r), ["chair", "chair", "plant"])          # the twin is gone, people come from the pose model
+        self.assertEqual([(k, round(b[0])) for k, b, _ in r], [("chair", 60), ("bag", 880), ("chair", 460)])
+        # gone: the twin, the second name of the same thing, the person, a door that looks like a fridge, a table he is not sure of, a bag somebody carries, a bottle
         self.assertAlmostEqual(min(b[1] for _, b, _ in r), 60)
+
+    def test_a_wall_is_no_bag_and_a_wide_thing_no_fridge(self):
+        n = scene.Names()
+        for t in range(5):
+            n.add(float(t), "fridge", 1., 1., 2.0, True)
+            n.add(float(t), "bag", 3., 0., .4, True)
+        self.assertEqual([s["k"] for s in n.list], ["bag"])
+        wall = dict(k="object", x=3., y=0., a=0., l=1.8, w=.3)
+        self.assertEqual([(q["k"], q["l"]) for q in n.onto([wall]) if q["l"] > 1], [("object", 1.8)])
+
+    def test_two_rooms_are_compared_fast(self):
+        """2026-12-28: half of every second on Neo, and the control loop waited."""
+        r = np.random.default_rng(1)
+        P, Q = [r.normal(0, 5, (60, 2)) for _ in range(4)], [r.normal(0, 5, (60, 2)) for _ in range(4)]
+        slow = max(scene._nearest(Q, *p)[2] for p in np.vstack(P).tolist())
+        t = time.perf_counter()
+        self.assertAlmostEqual(scene._off(P, Q), slow, 9)
+        self.assertLess(time.perf_counter() - t, .1)
+        self.assertEqual((scene._off([], Q), scene._off(P, [])), (0.0, 9.0))
+
+
+class ModelTest(unittest.TestCase):
+    def start(self, path, net=None):
+        said, there = [], threading.Event()
+
+        def log(s):
+            said.append(s)
+            there.set()
+        with patch("spotter.Net", net) if net is not None else patch("spotter.PERIOD", 1.0):
+            sp = spotter.Spotter(Mock(), path, log)
+            self.assertTrue(there.wait(20))
+        return sp, said
+
+    def test_missing_or_broken_file_means_shapes(self):
+        with tempfile.TemporaryDirectory() as d:
+            broken = os.path.join(d, "objects.onnx")
+            for path in ("", os.path.join(d, "objects.engine")):
+                sp, said = self.start(path)
+                self.assertFalse(sp.ok)
+                self.assertIsNone(sp.last)
+                self.assertIn("No object model", said[0])
+                sp.watch()                                                 # wander.py goes on calling it
+            with open(broken, "wb") as f:
+                f.write(b"half a file")
+            sp, said = self.start(os.path.join(d, "objects.engine"))
+            self.assertFalse(sp.ok)
+            self.assertIn("not loaded", said[0])
+
+    def test_on_the_robot_never_on_the_cpu(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "objects.onnx"), "w").close()
+            with patch("importlib.util.find_spec", return_value=object()):
+                self.assertIsNone(spotter.pick(os.path.join(d, "objects.engine")))
+            with patch("importlib.util.find_spec", return_value=None):
+                self.assertTrue(spotter.pick(os.path.join(d, "objects.engine")).endswith(".onnx"))
+
+    def test_another_model_is_refused(self):
+        for out, good in (((1, 84, 5040), True), ((1, 56, 5040), False), ((1, 300, 6), False)):
+            with patch("perception._CvBackend", return_value=lambda x, o=out: np.zeros(o, np.float32)):
+                if good:
+                    self.assertEqual(spotter.Net("a.onnx")(np.zeros((1080, 1920, 3), np.uint8)), [])
+                else:
+                    self.assertRaises(ValueError, spotter.Net, "a.onnx")
 
 
 class CameraTest(unittest.TestCase):
@@ -310,7 +490,7 @@ class CameraTest(unittest.TestCase):
         w.watch()
         w._process(img, depth, 1.0, False)
         b = w.snap
-        self.assertEqual(len(b["seen"]), 1)
+        self.assertEqual(len(b["seen"]["list"]), 1)
         for k in set(a) - {"seen", "pts", "obs_xy"}:
             self.assertEqual(a[k], b[k], k)
 

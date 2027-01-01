@@ -319,6 +319,13 @@ class DockSensors:
                 self.recent = [(ts, t) for ts, t in self.recent if captured - ts < SMOOTH_S]
                 self.recent.append((captured, tag))
 
+    raw_at, keep = 0.0, False                    # time.time() of raw; keep: cars.py looks at every one of them
+    raw, raw_n, raw_viewers = None, 0, 0         # newest front picture without drawings, while somebody watches (both.py)
+
+    def watch(self, d):
+        with self.lock:
+            self.raw_viewers += d
+
     def frames(self):
         """MJPEG generator for the panel: annotated front-camera JPEGs as they come."""
         with self.lock:
@@ -348,12 +355,15 @@ class DockSensors:
                 self.jpeg, self.jpeg_n = buf.tobytes(), self.jpeg_n + 1
                 self.jcond.notify_all()
 
+    WATCH_S = 0.066                              # s between pictures while somebody watches: 15 a second instead of 8
+
     def _run(self):
+        tag_t, quick = -1e9, False
         while True:
             with self.lock:
-                viewing = self.viewers > 0
+                viewing, plain = self.viewers > 0, self.raw_viewers > 0
             enabled = self.enabled.is_set()
-            if not (enabled or viewing):
+            if not (enabled or viewing or plain):
                 time.sleep(0.2)
                 continue
             t0 = time.monotonic()
@@ -362,13 +372,23 @@ class DockSensors:
                     from dock_vision import FrontCamera, TagFinder
                     self._cam, self._finder = FrontCamera(), TagFinder()
                 img = self._cam.grab()
+                if plain and (self.keep or not enabled) and not viewing and img is not None:      # somebody watches: a quick picture, the tag only as often as always
+                    self.raw, self.raw_n, self.raw_at = img, self.raw_n + 1, time.time() - (time.monotonic() - t0)
+                    if t0 - tag_t < self.period - 0.02:
+                        time.sleep(max(0.0, self.WATCH_S - (time.monotonic() - t0)))
+                        continue
+                    tag_t, quick = t0, True
+                else:
+                    tag_t, quick = t0, False
                 tag = self._finder.find(img) if img is not None else None
                 # Timestamp the request, not the end of a potentially slow video RPC.
                 self._record(t0, tag, "" if img is not None else "No front frame")
+                if (plain or self.keep) and img is not None and not quick:
+                    self.raw, self.raw_n, self.raw_at = img, self.raw_n + 1, time.time() - (time.monotonic() - t0)
                 if viewing and img is not None:
                     self._publish(img, tag)
             except Exception as e:
                 self._record(t0, None, str(e) or "Camera error")
                 self.log("[dock] sensor error: %r" % e)
                 time.sleep(1.0)
-            time.sleep(max(0.0, self.period - (time.monotonic() - t0)))
+            time.sleep(max(0.0, (self.WATCH_S if quick else self.period) - (time.monotonic() - t0)))

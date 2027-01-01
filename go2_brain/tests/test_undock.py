@@ -87,6 +87,18 @@ class ChargeCycleTest(Base):
             self.assertEqual(r.collisions, 0)
             self.assertIn("not on the charger", ctl.api("/api/undock", {})["error"])
 
+    def test_waits_until_the_lidar_is_back(self):
+        """Switched off on the charger, it needs a while. It backed out on the last picture from before and gave up after 5 s: 2026-12-23."""
+        ctl, r = self.on_the_pad(50)
+        self.go(ctl, 3)
+        x, back = r.x, self.clock.t + 40
+        r.age = lambda t: 0. if self.clock.t > back else 9.
+        ctl.api("/api/undock", {"sure": True})
+        self.go(ctl, 30)
+        self.assertEqual((r.x, ctl.dockrun.phase), (x, "getup"))
+        self.go(ctl, 60, lambda: not ctl.leaving)
+        self.assertGreater(r.x, x + .4)
+
     def test_the_button_after_a_restart_on_the_pad(self):
         """It has never seen the floor behind. Somebody looked: go. Something on the map there still stops it.
         (The LiDAR is blind straight behind: that is why the app asks to look first.)"""
@@ -141,6 +153,15 @@ class ChargeCycleTest(Base):
             self.go(ctl, 2)
         self.assertEqual(m.call_count, 1)
 
+    def test_a_trick_from_the_remote_is_not_a_fall(self):
+        ctl, r = self.world()
+        r.state.imu_state.rpy, r.state.error_code = [0, -1.3, 0], 2011
+        self.go(ctl, 10)
+        self.assertNotIn("fell", [q["kind"] for q in ctl.alerts.list()])
+        r.state.error_code = 1001                                                     # not a trick (any more), and still on its side
+        self.go(ctl, 4)
+        self.assertIn("fell", [q["kind"] for q in ctl.alerts.list()])
+
     def test_heart_is_not_a_fall(self):
         ctl, r = self.world()
         r.state.imu_state.rpy = [0, -1.3, 0]
@@ -149,6 +170,33 @@ class ChargeCycleTest(Base):
         self.assertNotIn("fell", [q["kind"] for q in ctl.alerts.list()])
         self.go(ctl, 6)
         self.assertIn("fell", [q["kind"] for q in ctl.alerts.list()])
+
+    def test_stood_up_by_hand_and_lying_elsewhere_is_not_docked(self):
+        """2026-12-23: stood up from the charger in the app, lay down in the room later, and wanted to back off a charger."""
+        ctl, r = self.on_the_pad(62)
+        ctl.roam = True
+        self.go(ctl, 3)
+        r.action("recovery")
+        self.go(ctl, 6)
+        r.action("standdown")
+        r.charging = lambda: False
+        r.actions.clear()
+        self.go(ctl, 100)
+        self.assertEqual((r.actions, ctl.leaving), ([], False))
+
+    def test_the_current_is_gone_it_docks_again(self):
+        ctl, r = self.on_the_pad(62)
+        ctl.roam = True
+        self.go(ctl, 3)
+        r.charging = lambda: False                              # still lying there
+        self.go(ctl, 90, lambda: ctl.leaving)
+        self.assertTrue(ctl.leaving)
+
+    def test_hot_motors_stay_on_the_charger(self):
+        ctl, r = self.on_the_pad(95)
+        ctl.roam, ctl.heat.state, ctl.heat.over, ctl.heat.hot_t = True, "hot", 1, 1e9
+        self.go(ctl, 40)
+        self.assertEqual(r.actions, [])
 
     def test_stays_when_nobody_wanted_it_to_wander(self):
         ctl, r = self.on_the_pad(100)

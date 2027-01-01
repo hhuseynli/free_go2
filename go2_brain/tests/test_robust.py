@@ -119,6 +119,69 @@ class MapLockTest(unittest.TestCase):
         self.assertLess(abs(math.degrees(gridnav.wrap(got[2] - yaw))), 1.0)
         self.assertLess(math.hypot(got[0] - x, got[1] - y), .12)
 
+    def turning(self, lag, turning=None):
+        """Turns on the spot, 5 rad to the right and 5 back, in a room he knows. The picture runs ahead by lag s. -> worst and last map error, deg"""
+        rng, g, w = np.random.default_rng(0), gridnav.GridMap(), .45
+        lk = gridnav.MapLock(g, Mock())
+        if turning is not None:
+            lk.TURNING = turning
+        yaw, worst = 0., 0.
+        for i in range(420):
+            now, rate = i * .1, 0. if i < 100 or 210 <= i < 230 or i >= 340 else -w if i < 210 else w
+            yaw += rate * .1
+            np.random.seed(i)
+            p = np.concatenate([ROOM[rng.random(len(ROOM)) < .4]] * 2)
+            pts = np.column_stack([p, rng.choice([0., .2], len(p))]) + rng.normal(0, .015, (len(p), 3))
+            fa, fr = rng.uniform(-3.14, 3.14, 600), rng.uniform(.4, 1.1, 600)
+            pts = np.concatenate([pts, np.column_stack([fr * np.cos(fa), fr * np.sin(fa), rng.normal(-.32, .01, 600)])])
+            c, s = math.cos(rate * lag), math.sin(rate * lag)
+            raw = np.column_stack([c * pts[:, 0] - s * pts[:, 1], s * pts[:, 0] + c * pts[:, 1], pts[:, 2]]).astype(np.float32)
+            pose = (0., 0., gridnav.wrap(yaw), "lidar")
+            lk.stand(pose, (0., 0., rate), now)
+            lk.update(lk.points(raw), lk.pose(pose), now)
+            g.update(lk.points(raw), lk.pose(pose), now)
+            worst = max(worst, abs(math.degrees(lk.fix[2])))
+        return worst, abs(math.degrees(lk.fix[2]))
+
+    def test_the_map_does_not_turn_with_him(self):
+        """2026-12-28: he turned on the spot and the map turned 29 deg, his own heading was right all the time."""
+        self.assertGreater(self.turning(.2, turning=99.)[0], 4.)               # without the pause it does
+        worst, end = self.turning(.2)
+        self.assertLess(worst, 3.)
+        self.assertLess(end, 2.)
+
+    def test_a_crooked_picture_is_not_drawn_and_not_judged(self):
+        """2026-12-28: three maps lost in five minutes, each time in a fast turn, and the walls drawn meanwhile closed the corridor."""
+        lk, t, yaw = gridnav.MapLock(gridnav.GridMap(), Mock()), 0., 0.
+        lk.old = object()                                                      # he knows some of the place
+        seen = {}
+        for name, rate, secs in (("still", 0., 2.), ("curve", .45, 2.), ("fast", 1., 2.), ("after", 0., 3.)):
+            for _ in range(int(secs * 10)):
+                t, yaw = t + .1, yaw + rate * .1
+                lk.stand((0., 0., gridnav.wrap(yaw), "lidar"), (0., 0., rate), t)
+                seen.setdefault(name, []).append((lk.turning(t), lk.spinning(t)))
+        self.assertFalse(any(map(any, seen["still"])))
+        self.assertEqual(seen["curve"][-1], (True, False))                     # drawn, or he would not see that somebody left the doorway
+        self.assertEqual(seen["fast"][-1], (True, True))
+        self.assertEqual((seen["after"][2], seen["after"][-1]), ((True, True), (False, False)))
+        lk.old, lk.spin_t = None, t                                            # a map only just begun: better crooked than blind
+        self.assertFalse(lk.spinning(t))
+
+    def test_a_wrong_wall_cannot_turn_the_map_far(self):
+        lk, ask = gridnav.MapLock(gridnav.GridMap(), Mock()), math.radians(1.7)
+        def go(secs, sign=1, t0=0.):
+            for k in range(int(secs * 2)):
+                lk.fix = 0., 0., lk.fix[2] + sign * ask * lk._believed(sign * ask, t0 + k * .5)
+                lk.mine = lk.fix[2]
+            return math.degrees(lk.fix[2])
+        self.assertAlmostEqual(go(2.), 5., delta=.6)                          # a few degrees at once: a start that is a bit off
+        self.assertLess(go(18., t0=2.), 9.)                                   # after 20 s; it was 24 deg on the robot
+        self.assertLess(go(4., -1, 20.), 5.)                                  # and back is not held up
+        lk.fix = 0., 0., lk.fix[2] + 1.                                       # found on another map: that counts at once
+        before = lk.fix[2]
+        self.assertGreater(lk._believed(ask, 24.5) + lk._believed(-ask, 24.5), 0.)
+        self.assertEqual(lk.fix[2], before)
+
     def test_fix_is_kept_with_the_map(self):
         import tempfile
         g = gridnav.GridMap()
@@ -201,6 +264,37 @@ class StrayPointTest(unittest.TestCase):
         self.assertEqual(nav.dock_filter(cmd, lone, 1.2)[0][0], .25)
         self.assertEqual(nav.dock_filter(cmd, leg, 1.2)[0][0], 0.)
         self.assertEqual(nav.dock_filter(cmd, nose, 1.2)[0][0], 0.)
+
+
+class LoopGuardTest(unittest.TestCase):
+    """2026-12-28: single steps took up to 12 s while he walked."""
+
+    def guard(self, moving=True, remote=False):
+        import threading
+        import time
+        import wander
+        c = wander.Controller.__new__(wander.Controller)
+        c.args, c.robot, c.log = Mock(dry_run=False), Mock(), Mock()
+        c.robot.remote_active.return_value = remote
+        c.cmd_lock, c._send_stop, c.moving, c.SLOW_S = threading.Lock(), Mock(), moving, .3
+        threading.Thread(target=c.watch_loop, daemon=True).start()
+        for secs in (.05, .05, 1.0):
+            c.began = time.monotonic(), threading.get_ident()
+            if secs < .1:
+                c._send_stop.assert_not_called()
+            time.sleep(secs)
+        c.began = None
+        return c
+
+    def test_he_is_stopped_once_and_the_log_says_where(self):
+        c = self.guard()
+        c._send_stop.assert_called_once_with(force=True)
+        self.assertEqual(c.log.call_count, 1)
+        self.assertIn("test_robust.py", c.log.call_args[0][0])
+
+    def test_nothing_is_sent_when_he_stands_or_the_remote_has_him(self):
+        for kw in (dict(moving=False), dict(remote=True)):
+            self.guard(**kw)._send_stop.assert_not_called()
 
 
 if __name__ == "__main__":

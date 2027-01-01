@@ -102,9 +102,71 @@ def shift(a, d, cam_x):
     return math.atan2(d * math.tan(a), ahead), ahead
 
 
+def pairs(top, front, apart=math.radians(15), near=.7, off=1.0):
+    """The same person in both cameras. top, front: [(direction, forward distance or None, ...)].
+    -> [(index in top or None, index in front or None)], everybody once. Two people in one line stay two: their distances tell."""
+    todo = []
+    for i, p in enumerate(top):
+        for j, q in enumerate(front):
+            a = abs(p[0] - q[0])
+            if p[1] is None or q[1] is None:
+                if a < apart:
+                    todo.append((a / apart, i, j))
+                continue
+            m = math.hypot(p[1] - q[1], p[1] * math.tan(p[0]) - q[1] * math.tan(q[0]))
+            if m < near or a < apart and abs(p[1] - q[1]) < off:
+                todo.append((min(m / near, a / apart), i, j))
+    of, used = {}, set()
+    for _, i, j in sorted(todo):
+        if i not in of and j not in used:
+            of[i] = j
+            used.add(j)
+
+    def again(q):                                # a second box around somebody who is counted already: legs and body apart
+        return q[1] is not None and any(front[j][1] is not None and math.hypot(q[1] - front[j][1], q[1] * math.tan(q[0]) - front[j][1] * math.tan(front[j][0])) < .3 for j in used)
+    return [(i, of.get(i)) for i in range(len(top))] + [(None, j) for j, q in enumerate(front) if j not in used and not again(q)]
+
+
+def one(p, q):
+    """One person out of what both cameras say, each (direction, distance or None, hands up) or None. The depth camera measures; what it can not see,
+    the front camera adds."""
+    if p is None or q is None:
+        return tuple(p or q)
+    return (p[0], p[1] if p[1] is not None else q[1], max(p[2], q[2])) if len(p) > 2 else (p[0], p[1] if p[1] is not None else q[1])
+
+
 def merge(top, front, apart=math.radians(15)):
     """People of both cameras, each once. Who the depth camera sees counts from there: it measures the distance."""
-    return list(top) + [q for q in front if not any(abs(q[0] - p[0]) < apart for p in top)]
+    return [one(top[i] if i is not None else None, front[j] if j is not None else None) for i, j in pairs(top, front, apart)]
+
+
+def step_between(then, now):
+    """How he moved between two places on the map (x, y, yaw): (ahead, left, turned), seen from the first. None when that is not known, or the map jumped."""
+    if then is None or now is None:
+        return None
+    dx, dy, c, s = now[0] - then[0], now[1] - then[1], math.cos(then[2]), math.sin(then[2])
+    return (c * dx + s * dy, c * dy - s * dx, (now[2] - then[2] + math.pi) % (2 * math.pi) - math.pi) if math.hypot(dx, dy) < 1.0 else None
+
+
+def from_here(a, d, step, cam_x):
+    """Somebody seen from the first place, as seen from the second. -> (direction, forward distance or None), None when he is beside or behind him now."""
+    if step is None:
+        return a, d
+    if d is None:
+        a = a - step[2]
+        return (a, None) if abs(a) < math.radians(80) else None
+    x, y = cam_x + d - step[0], d * math.tan(a) - step[1]
+    c, s = math.cos(step[2]), math.sin(step[2])
+    ahead, left = c * x + s * y - cam_x, c * y - s * x
+    return (math.atan2(left, ahead), ahead) if ahead > .1 else None
+
+
+def points_there(pts, step):
+    """LiDAR points from the second place, as seen from the first."""
+    if step is None or pts is None or not len(pts):
+        return pts
+    c, s, p = math.cos(step[2]), math.sin(step[2]), np.asarray(pts, float)
+    return np.stack([c * p[:, 0] - s * p[:, 1] + step[0], s * p[:, 0] + c * p[:, 1] + step[1]], 1)
 
 
 class FrontEye:

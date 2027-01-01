@@ -7,7 +7,7 @@ TIMEOUT = 3104             # unitree_sdk2py RPC_ERR_CLIENT_API_TIMEOUT: no answe
 WAIT = 0.25                # s: a refusal comes at once
 
 
-def call(fn, *args, wait=WAIT, log=lambda m: print(m, flush=True)):
+def call(fn, *args, wait=WAIT, log=lambda m: print(m, flush=True), refused=None):
     """Sends it now. The answer if it comes within 'wait' s, otherwise 0; a later refusal is only logged."""
     lock, out, late = threading.Lock(), [], []
 
@@ -22,6 +22,8 @@ def call(fn, *args, wait=WAIT, log=lambda m: print(m, flush=True)):
             tell = bool(late) and out[0] != 0
         if tell:
             log("The robot refused %s after all (code %s)" % (getattr(fn, "__name__", "a command"), code))
+            if refused is not None:
+                refused(code)
     th = threading.Thread(target=run, daemon=True)
     th.start()
     th.join(wait)

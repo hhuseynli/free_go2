@@ -1,5 +1,5 @@
 {
- "next_seed": 6001100,
+ "next_seed": 6004800,
  "cases": [
   {
    "seed": 50084,
@@ -270,6 +270,401 @@
    "seed": 6001075,
    "kind": "nasty",
    "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6001266,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6001267,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6001277,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6001316,
+   "kind": "restart",
+   "note": "old map not found"
+  },
+  {
+   "seed": 6001422,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6001424,
+   "kind": "nasty",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6001455,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6001719,
+   "kind": "nasty",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6001771,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6001865,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6001922,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6001974,
+   "kind": "nasty",
+   "note": "timeout in explore/-"
+  },
+  {
+   "seed": 6002118,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6002168,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002201,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002207,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002264,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002457,
+   "kind": "nasty",
+   "note": "timeout in wait/-"
+  },
+  {
+   "seed": 6002670,
+   "kind": "nasty",
+   "note": "timeout in -/-"
+  },
+  {
+   "seed": 6002722,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002919,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002994,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002934,
+   "kind": "nasty",
+   "note": "Tag 0 not found"
+  },
+  {
+   "seed": 6002832,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6002874,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6003458,
+   "kind": "mission",
+   "note": "timeout in dock/lie"
+  },
+  {
+   "seed": 6003421,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6003417,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6003522,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6003528,
+   "kind": "cars",
+   "note": "did not get home: Aborted: a car is too close "
+  },
+  {
+   "seed": 6003609,
+   "kind": "map_off",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6003631,
+   "kind": "mission",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6003704,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, timeout"
+  },
+  {
+   "seed": 6003715,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, timeout"
+  },
+  {
+   "seed": 6003716,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6003719,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6003730,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6003701,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6003718,
+   "kind": "goto",
+   "note": "tapped: He knows no way there, He knows no way there, He knows no way there"
+  },
+  {
+   "seed": 6003717,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, It is too narrow for him there"
+  },
+  {
+   "seed": 6003722,
+   "kind": "goto",
+   "note": "tapped: He knows no way there, He knows no way there"
+  },
+  {
+   "seed": 6003729,
+   "kind": "goto",
+   "note": "tapped: He knows no way there, He knows no way there"
+  },
+  {
+   "seed": 6003812,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, It is too narrow for him there, timeout"
+  },
+  {
+   "seed": 6003825,
+   "kind": "goto",
+   "note": "tapped: timeout, timeout"
+  },
+  {
+   "seed": 6003806,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 7000222,
+   "kind": "cars",
+   "note": "froze next to the edge of the charger zone (6.0)"
+  },
+  {
+   "seed": 6003923,
+   "kind": "goto",
+   "note": "tapped: He cannot get there, He cannot get there, He cannot get there"
+  },
+  {
+   "seed": 6004066,
+   "kind": "mission",
+   "note": "Path blocked by something in front of the charger"
+  },
+  {
+   "seed": 6004001,
+   "kind": "goto",
+   "note": "tapped: He cannot get there, He cannot get there"
+  },
+  {
+   "seed": 6004015,
+   "kind": "turns",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 7100103,
+   "kind": "turns",
+   "note": "small doubts added up to being lost (6.1)"
+  },
+  {
+   "seed": 6004102,
+   "kind": "nasty",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6004124,
+   "kind": "restart",
+   "note": "old map not found"
+  },
+  {
+   "seed": 6004122,
+   "kind": "turns",
+   "note": "lost his place 1 times, nobody carried him"
+  },
+  {
+   "seed": 6004110,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, It is too narrow for him there"
+  },
+  {
+   "seed": 6004108,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, It is too narrow for him there"
+  },
+  {
+   "seed": 6004126,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, It is too narrow for him there"
+  },
+  {
+   "seed": 6004108,
+   "kind": "turns",
+   "note": "timeout in explore/-"
+  },
+  {
+   "seed": 6004102,
+   "kind": "map_off",
+   "note": "timeout in dock/lie"
+  },
+  {
+   "seed": 6004248,
+   "kind": "dock",
+   "note": "Front camera unavailable, no free side"
+  },
+  {
+   "seed": 6004227,
+   "kind": "nasty",
+   "note": "timeout in -/-"
+  },
+  {
+   "seed": 6004216,
+   "kind": "cars",
+   "note": "did not get home:  "
+  },
+  {
+   "seed": 6004225,
+   "kind": "turns",
+   "note": "lost his place 1 times, nobody carried him"
+  },
+  {
+   "seed": 6004200,
+   "kind": "turns",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6004204,
+   "kind": "goto",
+   "note": "timeout in dock/settle"
+  },
+  {
+   "seed": 6004321,
+   "kind": "cars",
+   "note": "TOUCHED A CAR [('car', -0.94, 1.02, -101, (-0.22, 0.0, -0.05))]"
+  },
+  {
+   "seed": 6004307,
+   "kind": "turns",
+   "note": "lost his place 1 times, nobody carried him"
+  },
+  {
+   "seed": 6004301,
+   "kind": "cars",
+   "note": "did not get home: Aborted: a car is too close "
+  },
+  {
+   "seed": 6004320,
+   "kind": "goto",
+   "note": "tapped: It is too narrow for him there, It is too narrow for him there"
+  },
+  {
+   "seed": 6004405,
+   "kind": "map_off",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6004517,
+   "kind": "turns",
+   "note": "lost his place 1 times, nobody carried him"
+  },
+  {
+   "seed": 6004516,
+   "kind": "turns",
+   "note": "Aborted: not where I thought"
+  },
+  {
+   "seed": 6004613,
+   "kind": "goto",
+   "note": "timeout in dock/search"
+  },
+  {
+   "seed": 6004614,
+   "kind": "turns",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6004700,
+   "kind": "mission",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6004709,
+   "kind": "restart_other",
+   "note": "FOUND a map of another office"
+  },
+  {
+   "seed": 6004704,
+   "kind": "goto",
+   "note": "tapped: He cannot get there, He cannot get there, He cannot get there"
+  },
+  {
+   "seed": 6004717,
+   "kind": "turns",
+   "note": "timeout in go/-"
+  },
+  {
+   "seed": 6004700,
+   "kind": "guard",
+   "note": "timeout in go/-"
   }
  ]
 }

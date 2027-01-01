@@ -1,8 +1,9 @@
 """Living like a dog: strolls, standing about, sitting, naps by a wall, getting up for people. No network, no robot."""
 import collections
+import math
 import random
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -44,7 +45,7 @@ class LifeTest(Base):
         ctl.auto = True
         return ctl, r
 
-    def test_a_while_in_the_room(self, minutes=25):
+    def test_a_while_in_the_room(self, minutes=15):
         random.seed(3)
         ctl, r = self.dog(battery=80)
         states = collections.Counter()
@@ -55,15 +56,11 @@ class LifeTest(Base):
             states[s] += 1
         n = sum(states.values())
         print({k: round(v / n, 2) for k, v in states.items()}, "odo", round(r.odo), "hits", r.collisions, collections.Counter(a[1] for a in self.log))
-        self.assertTrue(.08 < states["LIFE walking"] / n < .5, states)
-        self.assertGreater(states["REST"] / n, .1)
+        self.assertGreater(states["LIFE walking"] / n, .75, states)      # always on the move
         self.assertEqual(states["WANDER"], 0)
         did = [a[1] for a in self.log]
-        self.assertTrue({"sitdown", "standdown"} <= set(did))
+        self.assertFalse({"sitdown", "standdown"} & set(did))           # rests on the charger only
         self.assertLessEqual(r.collisions, 1)
-        for _, a, (x, y) in self.log:                                   # naps beside something, not in the middle
-            if a == "standdown":
-                self.assertLess(np.hypot(r.surface[:, 0] - x, r.surface[:, 1] - y).min(), 1.4)
 
     def nap(self, ctl):
         ctl._rest_down(life.NAP, self.clock.t)
@@ -152,18 +149,61 @@ class LifeTest(Base):
         self.assertGreater(r.odo, 1.)
         self.assertEqual(r.collisions, 0)
 
-    def test_choice(self):
+    def test_one_stroll_after_the_other(self):
         lf = life.Life(0., random.Random(1))
-        lf.now = life.STROLL
-        n = collections.Counter()
-        for _ in range(300):
-            lf.nap_t = -1e9
-            lf.now = life.STROLL
-            n[lf.choose(0., "sleepy", True)] += 1
-        self.assertGreater(n[life.NAP], n[life.LINGER])
-        lf.now = life.STROLL
-        lf.nap_t = -1e9
-        self.assertNotEqual({lf.choose(0., "calm", False) for _ in range(20)} & {life.NAP}, {life.NAP})
+        for mood in ("calm", "sleepy", "excited", "curious"):
+            for was in (None, life.STROLL, life.LINGER, life.SIT, life.NAP):
+                lf.now, lf.nap_t = was, -1e9
+                self.assertEqual(lf.choose(0., mood, True), life.STROLL)
+        lf.begin(life.LINGER, 100.)                                     # with somebody he met: a moment
+        self.assertLessEqual(lf.until - 100., 5.)
+
+
+class ElsewhereTest(unittest.TestCase):
+    def test_not_always_the_room_he_knows_best(self):
+        lf = life.Life(0., random.Random(1))
+        rnd = random.Random(2)
+        room = lambda x, n: [(x + rnd.uniform(0, 3), rnd.uniform(0, 3)) for _ in range(n)]
+        c = room(10., 60) + room(0., 2000)                              # the other room: a few steps, long ago
+        goals = [lf.elsewhere(c)[0] > 5. for _ in range(400)]
+        self.assertGreater(sum(goals), 200)
+        self.assertLess(sum(goals), 380)
+
+
+class SurveyTest(unittest.TestCase):
+    """2026-12-28: on a new map he stopped exploring after 10 m."""
+
+    def test_he_walks_about_the_whole_place_first(self):
+        import cv2
+        from gridnav import RES
+        from tests.test_homing import Clock, make
+        for scene in ("room", "tight"):
+            random.seed(5)
+            np.random.seed(5)
+            clock = Clock()
+            with patch("time.monotonic", clock):
+                ctl, r = make(scene, [(-2.5, -.5)], (-2.5, -.5, 0.), (-2.9, -.6, math.pi), battery=90)
+                ctl.args.life, ctl.args.no_pauses, ctl.auto = True, True, True
+                ctl.life.new_place()
+                log = ctl.log
+                for _ in range(9000):
+                    clock.t += .1
+                    ctl.step(clock.t)
+                    if ctl.life.whole:
+                        break
+                self.assertTrue(ctl.life.whole, scene)
+                self.assertEqual(r.collisions, 0)
+                left = len(ctl.life.left_out)
+                self.assertEqual(ctl.life._to_unseen(ctl.grid, ctl.pose, clock.t), [])
+                self.assertLessEqual(left, 1, scene)
+                xs = np.array(ctl.grid.trail)
+                self.assertGreater(np.ptp(xs[:, 0]), 3., scene)                    # not only where he began
+                for _ in range(100):
+                    clock.t += .1
+                    ctl.step(clock.t)
+                self.assertTrue(ctl.life.whole or ctl.life.trip is not None, scene)  # and not again, unless he sees a new place from there
+                ctl.reset_map()
+                self.assertFalse(ctl.life.whole)
 
 
 if __name__ == "__main__":

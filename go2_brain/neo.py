@@ -6,9 +6,6 @@ import math
 import re
 import unicodedata
 
-import homing
-from nav import Follower
-
 NAMES = ("neo", "nio", "neyo", "нео", "нэо", "нио")
 NOT_NAME = ("motor", "мотор", "robot", "робот")      # words that start like this: "Neo Motors" is not a call
 LISTEN_S = 8.0         # s: after "Neo" alone the next words count as a command
@@ -33,6 +30,7 @@ PHRASES = {
     "card": ("card", "give a card", "give me a card", "give card", "карту", "дай карту", "карточку", "карточка", "дай карточку", "визитку",
              "дай визитку", "kart ver", "kart", "vizitka ver", "vizitka"),
     "speak": ("speak", "bark", "голос", "hür", "səs ver"),
+    "play": ("play", "let's play", "play with me", "play a game", "поиграем", "давай играть", "давай поиграем", "oynayaq", "gəl oynayaq", "mənimlə oyna", "oyun"),
     "follow": ("follow me", "follow", "за мной", "следуй за мной", "ardımca gəl", "arxamca gəl"),
 }
 
@@ -67,7 +65,7 @@ _SAME = {"b": "p", "d": "t", "g": "k", "q": "k", "z": "s", "c": "s", "j": "s", "
 _GREET = {words(w)[0] for w in ("hey", "ey", "ay", "ei", "эй", "ай", "хэй", "хей", "ok", "okay")}
 _FILL = {w for t in ("please", "пожалуйста", "zəhmət olmasa", "bir az", "elə", "ele", "ilə", "сделай", "давай", "для нас", "mənə", "мне",
                      "can", "could", "yourself", "now", "ka", "ка") for w in words(t)}
-_NAME = ("nio", "mio", "niu", "nia", "niil", "nil", "nion", "lio")    # what "Neo" turns into, folded. Not "но", "ну", "now":
+_NAME = ("nio", "mio", "niu", "nia", "niil", "nil", "nion", "mion", "lio")    # what "Neo" turns into, folded. Not "но", "ну", "now":
 #                                                                       "ну, сядь" is what people say to each other
 
 
@@ -173,6 +171,13 @@ def parse(text, called=False):
     return None, any(q[1] for q in got)
 
 
+def _walking():
+    """Only needed to walk to somebody. ears.py wants just the words, and runs with another numpy than scipy expects."""
+    global homing, Follower
+    import homing
+    from nav import Follower
+
+
 class Come:
     """Walk to whoever called. look (standing, the picture is blurred while turning) -> turn a step -> ... -> go -> done | failed."""
     LOOK_S, STEP, TURN = 1.0, math.radians(40), 0.5
@@ -181,6 +186,7 @@ class Come:
     BLOCKED_S = 1.5              # something is in the way: go round it on the map
 
     def __init__(self, now, yaw, bearing=None):
+        _walking()
         self.began = self.since = self.seen_t = now
         self.phase, self.result, self.info = "look", "", "Looking for you"
         self.turned, self.hits, self.near_t = 0.0, 0, None
@@ -220,7 +226,8 @@ class Come:
             ring = [(px + q * math.cos(a), py + q * math.sin(a)) for q in (1.2, 1.5) for a in (k * math.pi / 8 for k in range(16))]
             ring.sort(key=lambda c: math.hypot(c[0] - pose[0], c[1] - pose[1]))
             ring = [c for c in ring if math.hypot(c[0] - pose[0], c[1] - pose[1]) > 0.5]
-            self.path = homing.route(grid, pose, ring, now)
+            # It keeps the spot it is walking to: choosing the nearest one again and again made it circle (a near one does not count)
+            self.path = self.path and homing.route(grid, pose, [self.path[-1]], now) or homing.route(grid, pose, ring, now)
         if not self.path:
             return self.end("failed", "No way to you")
         end = self.path[-1]

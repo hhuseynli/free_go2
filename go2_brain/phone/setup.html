@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Neo: alerts on this phone</title>
+<style>body{background:#17181A;color:#F2F2F0;font:17px/1.5 system-ui,sans-serif;margin:0 auto;max-width:34rem;padding:24px 20px 60px}h1{font-size:26px;line-height:1.2}h2{font-size:20px;margin:32px 0 8px}li{margin:10px 0}a{color:#FFB454}.b{display:inline-block;background:#FFB454;color:#17181A;padding:12px 18px;border-radius:12px;text-decoration:none;font-weight:600}small{color:#A9AAA6}</style></head><body>
+<h1>Get Neo's alerts, even with the app closed</h1>
+<p>Do this once on each phone. The phone must be on the same Wi-Fi as Neo.</p>
+<div id="ios"><h2>iPhone (iOS 16.4 or newer)</h2><ol>
+<li>Open this page in <b>Safari</b>. Tap <a href="/neo-ca.crt">Neo's certificate</a>, then <b>Allow</b>.</li>
+<li>Settings &rarr; General &rarr; <b>VPN &amp; Device Management</b> &rarr; Neo &rarr; <b>Install</b>.</li>
+<li>Settings &rarr; General &rarr; About &rarr; <b>Certificate Trust Settings</b> &rarr; switch on <b>Neo</b>.</li>
+<li>In Safari open <a class="s">Neo's safe address</a>. Tap Share &rarr; <b>Add to Home Screen</b>.</li>
+<li>Open Neo <b>from the home screen</b> &rarr; More &rarr; <b>Send alerts to this phone</b> &rarr; Allow.</li>
+<li>Tap <b>Send a test alert</b> and close the app. It comes in 10 seconds.</li></ol></div>
+<div id="and"><h2>Android (Chrome)</h2><ol>
+<li>Tap <a href="/neo-ca.crt">Neo's certificate</a> to download it.</li>
+<li>Settings &rarr; search for <b>CA certificate</b> &rarr; Install anyway &rarr; choose <b>neo-ca.crt</b>. <small>Android warns here. This certificate can only vouch for Neo's own address.</small></li>
+<li>In Chrome open <a class="s">Neo's safe address</a> &rarr; menu &rarr; <b>Add to Home screen</b> &rarr; Install.</li>
+<li>Open Neo &rarr; More &rarr; <b>Send alerts to this phone</b> &rarr; Allow.</li>
+<li>Tap <b>Send a test alert</b> and close the app. It comes in 10 seconds.</li></ol></div>
+<p><a class="b" href="/">Back to Neo</a></p>
+<script>for (const a of document.querySelectorAll(".s")) { a.href = "https://" + location.hostname + ":8443/"; a.textContent = a.href; }
+if (/Android/.test(navigator.userAgent)) document.body.insertBefore(document.getElementById("and"), document.getElementById("ios"));</script>
+</body></html>

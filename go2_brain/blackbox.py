@@ -12,6 +12,17 @@ def r(v, n=3):
     return None if v is None else [round(float(q), n) for q in v]
 
 
+def unused(path):
+    """This name, or with _2, _3... when a file has it. After a power cut the clock can start in the past, and then names made from the time come again."""
+    head, name = os.path.split(path)
+    base, dot, ext = name.partition(".")
+    n = 1
+    while os.path.exists(path):
+        n += 1
+        path = os.path.join(head, "%s_%d%s%s" % (base, n, dot, ext))
+    return path
+
+
 class BlackBox:
     KEEP = 40
 
@@ -21,7 +32,7 @@ class BlackBox:
         old = sorted(f for f in os.listdir(folder) if f.startswith("run_") and f.endswith(".jsonl.gz"))
         for f in old[:max(0, len(old) - self.KEEP + 1)]:
             os.remove(os.path.join(folder, f))
-        self.path = os.path.join(folder, time.strftime("run_%Y%m%d_%H%M%S.jsonl.gz"))
+        self.path = unused(os.path.join(folder, time.strftime("run_%Y%m%d_%H%M%S.jsonl.gz")))
         threading.Thread(target=self._write, daemon=True).start()
 
     def put(self, d):
@@ -50,6 +61,27 @@ def frame(ctl, raw, pose, cmd, state, charging, remote):
     d = dict(state=state, cmd=r(cmd), raw=r(raw and raw[:3]), map=r(pose and pose[:3]), vel=r(v),
              high=None if st is None else round(float(st.body_height), 3), soc=rb.battery, charging=charging, remote=bool(remote))
     d["fix"] = r(ctl.lock_map.fix, 4)                    # drift taken out of the odometry so far
+    t = ctl.robot.temps() if hasattr(ctl.robot, "temps") else None
+    if isinstance(t, list):
+        d["temp"] = t                                    # leg motors, order as in heat.NAMES
+    f = rb.faults() if hasattr(rb, "faults") else None
+    if isinstance(f, tuple) and (any(f[0] or ()) or f[1] or f[2] and f[2][0]):
+        d["faults"] = f
+    sport = getattr(st, "error_code", None)
+    if isinstance(sport, int):
+        d["sport"] = sport                               # looks like a state, not an error: always 100 so far
+    snap = getattr(ctl, "people_now", None)
+    if snap:
+        d["people"] = snap                               # who he sees: [direction, distance, "greet" or "not" (a robot, or not clear yet)]. No pictures, no names
+    disp = ctl.disp.status() if getattr(ctl, "disp", None) is not None else None
+    if isinstance(disp, dict):
+        d["disp"] = [disp.get("online"), disp.get("phase"), (disp.get("device") or {}).get("uptime_s")]
+    trick = getattr(ctl, "trick", None)
+    if trick is not None and trick.active() and st is not None:
+        d["trick"] = [trick.name, trick.phase, r(getattr(getattr(st, "imu_state", None), "rpy", None))]
+    gait = getattr(getattr(ctl, "gait", None), "now", None)
+    if gait is not None:
+        d["gait"] = gait
     if ctl.trust.fit is not None:
         d["fit"] = round(ctl.trust.fit, 2)
     if dr is not None:

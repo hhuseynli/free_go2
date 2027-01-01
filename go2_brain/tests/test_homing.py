@@ -90,6 +90,57 @@ class HomingTest(unittest.TestCase):
         run(ctl, r, self.clock)
         self.arrived(ctl, r)
 
+    def coming(self, tag, secs=1., pose=(0., 0., 0.), pad=(3., 2., 1.)):
+        """A Homing that sees this from one place. pad: where the map has the charger."""
+        p = homing.Pad()
+        p.pose = pad
+        h = homing.Homing(Mock(blocked=Mock(return_value=np.zeros((4, 4), bool)), known=np.zeros((4, 4), bool)), Mock(), p, 0., log=Mock())
+        for k in range(int(secs * 10)):
+            if h._sight(tag, pose, k * .1):
+                return h, True
+        return h, False
+
+    def test_docks_from_where_he_sees_the_code(self):
+        """2026-12-28: it was 1.5 m in front of him, 14 deg to the left, and he turned to the right, where the map had the charger."""
+        h, go = self.coming((1.75, .38, .3, 12.))
+        self.assertTrue(go)
+        self.assertEqual(h.side, 1)
+        self.assertEqual(self.coming((1.75, -.38, .3, 12.))[0].side, -1)
+
+    def test_a_glimpse_is_not_enough(self):
+        self.assertFalse(self.coming((1.75, .38, .3, 12.), secs=.3)[1])
+
+    def test_too_far_or_aslant_it_only_corrects_the_map(self):
+        for tag in ((2.9, .2, .1, 3.), (1.6, .1, 1.4, 20.), (1.6, .1, .2, 50.)):
+            h, go = self.coming(tag)
+            self.assertFalse(go, tag)
+            x, y, a = h._pad().pose
+            self.assertAlmostEqual(x + homing.TAG_AHEAD * math.cos(a), tag[0], 5)
+            self.assertAlmostEqual(y + homing.TAG_AHEAD * math.sin(a), tag[1], 5)
+        self.assertEqual(h.pad.pose, (3., 2., 1.))                       # the saved place stays: only charging teaches it
+        h._sight(None, (0., 0., 0.), 1. + h.MARK_S + 1.)
+        self.assertIs(h._pad(), h.pad)
+
+    def test_not_again_from_where_docking_failed(self):
+        h, _ = self.coming((1.75, .38, .3, 12.))
+        h.tried.append((.1, .1))
+        self.assertFalse(any(h._sight((1.75, .38, .3, 12.), (0., 0., 0.), 5. + k * .1) for k in range(20)))
+        self.assertTrue(any(h._sight((1.75, .38, .3, 12.), (.6, 0., 0.), 8. + k * .1) for k in range(20)))
+
+    def test_the_camera_looks_for_the_code_only_on_the_way_home(self):
+        ctl, r = make("tight", self.TIGHT, (2., -1.4, 0.), (-2.9, -.6, math.pi))
+        ctl.args.sim, s = False, Mock(latest=Mock(return_value=([], "")))
+        ctl.dock_sens = s
+        self.assertIsNone(ctl._home_tag(1.))
+        s.set_enabled.assert_called_once_with(True)
+        ctl._home_eye_off(Mock(active=lambda: True), None)
+        s.set_enabled.assert_called_once_with(True)
+        ctl._home_eye_off(Mock(active=lambda: False), Mock(active=lambda: True))       # docking needs it
+        s.set_enabled.assert_called_once_with(True)
+        ctl._home_tag(2.)
+        ctl._home_eye_off(Mock(active=lambda: False), None)
+        s.set_enabled.assert_called_with(False)
+
     def test_specks_in_the_doorway(self):
         ctl, r = make("tight", self.TIGHT + [(x, 1.) for x in np.arange(-.6, .8, .1)], (.7, 1., 0.), (-2.9, -.6, math.pi))
         for y in np.arange(.65, 1.35, .1):
@@ -188,7 +239,7 @@ class RulesTest(unittest.TestCase):
         self.assertIn("charging", self.ctl._go_home())
         self.r.charging = lambda: False
         self.ctl.pad.forget()
-        self.assertIn("not on the map", self.ctl._go_home())
+        self.assertIn("where his charger is", self.ctl._go_home())
 
     def test_wandering_stays_on_when_battery_is_fine(self):
         self.ctl.auto = True
@@ -318,6 +369,165 @@ class RulesTest(unittest.TestCase):
     def test_map_picture_shows_the_charger(self):
         g = self.ctl.grid
         self.assertNotEqual(self.ctl.map_png(), g.render(None, None))
+
+
+class GotoTest(HomingTest):
+    """A place tapped on the map (the owner, 2026-12-28)."""
+    TOUR = [(0., 0.), (-2., -1.), (2., -2.), (0., 1.5), (2.5, .8)]
+    test_through_the_doorway = test_around_a_new_obstacle = None
+
+    def room(self, start=(2.5, .8, 0.)):
+        return make("room", self.TOUR, start, (-3.3, .2, math.pi))
+
+    def test_he_walks_there_and_stands(self):
+        for on_auto in (False, True):
+            ctl, r = self.room()
+            ctl.auto = on_auto
+            self.assertTrue(ctl.api("/api/goto", {"x": -2., "y": -1.})["ok"])
+            self.assertEqual((ctl.auto, ctl._homeward()), (False, False))
+            self.assertEqual(ctl.scene_json()["goto"], {"x": -2., "y": -1.})
+            run(ctl, r, self.clock)
+            self.assertEqual(ctl.home.phase, "there", ctl.home.info)
+            self.assertLess(math.hypot(r.x + 2., r.y + 1.), .5)
+            self.assertEqual(r.collisions, 0)
+            x, y = r.x, r.y
+            for _ in range(50):
+                self.clock.t += .1
+                ctl.step(self.clock.t)
+            self.assertLess(math.hypot(r.x - x, r.y - y), .08)
+            self.assertEqual((ctl.status["goto"]["phase"], ctl.status["home"]["active"]), ("there", False))
+            self.assertNotIn("goto", ctl.scene_json())
+
+    def test_stop_and_cancel_and_the_charger_after_it(self):
+        for path, body in (("/api/stop", {}), ("/api/goto", {"on": False})):
+            ctl, r = self.room()
+            ctl.api("/api/goto", {"x": -2., "y": -1.})
+            for _ in range(20):
+                self.clock.t += .1
+                ctl.step(self.clock.t)
+            self.assertEqual(ctl.status["goto"]["phase"], "go")
+            self.assertTrue(ctl.api(path, body)["ok"])
+            self.assertFalse(ctl.home.active())
+            self.assertFalse(ctl.home_wanted)
+        ctl.api("/api/goto", {"x": -2., "y": -1.})
+        self.assertTrue(ctl.api("/api/home", {"on": True})["ok"])           # home counts more
+        self.assertTrue(ctl._homeward())
+        self.assertIn("charger", ctl.api("/api/goto", {"x": -2., "y": -1.})["error"])
+
+    def test_no_place_no_walk(self):
+        ctl, r = self.room()
+        for body in ({}, {"x": 1.}, {"x": "1", "y": 2.}, {"x": float("nan"), "y": 0.}, {"x": True, "y": 0.}, {"x": 90., "y": 90.}):
+            self.assertFalse(ctl.api("/api/goto", body)["ok"], body)
+        r.chg = True
+        with patch.object(r, "charging", lambda: True):
+            self.assertIn("charger", ctl.api("/api/goto", {"x": -2., "y": -1.})["error"])
+        self.assertIsNone(ctl.home)
+
+    def test_somebody_stood_in_the_only_doorway(self):
+        """He remembers them there. He goes and looks, and does not walk into anybody who still stands there."""
+        import gridnav
+        ctl, r = make("tight", HomingTest.TIGHT, (2., -1.4, 0.), (-2.9, -.6, math.pi))
+        g, goal = ctl.grid, (-2.3, -.5)
+        way = homing.route(g, ctl.pose, [goal], 0.)
+        d = [float(ctl.view.dist_at(np.array(x), np.array(y))) if abs(y) < 9 else 9. for x, y in way]
+        ev, ii, jj = g.ev.copy(), *np.ogrid[:g.n, :g.n]
+        g.visit[:] = 0.
+        for k in np.argsort(d):                                                  # the place where one person really shuts the way
+            i, j = g.cell(*way[k])
+            g.ev[:] = ev
+            g.ev[np.hypot(ii - i, jj - j) < 5] = ev.max()
+            g.version += 1
+            if not homing.route(g, ctl.pose, [goal], 0.):
+                break
+        g.visit[:] = 0.                                                          # seen from afar only
+        g.version += 1
+        self.assertTrue(g.blocked()[i, j])
+        self.assertEqual(homing.route(g, ctl.pose, [goal], 0.), [])
+        self.assertTrue(homing.route(g, ctl.pose, [goal], 0., hope=True))
+        self.assertTrue(ctl.api("/api/goto", {"x": goal[0], "y": goal[1]})["ok"])
+        run(ctl, r, self.clock, 240)
+        self.assertEqual(ctl.home.phase, "there", ctl.home.info)
+        self.assertEqual(r.collisions, 0)
+
+    def test_what_the_app_counts_on(self):
+        ctl, r = self.room()
+        self.assertTrue(ctl.api("/api/goto", {"on": False})["ok"])               # nothing to stop
+        self.assertTrue(ctl.api("/api/goto", {"x": -2., "y": -1.})["ok"])
+        for _ in range(10):
+            self.clock.t += .1
+            ctl.step(self.clock.t)
+        self.assertTrue(ctl.scene_json().get("path"))                            # the way is drawn
+        self.assertTrue(ctl.api("/api/goto", {"x": 0., "y": 1.5})["ok"])         # another place on the way
+        run(ctl, r, self.clock)
+        self.assertLess(math.hypot(r.x, r.y - 1.5), .6)
+        for _ in range(60):
+            self.clock.t += .1
+            ctl.step(self.clock.t)
+        self.assertEqual(ctl.status["goto"]["phase"], "there")                   # long enough for the app to see it
+        ctl.reset_map()
+        self.assertFalse(ctl.api("/api/goto", {"x": -2., "y": -1.})["ok"])
+
+    def test_when_he_loses_his_place_he_does_not_go_home_instead(self):
+        ctl, r = self.room()
+        ctl.api("/api/goto", {"x": -2., "y": -1.})
+        with patch.object(ctl, "_take_apart"), patch("wander.mapfind.Finder"), patch("os.makedirs"), patch("os.remove"), patch("os.path.exists", lambda p: False):
+            ctl._lost(self.clock.t, before=Mock())
+        self.assertFalse(ctl.home_wanted or ctl.home.active())
+
+
+class AirTest(unittest.TestCase):
+    """With "Cars here" on he keeps more distance from everything: the LiDAR sees only the lower edge of a car, the camera on his back is higher."""
+
+    def test_distances(self):
+        import cars
+        import gridnav
+        g = gridnav.GridMap()
+        g._start = None
+        ctl, r = make("room", [(0., 0.), (-2., -1.), (2., -2.), (2.5, .8)], (0., 0., 0.), (-3.3, .2, math.pi))
+        g = ctl.grid
+        plain = g.local(0., 0., 0.)
+        g.air, g.air_free = cars.AIR, (-3.3, .2, cars.AIR_PAD)
+        v = g.local(0., 0., 0.)
+        x, y = np.meshgrid(np.linspace(-3., 3., 40), np.linspace(-2., 2., 30))
+        a, b, near = plain.dist_at(x, y), v.dist_at(x, y), np.hypot(x + 3.3, y - .2) < cars.AIR_PAD - .1
+        self.assertTrue(np.allclose(a[near], b[near]))
+        far = np.hypot(x + 3.3, y - .2) > cars.AIR_PAD + g.AIR_RISE + .1
+        self.assertTrue(np.allclose(a[far] - cars.AIR, b[far], atol=1e-4))
+        way = homing.route(g, (2.5, .8, 0.), [(0., 0.)], 0.)
+        self.assertGreater(min(float(plain.dist_at(np.array(p[0]), np.array(p[1]))) for p in way[5:]), homing.R_PASS + cars.AIR - .08)
+
+    def test_less_when_he_stands_wedged_in(self):
+        """2026-12-28, simulator: between two things nearer than the extra distance he did not move for minutes."""
+        import cars
+        a = cars.Air()
+        for t in range(0, 20):
+            self.assertEqual(a.step(t, (0., 0., 0.), True, .1), cars.AIR)
+        self.assertAlmostEqual(a.step(21., (0., 0., 0.), True, .1), .07)         # so close already: no nearer
+        a.now = cars.AIR
+        self.assertEqual(a.step(42., (0., 0., 0.), True, .2), cars.Air.LEAST)
+        self.assertGreaterEqual(cars.Air.LEAST, .15)
+        self.assertEqual(a.step(43., (.5, 0., 0.), True, .2), cars.Air.LEAST)     # not out yet
+        self.assertEqual(a.step(44., (.9, 0., 0.), True, .4), cars.AIR)
+        a = cars.Air()
+        for t in range(0, 100):                                                  # standing with people or by hand is not being stuck
+            self.assertEqual(a.step(t, (0., 0., 0.), False, .1), cars.AIR)
+
+    def test_he_stops_well_before_a_wall(self):
+        import cars
+        for on, least in ((False, 0.), (True, cars.AIR)):
+            ctl, r = make("room", [(0., 0.)], (-.2, 0., 0.), (-3.3, .2, math.pi))
+            clock = Clock()
+            with patch("time.monotonic", clock):
+                ctl.cars.on = on
+                ctl.cars.nearest, ctl._cars_watch, ctl._cars_gate = Mock(return_value=None), Mock(), lambda cmd, *a: (cmd, None)
+                for _ in range(200):
+                    clock.t += .1
+                    ctl.api("/api/joy", {"vx": .6, "vy": 0., "wz": 0.})
+                    ctl.step(clock.t)
+            P = r.surface[(r.surface[:, 0] > r.x + .3) & (np.abs(r.surface[:, 1] - r.y) < .15)]
+            gap = P[:, 0].min() - r.x - .33
+            self.assertEqual(r.collisions, 0)
+            self.assertTrue(least - .04 < gap < least + .15, (on, gap))
 
 
 if __name__ == "__main__":

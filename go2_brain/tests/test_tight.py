@@ -1,6 +1,8 @@
 """Careful manoeuvres through tight gaps, and getting loose when caught."""
 import math
 import unittest
+from unittest.mock import Mock
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -80,6 +82,31 @@ class WedgeTest(unittest.TestCase):
         self.assertEqual(set(self.run_it(None, (0., 0., 0.))), {None})
         self.assertEqual(set(self.run_it((.22, 0., 0.), (.22, 0., 0.))), {None})
 
+
+class ContactTest(unittest.TestCase):
+    """Pushed against something that the map shows a few cm wrong: he remembers where, and does not push there again and again."""
+    def view(self, x, y):
+        return SimpleNamespace(dist_at=lambda a, b: np.hypot(np.asarray(a) - x, np.asarray(b) - y))
+
+    def test_the_corner_nearest_to_the_wall(self):
+        a, b = tight.contact(self.view(.45, .25), (0., 0., 0.), (.2, 0., 0.))
+        self.assertTrue(abs(a - .36) < .01 and abs(b - .19) < .03, (a, b))
+        a, b = tight.contact(self.view(-.4, -.3), (0., 0., 0.), (0., -.25, 0.))              # sideways
+        self.assertTrue(abs(b + .19) < .01 and abs(a + .36) < .06, (a, b))
+        a, b = tight.contact(self.view(1. - .25, 1. + .45), (1., 1., np.pi / 2), (.2, 0., 0.))  # turned to the left
+        self.assertTrue(abs(a - .81) < .03 and abs(b - 1.36) < .01, (a, b))
+
+    def test_only_where_he_pushes(self):
+        self.assertGreater(tight.contact(self.view(-.4, 0.), (0., 0., 0.), (.2, 0., 0.))[0], .3)       # the wall behind him is not it
+        self.assertIsNone(tight.contact(self.view(0., 0.), (0., 0., 0.), (0., 0., 0.)))
+
+    def test_counted_also_when_he_goes_on_pushing(self):
+        import homing
+        h = SimpleNamespace(touched=-1e9, touches=0, narrow=None, gw=SimpleNamespace(sent=(.2, 0., 0.)), grid=Mock(), TOUCH_S=30., spots=[])
+        for t in range(0, 20, 3):
+            homing.Homing._touched(h, (0., 0., 0.), float(t), self.view(.5, 0.))
+        self.assertEqual(h.touches, 3)                                   # 0, 9 and 18 s: before, every new one started the 8 s again
+        self.assertEqual(h.grid.add_virtual.call_count, 6)                # from the second time on
 
 if __name__ == "__main__":
     unittest.main()
