@@ -31,7 +31,7 @@ async function post(path, data) {
 // ---------------------------------------------------------------- status
 async function poll() {
   const j = document.hidden ? null : await call("/api/status?app=1", undefined, 1000);
-  if (j && j.status && j.status.state) { okT = performance.now(); render(j.status); }
+  if (j && j.status && j.status.state) { okT = performance.now(); clk = j.clk - okT / 1000; render(j.status); }
   if (!document.hidden) connection();
   setTimeout(poll, 200);
 }
@@ -267,7 +267,8 @@ async function keepAwake() {
 }
 
 // ---------------------------------------------------------------- joysticks
-const joy = { x: 0, y: 0, t: 0 }, sticks = []; let moved = false, sending = false;
+const joy = { x: 0, y: 0, t: 0 }, sticks = []; let moved = false, sending = false, clk = NaN, joyN = 0, lateT = -1e9;
+const joyPage = Math.random().toString(36).slice(2) + Date.now().toString(36);      // he refuses commands of this page that come late or in the wrong order
 function stick(el, turn) {
   const knob = el.firstElementChild; let id = null;
   const set = e => { const r = el.getBoundingClientRect(), R = r.width / 2 - 24; let dx = (e.clientX - r.left - r.width / 2) / R, dy = turn ? 0 : (e.clientY - r.top - r.height / 2) / R;
@@ -287,7 +288,8 @@ setInterval(async () => {
   const on = page() === "control" && (joy.x || joy.y || joy.t);
   if (!on && !moved || sending) return;                  // never more than one on the way: old ones must not pile up
   moved = !!on; sending = true;
-  await call("/api/joy", { vx: on ? joy.y : 0, vy: on ? -joy.x : 0, wz: on ? -joy.t : 0 }, 400);
+  const a = await call("/api/joy", { vx: on ? joy.y : 0, vy: on ? -joy.x : 0, wz: on ? -joy.t : 0, at: clk + performance.now() / 1000 || 0, n: ++joyN, page: joyPage }, 400);
+  if (a && a.late && on && performance.now() - lateT > 5000) { lateT = performance.now(); toast("The connection is too slow to drive"); }
   sending = false;
 }, 100);
 

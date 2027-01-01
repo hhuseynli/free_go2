@@ -41,6 +41,7 @@ import io
 import math
 import random
 import signal
+import socket
 import sys
 import threading
 import time
@@ -92,6 +93,7 @@ PAW_CLEAR, PAW_ROOM = 0.6, 0.45      # m free ahead of him and around his middle
 DEAF_S = 6.0                 # s told to walk and not budging: a stop, then again. Short stalls are normal, the real ones took 16 to 80 s
 ASIDE = "aside.npz", "aside_dock.json"        # the last map that did not fit after a restart, and its charger
 
+JOY_LATE = 0.6         # s: a joystick command that was under way longer than this is not obeyed (internet: it may come after the finger let go)
 JOY_TIMEOUT = 0.5      # s: without a signal from the web joystick for this long the manual command is cleared
 PANEL_TIMEOUT = 3.0    # s: for --need-panel
 CAM_STALE = 0.5        # s: camera results older than this are not used (following stops)
@@ -175,6 +177,7 @@ class Controller:
         self.guard = True
         self.joy = (0.0, 0.0, 0.0)
         self.joy_t = 0.0
+        self.joy_last, self.joy_stop = {}, -1e9      # page -> number of its newest command; when STOP was pressed
         self.heartbeat = 0.0
         self.busy_until = 0.0
         self.trick_until = 0.0           # Heart stands it on its hind legs: the odometry turns 170 deg, no map meanwhile
@@ -3414,6 +3417,20 @@ class Controller:
         self.log("Dock shadow mode " + ("ON (no motion is sent)" if on else "off"))
         return ""
 
+    def _joy_fresh(self, body, j, now):
+        """Over the internet a command can be held up and come after the finger let go, or after STOP. at: our clock when the finger was there, as far as
+        the phone knows it (from the last status, so never too new). n: its number, page: which phone. Letting go counts however old. Lock held."""
+        try:
+            at, n, page = float(body["at"]), int(body["n"]), str(body["page"])[:40]
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+        if n <= self.joy_last.get(page, -1):
+            return False                                             # a newer one of this phone was here already
+        if len(self.joy_last) > 50:
+            self.joy_last.clear()
+        self.joy_last[page] = n
+        return not any(j) or -0.2 <= now - at <= JOY_LATE and at > self.joy_stop
+
     # ------------------------------------------------------------ veb API
     def api(self, path, body):
         now = time.monotonic()
@@ -3452,7 +3469,11 @@ class Controller:
             except (TypeError, ValueError):
                 j = (0.0, 0.0, 0.0)
             with self.lock:
+                if "at" in body and not self._joy_fresh(body, j, now):
+                    return {"ok": False, "late": True}
                 self.joy, self.joy_t = j, now
+            if "at" in body:                                         # 10 times a second: without the status, that is 80 KB
+                return {"ok": True}
         elif path == "/api/auto":
             on = bool(body.get("on"))
             if on:
@@ -3501,6 +3522,7 @@ class Controller:
                 self.play_want, self.called_until = -1e9, 0.0
                 self.work.pause()
                 self.joy, self.joy_t = (0.0, 0.0, 0.0), 0.0
+                self.joy_stop = now
                 self.gen += 1
             with self.cmd_lock:
                 self._send_stop(force=True)
@@ -3789,6 +3811,10 @@ def serve(ctl, port, tls=None):
 
         def _pictures(self):                      # a stream has no length: it ends with its connection
             self.close_connection = True
+            try:                                  # on a slow line pictures must be left out, not queue up: he would be driven by what was there seconds ago
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+            except OSError:
+                pass
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-store")
@@ -3799,8 +3825,11 @@ def serve(ctl, port, tls=None):
             pass
 
         def _inside(self):
-            """Logged in, or a program on Neo himself (ears.py). ctl.login is None only in tests and simulations."""
-            return ctl.login is None or self.client_address[0] == "127.0.0.1" or ctl.login.inside(self.headers.get("Cookie"))
+            """Logged in, or a program on Neo himself (ears.py). ctl.login is None only in tests and simulations.
+            A tunnel or proxy on Neo also comes from 127.0.0.1, with people from anywhere behind it: it brings their address or asks for another name."""
+            own = (self.client_address[0] == "127.0.0.1" and (self.headers.get("Host") or "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost")
+                   and not any(k.lower().startswith(("x-forwarded", "forwarded", "tailscale-", "cf-", "x-real-ip", "via")) for k in self.headers.keys()))
+            return ctl.login is None or own or ctl.login.inside(self.headers.get("Cookie"))
 
         def _send(self, code, ctype, data, cookie=None):
             self.send_response(code)
@@ -3836,7 +3865,7 @@ def serve(ctl, port, tls=None):
                 self._send(200, "application/json", json.dumps(ctl.api("/api/status", {})).encode())
             elif self.path == "/api/status?app=1":        # the phone, 4-5 times a second: without what only the old panel draws (76 of 80 KB)
                 d = ctl.api("/api/status", {})
-                d = dict(d, status={k: v for k, v in (d.get("status") or {}).items() if k not in ("grid", "pts", "cpts")})
+                d = dict(d, clk=time.monotonic(), status={k: v for k, v in (d.get("status") or {}).items() if k not in ("grid", "pts", "cpts")})
                 self._send(200, "application/json", json.dumps(d).encode())
             elif self.path in ("/api/people", "/api/people?short=1"):              # names are not in the status, that everybody asks for all the time
                 self._send(200, "application/json", json.dumps(ctl.people(self.path.endswith("=1"))).encode())

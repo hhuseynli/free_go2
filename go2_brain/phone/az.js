@@ -172,6 +172,7 @@ Doing a trick | Fənd göstərir
 Measuring | Ölçür
 Waiting | Gözləyir
 Standing still | Hərəkətsiz durur
+The connection is too slow to drive | Bağlantı idarə etmək üçün çox yavaşdır
 No answer from Neo | Neo cavab vermir
 That did not work | Alınmadı
 I lost Neo | Neo ilə əlaqə itdi
