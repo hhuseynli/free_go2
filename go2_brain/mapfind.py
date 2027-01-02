@@ -24,6 +24,9 @@ SAME_N, SAME_GOOD, SAME_MARGIN, SAME_MOVED = 6, 0.45, 0.13, 1.0      # looks in 
 # Patience alone is not enough: in a mirrored office a wrong place stayed the best one for minutes. The share of walls on old
 # walls, only where the old map knows the ground: right place 0.89-1.0, wrong one 0.65-0.93, half of them under 0.79 (102 restarts).
 ON_WALL = 0.87
+# Many looks in a row at the same place, only the walls fit a little worse (chairs moved, people). 18 other offices: at most
+# lead 0.13 with 0.79 of the walls in 40 looks; the right one: 0.17 with 0.83. Both have to be better than that.
+LONG_N, LONG_MARGIN, LONG_WALL = 20, 0.155, 0.81
 GOOD_CHARGER = 0.50                       # the same when the charger says it is there
 MIN_WALLS, MIN_AREA = 150, 6.0            # cells, m2 seen since the restart before it makes sense to look
 
@@ -190,6 +193,7 @@ class Finder:
         self.old = Old(copy_map(old))
         self.t, self.at, self.last, self.tries, self.busy = -1e9, None, None, 0, False
         self.result = None                                                  # T, once it is sure
+        self.long = []                                                      # the same without ON_WALL: (T, lead, share of walls)
         self.same = []                                                      # looks in a row at the same place: (T, lead, at)
         self.wrong = []                                                     # [(T, until)]: the charger was not there
 
@@ -210,7 +214,7 @@ class Finder:
     def not_there(self, T, until):
         self.wrong.append((T, until))
         self.result = self.last = self.at = None
-        self.tries, self.same = 0, []
+        self.tries, self.same, self.long = 0, [], []
 
     def _look(self, m, at, pad, never=()):
         try:
@@ -222,7 +226,8 @@ class Finder:
                 return
             self.tries += 1
             T, v, other = r
-            fits = hint is not None or self.old.on_wall(T, m) >= ON_WALL
+            wall = self.old.on_wall(T, m)
+            fits = hint is not None or wall >= ON_WALL
             if hint is not None:
                 self.result = T
             elif hint is None and fits and v >= GOOD and v - other >= MARGIN:
@@ -232,12 +237,22 @@ class Finder:
                 self.last = T
             elif hint is None:
                 self.last = None
+            if hint is None and self.result is None and self._long(T, v, v - other, wall, at):
+                self.result = T
             if not fits:
                 self.same = []
             elif hint is None and self.result is None and self._agree(T, v, v - other, at):
                 self.result = T
         finally:
             self.busy = False
+
+    def _long(self, T, v, lead, wall, at):
+        near = apart(T, self.long[-1][0], at) if self.long else (0, 0)
+        if v < SAME_GOOD or near[0] > 0.3 or near[1] > math.radians(6):
+            self.long = []
+            return False
+        self.long = self.long[1 - LONG_N:] + [(T, lead, wall)]
+        return len(self.long) >= LONG_N and np.mean([q[1] for q in self.long]) >= LONG_MARGIN and np.mean([q[2] for q in self.long]) >= LONG_WALL
 
     def _agree(self, T, v, lead, at):
         near = apart(T, self.same[-1][0], at) if self.same else (0, 0)
@@ -282,11 +297,13 @@ class Trust:
     Only ground that the copy before it knew too is judged: a corner seen once from afar still changes a lot."""
     EVERY_S, NEW_S = 1.0, 40.0
     WALKED_M = 1.0
+    PROOF = 8                # looks while moving, none of them a bad fit, until a new copy counts
     LOW, SURE = 0.78, 0.9   # carried away: 0.4-0.68, in place: 0.97, seldom below 0.89 (simulated)
 
     def __init__(self, proved=None):
         """proved: a map from the disk or one just joined. It is compared with as it is, from the first look on."""
-        self.old = self.before = self.grid = None
+        self.old = self.before = self.grid = self.next = None
+        self.moves = 0                               # looks from a new spot, also where there is nothing to compare with
         self.trail = np.zeros((0, 2), np.float32)
         self.t = self.made = -1e9
         self.bad, self.fit, self.at, self.looks, self.since, self.total, self.recent = 0.0, None, None, 0, -1e9, 0.0, 1.0
@@ -303,11 +320,30 @@ class Trust:
         m = copy_map(grid)
         if m is None or m["occ"].sum() < MIN_WALLS:
             return
-        self.before, self.old, self.made, self.grid = self.old, Old(m), now, copy.copy(grid)
+        self.before, self.old, self.made, self.grid, self.next = self.old, Old(m), now, copy.copy(grid), None
         self.trail = np.array([t[:2] for t in grid.trail], np.float32).reshape(-1, 2)
         for k, v in list(self.grid.__dict__.items()):
             if isinstance(v, np.ndarray):
                 setattr(self.grid, k, v.copy())
+
+    def _renew(self, grid, now):
+        """A newer copy of the map. It waits until the robot moved on and nothing looked wrong: carried just now, the map
+        gets redrawn around the wrong place while the robot stands or docks, and such a copy would always fit."""
+        good = self.bad < 0.15 and self.recent > 0.85
+        if self.next is not None:
+            if not good:
+                self.next = None
+            elif self.moves - self.next[1] >= self.PROOF:
+                self.take(self.next[0], now)
+        elif good and now - self.made > self.NEW_S and now - self.since > 15.0:
+            if self.before is None:                  # nothing to compare with yet
+                self.take(grid, now)
+                return
+            g = copy.copy(grid)
+            for k, v in list(g.__dict__.items()):
+                if isinstance(v, (np.ndarray, list)):
+                    setattr(g, k, v.copy())
+            self.next = g, self.moves
 
     @staticmethod
     def _near(at):
@@ -329,11 +365,11 @@ class Trust:
         if now - self.t > 5.0:                       # it did not look for a while (docking): look first, then renew
             self.since = now
         self.t = now
-        if not keep and now - self.made > self.NEW_S and now - self.since > 15.0 and self.bad < 0.15 and self.recent > 0.85:
-            self.take(grid, now)
+        if not keep:
+            self._renew(grid, now)
         if self.before is None or self.at is not None and math.hypot(pose[0] - self.at[0], pose[1] - self.at[1]) < 0.05 and abs(wrap(pose[2] - self.at[2])) < 0.05:
             return False
-        self.at = tuple(pose[:3])
+        self.at, self.moves = tuple(pose[:3]), self.moves + 1
         if len(self.trail) and np.hypot(self.trail[:, 0] - pose[0], self.trail[:, 1] - pose[1]).min() > self.WALKED_M:
             return False                             # it only knows this place from afar: walls it has never seen show up
         h, r = pts[:, 2] - grid.ground_z, np.hypot(pts[:, 0] - pose[0], pts[:, 1] - pose[1])
